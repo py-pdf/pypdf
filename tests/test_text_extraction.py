@@ -1010,6 +1010,31 @@ def test_extract_text_with_missing_font_bbox():
     assert "🎉" in text
 
 
+@pytest.mark.parametrize(
+    "resource_name",
+    [
+        "iss3978_cid_space_width_bug.pdf",
+        "iss3978_cid_space_width_ok.pdf",
+    ],
+)
+def test_iss3978(resource_name):
+    # A CID font's /W array may define a width for CID 32 even though that CID
+    # is never drawn and has nothing to do with the space glyph (32 is only
+    # special for simple/byte encodings, not for arbitrary CID assignments).
+    # pypdf must not mistake that entry for the space width, or word spaces
+    # silently disappear from the extracted text.
+    reader = PdfReader(RESOURCE_ROOT / resource_name)
+    assert reader.pages[0].extract_text() == "abc de"
+
+
+def test_iss3978__get_space_char_unresolved_returns_none():
+    # When neither /Encoding nor /ToUnicode identifies a space glyph, the
+    # function must not fall back to a bare " ", since that value is used
+    # elsewhere as a CID/character-code lookup key and chr(32) is not a
+    # meaningful CID for composite fonts.
+    assert Font._get_space_char("Identity-H", {}) == ""
+
+
 def test_recurse_to_target_op__excessive_intra_group_spacing(caplog):
     operators = [
         (["/F1", 12], b"Tf"),
