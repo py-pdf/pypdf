@@ -17089,7 +17089,7 @@ adobe_glyphs = {
     "/owner": "\u220B",
     "/triangle": "\u2206",
     "/triangleinv": "\u25BD",
-    "/negationslash": "\u2044",
+    "/negationslash": "\u0338",
     "/mapsto": "\u21A6",
     "/Rfractur": "\u211C",
     "/Ifractur": "\u2111",

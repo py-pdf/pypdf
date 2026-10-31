@@ -51,6 +51,7 @@ from ._text_extraction import (
     _get_font_resources,
     _get_page_resources,
     _layout_mode,
+    compose_negated_relations,
     get_font_cache,
 )
 from ._text_extraction._interpreter import TextExtractionContext, interpret_content
@@ -1974,7 +1975,7 @@ class PageObject(DictionaryObject):
         )
         with get_font_cache(pdf) as context.font_cache:
             interpret_content(obj, assembler, context, content_key)
-        return assembler.finish()
+        return compose_negated_relations(assembler.finish())
 
     def _layout_mode_text(
         self,
@@ -2033,7 +2034,8 @@ class PageObject(DictionaryObject):
 
         char_width = _layout_mode.fixed_char_width(bt_groups, scale_weight)
 
-        return _layout_mode.fixed_width_page(ty_groups, char_width, space_vertically, font_height_weight)
+        text = _layout_mode.fixed_width_page(ty_groups, char_width, space_vertically, font_height_weight)
+        return compose_negated_relations(text)
 
     def extract_text(
         self,
