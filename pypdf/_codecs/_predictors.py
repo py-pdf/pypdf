@@ -74,11 +74,23 @@ class Predictor:
         # TIFF prediction:
         if predictor == 2:
             row_length -= 1  # remove the predictor byte
-            bpp = row_length // columns
             data_mut = bytearray(data)
-            for i in range(len(data_mut)):
-                if i % row_length >= bpp:
-                    data_mut[i] = (data_mut[i] + data_mut[i - bpp]) % 256
+            if bits_per_component == 16:
+                # Samples are big-endian 16-bit values. Adding them byte by byte
+                # would drop the carry from the low byte into the high byte.
+                bpp = colors * 2
+                for i in range(0, len(data_mut) - 1, 2):
+                    if i % row_length >= bpp:
+                        value = (
+                            int.from_bytes(data_mut[i:i + 2], "big")
+                            + int.from_bytes(data_mut[i - bpp:i - bpp + 2], "big")
+                        ) % 65536
+                        data_mut[i:i + 2] = value.to_bytes(2, "big")
+            else:
+                bpp = row_length // columns
+                for i in range(len(data_mut)):
+                    if i % row_length >= bpp:
+                        data_mut[i] = (data_mut[i] + data_mut[i - bpp]) % 256
             return bytes(data_mut)
         # PNG prediction:
         if 10 <= predictor <= 15:
