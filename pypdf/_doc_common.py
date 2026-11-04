@@ -1619,11 +1619,15 @@ class PdfDocCommon(ABC):
             page = p
 
         if not isinstance(page, int):
-            try:
-                page = self.flattened_pages.index(page)
-            except ValueError:
-                logger_warning("Cannot find page in pages", source=__name__)
-                return
+            # Pages with the same content are equal, but only one of them is the page that was passed.
+            found = next((i for i, candidate in enumerate(self.flattened_pages) if candidate is page), None)
+            if found is None:
+                try:
+                    found = self.flattened_pages.index(page)
+                except ValueError:
+                    logger_warning("Cannot find page in pages", source=__name__)
+                    return
+            page = found
         if not (0 <= page < len(self.flattened_pages)):
             logger_warning("Page number is out of range", source=__name__)
             return
