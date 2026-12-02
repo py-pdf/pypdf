@@ -689,6 +689,13 @@ def test_low_bit_devicergb_image_without_filter():
             bytes([255, 0, 128, 0, 255, 0, 0x12, 0x56, 0x9A, 0, 0xFE, 0x7F]),
             id="rgb",
         ),
+        pytest.param(
+            "/DeviceCMYK",
+            bytes(range(0, 256, 8)),
+            "CMYK",
+            bytes(range(0, 256, 16)),
+            id="cmyk",
+        ),
     ],
 )
 @pytest.mark.parametrize("compressed", [False, True], ids=["no-filter", "flate"])
@@ -1134,6 +1141,40 @@ def test_xobj_to_image__lzw_ascii85_image_format(filter_name, container_format, 
     with Image.open(BytesIO(image_data)) as saved:
         assert saved.format == expected_extension.lstrip(".").upper()
         assert saved.tobytes() == samples
+
+
+@pytest.mark.parametrize("filter_name", ["/LZWDecode", "/ASCII85Decode"])
+@pytest.mark.parametrize("container_format", [None, "TIFF", "PNG"])
+def test_xobj_to_image__lzw_ascii85_16_bit_samples(filter_name, container_format):
+    """16-bit samples are only reduced to 8 bits when they are raw; a TIFF or PNG container keeps its depth."""
+    samples = [0, 0x4000, 0x8000, 0xFFFF]
+    if container_format is None:
+        data = b"".join(sample.to_bytes(2, "big") for sample in samples)
+    else:
+        buffer = BytesIO()
+        Image.frombytes("I;16", (2, 2), b"".join(sample.to_bytes(2, "little") for sample in samples)).save(
+            buffer, container_format
+        )
+        data = buffer.getvalue()
+    stream = _create_gray_2x2_image_stream(data, filter_name)
+    stream[NameObject("/BitsPerComponent")] = NumberObject(16)
+
+    _, image_data, img = _xobj_to_image(stream)
+
+    def pixels(image: Image.Image) -> list[int]:
+        return [image.getpixel((x, y)) for y in range(2) for x in range(2)]
+
+    assert img.size == (2, 2)
+    if container_format is None:
+        # Raw samples: the most significant byte of each sample is kept.
+        assert img.mode == "L"
+        assert pixels(img) == [0, 0x40, 0x80, 0xFF]
+    else:
+        # Container: Pillow decodes the 16-bit samples itself.
+        assert img.mode in ("I;16", "I")
+        assert pixels(img) == samples
+    with Image.open(BytesIO(image_data)) as saved:
+        assert pixels(saved) == pixels(img)
 
 
 def test_handle_flate__indexed_cmyk_palette():
