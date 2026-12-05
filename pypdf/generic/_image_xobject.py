@@ -10,6 +10,7 @@ from ..constants import ColorSpaces, FilterTypes, ImageAttributes, StreamAttribu
 from ..errors import EmptyImageDataError, LimitReachedError, PdfReadError
 from ..generic import (
     ArrayObject,
+    BooleanObject,
     DecodedStreamObject,
     EncodedStreamObject,
     FloatObject,
@@ -262,10 +263,7 @@ def _get_allocated_bytes_per_pixel(mode: str) -> int:
     try:
         bands = Image.getmodebands(mode)
     except KeyError:
-        # Not a mode Pillow knows: _get_mode_and_invert_color() returns an empty
-        # mode when the color space is missing, and _handle_flate() builds an
-        # image from it. Keep the name length so that such data is still
-        # reported by Pillow instead of failing here.
+        # Pillow validates unsupported modes when it creates the image.
         return len(mode)
     if bands > 1:
         return 4
@@ -449,6 +447,9 @@ def _handle_flate(
     Process image encoded using the zlib/deflate compression method, corresponds to the FlateDecode filter
     Returns img, image_format, extension, color inversion
     """
+    if not mode:
+        raise PdfReadError(f"ColorSpace field not found in {obj_as_text}")
+
     base: Any
     hival: Any
     lookup: Any
@@ -648,19 +649,21 @@ def _apply_decode(
 def _get_mode_and_invert_color(
     x_object: dict[str, Any], colors: int, color_space: str | list[Any] | Any
 ) -> tuple[ImageMode, bool]:
-    bits = x_object.get("/BitsPerComponent", 8)
+    bits_per_component = x_object.get(ImageAttributes.BITS_PER_COMPONENT)
+    if bits_per_component is None:
+        # ISO 32000-2, Table 87: image masks use one bit per sample and may omit /BitsPerComponent.
+        image_mask_flag = x_object.get(ImageAttributes.IMAGE_MASK, NullObject()).get_object()
+        bits_per_component = 1 if isinstance(image_mask_flag, BooleanObject) and image_mask_flag.value else 8
     if (
         ImageAttributes.COLOR_SPACE in x_object
         and x_object[ImageAttributes.COLOR_SPACE] == ColorSpaces.DEVICE_RGB
-        and bits >= 8
+        and bits_per_component >= 8
     ):
         # Full-width /DeviceRGB samples are RGB. Narrower samples stay on
         # the low-bit path so they can be expanded (#3367).
         return "RGB", False
-    if bits < 8:
-        mode, invert_color = _get_image_mode(
-            f"{bits}bit", 0, ""
-        )
+    if bits_per_component < 8:
+        mode, invert_color = _get_image_mode(f"{bits_per_component}bit", 0, "")
     else:
         mode, invert_color = _get_image_mode(
             color_space,

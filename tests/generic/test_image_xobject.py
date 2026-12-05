@@ -644,12 +644,7 @@ def test_get_allocated_bytes_per_pixel__matches_pillow() -> None:
 
 
 def test_validate_image_size__unknown_mode_is_not_rejected() -> None:
-    """This test ensures that a missing color space still reaches Pillow.
-
-    ``_get_mode_and_invert_color()`` returns an empty mode when the color space
-    is missing and ``_handle_flate()`` builds an image from it, so the empty mode
-    must not raise here: the data is malformed and Pillow reports it.
-    """
+    """Image size validation leaves mode validation to the image decoder."""
     assert _validate_image_size(mode="", size=(10, 10)) == (100, 0)
 
 
@@ -782,6 +777,36 @@ def test_xobj_to_image__smask_scaled(
     img = _xobj_to_image(image)[2]
 
     assert img.getchannel("A").tobytes() == expected_alpha
+
+
+@pytest.mark.parametrize("bits_per_component", [None, 1], ids=["implicit-depth", "explicit-depth"])
+def test_xobj_to_image__flate_image_mask(
+    bits_per_component: int | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    image = _minimal_image_xobject()
+    del image[NameObject(ImageAttributes.COLOR_SPACE)]
+    del image[NameObject(ImageAttributes.BITS_PER_COMPONENT)]
+    if bits_per_component is not None:
+        image[NameObject(ImageAttributes.BITS_PER_COMPONENT)] = NumberObject(bits_per_component)
+    image[NameObject(ImageAttributes.IMAGE_MASK)] = BooleanObject(True)
+    image[NameObject(ImageAttributes.WIDTH)] = NumberObject(4)
+    image.set_data(b"\xa0")
+
+    extension, _, img = _xobj_to_image(image.flate_encode())
+
+    assert (extension, img.mode, img.size) == (".png", "1", (4, 1))
+    assert get_image_data(img) == (255, 0, 255, 0)
+    assert not caplog.messages
+
+
+def test_xobj_to_image__flate_without_color_space() -> None:
+    image = _minimal_image_xobject()
+    del image[NameObject(ImageAttributes.COLOR_SPACE)]
+    del image[NameObject(ImageAttributes.BITS_PER_COMPONENT)]
+    image[NameObject(ImageAttributes.IMAGE_MASK)] = BooleanObject(False)
+
+    with pytest.raises(PdfReadError, match=r"^ColorSpace field not found in .+"):
+        _xobj_to_image(image.flate_encode())
 
 
 def test_xobj_to_image__empty_filter_array() -> None:
