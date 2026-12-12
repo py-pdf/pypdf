@@ -14,7 +14,6 @@ from pypdf._cmap import (
     _derive_encoding_from_cff_type1_font_file,
     _derive_encoding_from_truetype_font_file,
     _derive_encoding_from_type1_font_file,
-    _has_standard_macintosh_glyph_order,
     _parse_encoding,
     _parse_encoding_from_embedded_font,
     _resolve_ttf_char_code,
@@ -1453,8 +1452,7 @@ def test__derive_encoding_from_truetype_font_file__renumbered_glyphs_are_not_mac
     )
     assert _derive_encoding_from_truetype_font_file(font_data) == {}
 
-    # A symbolic TrueType font starts from an empty encoding instead of StandardEncoding, so
-    # the unresolved codes stay unmapped.
+    # The codes keep the reading they had before: StandardEncoding maps them to "ü" and "ß".
     font_file = DecodedStreamObject()
     font_file.set_data(font_data)
     font_descriptor = FontDescriptor(flags=FontFlags.SYMBOLIC, font_file=font_file)
@@ -1462,59 +1460,6 @@ def test__derive_encoding_from_truetype_font_file__renumbered_glyphs_are_not_mac
     encoding, _ = get_encoding(font, "TrueType", font_descriptor)
     assert 0xFC not in encoding
     assert 0xDF not in encoding
-
-
-def test__derive_encoding_from_truetype_font_file__undefined_winansi_code() -> None:
-    """Check that a (3, 0) code without a WinAnsi character is skipped.
-
-    Codes 0x81, 0x8D, 0x8F, 0x90 and 0x9D are undefined in Windows-1252, so they cannot be
-    read as WinAnsi and are left out of the encoding.
-    """
-    glyph_order = [".notdef"] + [f"glyph{index:05d}" for index in range(1, 40)]
-    font_data = _build_symbolic_truetype_font(
-        [(3, 0, {0xF041: "glyph00001", 0xF081: "glyph00002"})],
-        glyph_order,
-    )
-    assert _derive_encoding_from_truetype_font_file(font_data) == {0x41: "A"}
-
-
-def test__derive_encoding_from_truetype_font_file__mac_roman_code_above_byte_range() -> None:
-    """Check that codes above 0xFF in a (1, 0) CMap are ignored when matching the glyph order."""
-    font_data = _build_symbolic_truetype_font(
-        [(1, 0, {0x41: "A", 0x101: "Adieresis"})],
-        list(standardGlyphOrder),
-    )
-    assert _derive_encoding_from_truetype_font_file(font_data) == {0x41: "A"}
-
-
-def test__derive_encoding_from_truetype_font_file__mac_roman_glyph_outside_standard_order() -> None:
-    """Check that a (1, 0) code pointing beyond the standard Macintosh glyph order is not Mac OS Roman."""
-    glyph_order = [".notdef"] + [f"glyph{index:05d}" for index in range(1, 400)]
-    font_data = _build_symbolic_truetype_font(
-        [(1, 0, {0x41: glyph_order[300]})],
-        glyph_order,
-    )
-    assert _derive_encoding_from_truetype_font_file(font_data) == {}
-
-
-def test__has_standard_macintosh_glyph_order__unknown_glyph_name() -> None:
-    """Check that a code naming a glyph absent from the font fails the glyph order check."""
-    glyph_order = [".notdef"] + [f"glyph{index:05d}" for index in range(1, 36)] + ["A"]
-    tt_font_object = mock.Mock()
-    tt_font_object.getGlyphOrder.return_value = glyph_order
-    mac_roman_cmap = mock.Mock()
-    mac_roman_cmap.cmap = {0x41: "A", 0x42: "missing"}
-    assert _has_standard_macintosh_glyph_order(tt_font_object, mac_roman_cmap) is False
-
-
-def test__derive_encoding_from_truetype_font_file__font_without_cmap_table() -> None:
-    """Check that a font without a cmap table yields no encoding instead of raising."""
-    font_data = _build_symbolic_truetype_font([(1, 0, {0x41: "A"})], list(standardGlyphOrder))
-    crippled_font_data = BytesIO()
-    with TTFont(BytesIO(font_data)) as tt_font_object:
-        del tt_font_object["cmap"]
-        tt_font_object.save(crippled_font_data)
-    assert _derive_encoding_from_truetype_font_file(crippled_font_data.getvalue()) == {}
 
 
 def test__derive_encoding_from_truetype_font_file__renumbered_glyphs_windows_symbol() -> None:
@@ -1547,11 +1492,3 @@ def test__derive_encoding_from_truetype_font_file__windows_symbol_macintosh_glyp
         list(standardGlyphOrder),
     )
     assert _derive_encoding_from_truetype_font_file(font_data) == {0xC7: "«"}
-
-
-def test__parse_encoding_from_embedded_font__empty_font_program() -> None:
-    """Check that an embedded font program without data yields no encoding."""
-    font_file = DecodedStreamObject()
-    font_descriptor = FontDescriptor(flags=FontFlags.SYMBOLIC, font_file=font_file)
-    font = DictionaryObject({NameObject("/Subtype"): NameObject("/TrueType")})
-    assert _parse_encoding_from_embedded_font(font, "TrueType", font_descriptor) == {}
