@@ -1312,7 +1312,6 @@ def test__derive_encoding_from_truetype_font_file(caplog: pytest.LogCaptureFixtu
     crippled_font_data = BytesIO()
     expected_encoding = {
         32: " ",
-        37: "%",
         38: "Ā",
         39: "'",
         44: ",",
@@ -1358,8 +1357,7 @@ def test__derive_encoding_from_truetype_font_file(caplog: pytest.LogCaptureFixtu
         crippled_font_data.seek(0)
         embedded_encoding = _derive_encoding_from_truetype_font_file(crippled_font_data.read())
         assert "Ā" not in embedded_encoding.values()
-        del expected_encoding[37]
-        del expected_encoding[38]
+        del expected_encoding[38]  # Delete the "Amacron" that is not in the MacRoman cmap
         assert embedded_encoding == expected_encoding
 
         # Test absent Mac Roman table
