@@ -745,14 +745,14 @@ def test_scale_text__multiline_descenders_stay_inside_field() -> None:
     Regression test for #4627.
     """
     height = 60
-    text = ("The quick brown fox jumps over the lazy dog, gypsy. " * 5)[:250]
+    text = ("The quick brown fox jumps over the lazy dog, piggy. " * 5)[:250]
     appearance_stream = TextStreamAppearance(
-        layout=BaseStreamConfig(rectangle=RectangleObject((0, 0, 300, height)), border_width=0),
+        layout=BaseStreamConfig(rectangle=RectangleObject((0, 0, 295, height)), border_width=0),
         text=text,
         is_multiline=True,
     )
     stream_data = appearance_stream.get_data().decode("latin-1")
-    font_size = float(re.search(r"^/Helv\s+(\S+)\s+Tf\b", stream_data, re.MULTILINE).group(1))
+    font_size = float(cast(re.Match[str], re.search(r"^/Helv\s+(\S+)\s+Tf\b", stream_data, re.MULTILINE)).group(1))
     last_baseline = sum(float(y) for y in re.findall(r"^\d+\s+(\S+)\s+Td$", stream_data, re.MULTILINE))
     # Bottom of the font bounding box (bbox[1]) of Helvetica in CORE_FONT_METRICS; Helvetica is the fallback font.
     helvetica_bbox_bottom = -225
