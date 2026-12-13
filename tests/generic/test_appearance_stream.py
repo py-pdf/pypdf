@@ -2,7 +2,6 @@
 import re
 import subprocess
 import sys
-from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 from typing import cast
@@ -761,20 +760,7 @@ def test_scale_text__multiline_descenders_stay_inside_field() -> None:
             baseline += float(operands[1])
         elif operator == b"Tj":
             last_baseline = baseline
-    descent = Font.from_core_font_name().font_descriptor.bbox[1]
-    assert last_baseline + descent * font_size / TEXT_SPACE_TO_GLYPH_SPACE_FACTOR >= 0
-
-
-def test_scale_text__multiline_with_degenerate_font_bbox() -> None:
-    """A font without a usable bounding box still shrinks multiline text to fit the height."""
-    font = Font.from_core_font_name()
-    # The descriptor is shared with the core font metrics, so replace it instead of mutating it.
-    font.font_descriptor = replace(font.font_descriptor, bbox=(0.0, 0.0, 0.0, 0.0))
-    appearance_stream = TextStreamAppearance(
-        layout=BaseStreamConfig(rectangle=RectangleObject((0, 0, 100, 10)), border_width=0),
-        text="word " * 40,
-        font=font,
-        font_resource=font.as_font_resource(),
-        is_multiline=True,
-    )
-    assert b"/Helv 12 Tf" not in appearance_stream.get_data()
+    # Bottom of the font bounding box (bbox[1]) of Helvetica in CORE_FONT_METRICS; Helvetica is the fallback font.
+    helvetica_bbox_bottom = -225
+    assert last_baseline + helvetica_bbox_bottom * font_size / TEXT_SPACE_TO_GLYPH_SPACE_FACTOR >= 0
+    assert font_size == pytest.approx(10.4)

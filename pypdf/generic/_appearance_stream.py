@@ -243,13 +243,9 @@ class TextStreamAppearance(BaseStreamAppearance):
                 ))
                 current_line_words = []
                 current_line_width = 0
-        # Estimate total height: the leading factor is the font's full height, i.e. from its lowest
-        # descender to its highest ascender, so the last line's descenders are included.
-        # A degenerate font bounding box gives no usable height; fall back to the font size per line then.
-        if leading_factor > 0:
-            estimated_total_height = len(wrapped_lines) * leading_factor * font_size
-        else:
-            estimated_total_height = font_size + (len(wrapped_lines) - 1) * leading_factor * font_size
+        # Estimate total height. The leading factor is derived from the lowest and highest points
+        # of the font's bounding box, so it also covers the descenders of the last line.
+        estimated_total_height = len(wrapped_lines) * leading_factor * font_size
         if estimated_total_height > field_height:
             # Text overflows height; Retry with smaller font size.
             new_font_size = font_size - font_size_step
