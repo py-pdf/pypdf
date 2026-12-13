@@ -751,15 +751,9 @@ def test_scale_text__multiline_descenders_stay_inside_field() -> None:
         text=text,
         is_multiline=True,
     )
-    operations = ContentStream(appearance_stream, None).operations
-    font_size = next(float(operands[1]) for operands, operator in operations if operator == b"Tf")
-    baseline = 0.0
-    last_baseline = 0.0
-    for operands, operator in operations:
-        if operator == b"Td":
-            baseline += float(operands[1])
-        elif operator == b"Tj":
-            last_baseline = baseline
+    stream_data = appearance_stream.get_data().decode("latin-1")
+    font_size = float(re.search(r"^/Helv\s+(\S+)\s+Tf\b", stream_data, re.MULTILINE).group(1))
+    last_baseline = sum(float(y) for y in re.findall(r"^\d+\s+(\S+)\s+Td$", stream_data, re.MULTILINE))
     # Bottom of the font bounding box (bbox[1]) of Helvetica in CORE_FONT_METRICS; Helvetica is the fallback font.
     helvetica_bbox_bottom = -225
     assert last_baseline + helvetica_bbox_bottom * font_size / TEXT_SPACE_TO_GLYPH_SPACE_FACTOR >= 0
