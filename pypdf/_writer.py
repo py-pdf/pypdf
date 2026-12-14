@@ -557,7 +557,7 @@ class PdfWriter(PdfDocCommon):
             metadata_stream = cast(StreamObject, metadata.get_object())
 
         if isinstance(value, XmpInformation):
-            bytes_data = value.stream.get_data()
+            bytes_data = value.stream._get_data_without_caching()
         else:
             bytes_data = value
         metadata_stream.set_data(bytes_data)

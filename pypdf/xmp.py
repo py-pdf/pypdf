@@ -234,7 +234,7 @@ class XmpInformation(PdfObject):
     def __init__(self, stream: StreamObject) -> None:
         self.stream = stream
         try:
-            data = self.stream.get_data()
+            data = self.stream._get_data_without_caching()
             configuration = get_configuration()
             if (length := len(data)) > configuration.xmp_maximum_input_length:
                 raise LimitReachedError(
