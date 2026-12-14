@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797256244767,
+  "lastUpdate": 1797257011211,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -136427,6 +136427,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0029701544616914165",
             "extra": "mean: 422.07593759999327 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "96178532+stefan6419846@users.noreply.github.com",
+            "name": "Stefan",
+            "username": "stefan6419846"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "072b4babb3bad548138e8970268f9422b89a3bd4",
+          "message": "SEC: Avoid storing EncodedStreamObject data for text extraction (#4635)\n\nPreviously, we would store the `decoded_self` for encoded streams\nwithout limits, which could lead to large aggregated memory usage\nwhen dealing with multiple pages. We avoid this now for the most common\ncases, although this might lead to some performance hits. If relevant,\nthey should be reviewed in a dedicated fashion separately.",
+          "timestamp": "2026-12-14T15:01:19+01:00",
+          "tree_id": "0d21746d0ce3845796c916b2962e761e2a5885e6",
+          "url": "https://github.com/py-pdf/pypdf/commit/072b4babb3bad548138e8970268f9422b89a3bd4"
+        },
+        "date": 1797256994978,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 8.399405418689403,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006936066214280397",
+            "extra": "mean: 119.05604625000166 msec\nrounds: 8"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 22.558519332076628,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0020784972317516356",
+            "extra": "mean: 44.32915056521774 msec\nrounds: 23"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.3620021940340473,
+            "unit": "iter/sec",
+            "range": "stddev: 0.035909300227286105",
+            "extra": "mean: 2.7624141965999995 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 22.183255012685233,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001909431995511883",
+            "extra": "mean: 45.07904721052712 msec\nrounds: 19"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.14760212396956607,
+            "unit": "iter/sec",
+            "range": "stddev: 0.03437703017238731",
+            "extra": "mean: 6.774970258599998 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.604301004703038,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002727455433450874",
+            "extra": "mean: 623.3244241999984 msec\nrounds: 5"
           }
         ]
       }
