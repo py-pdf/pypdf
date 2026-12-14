@@ -1301,6 +1301,137 @@ def test_get_qualified_field_name__cyclic() -> None:
         _ = writer._get_qualified_field_name(parent=dictionary1)
 
 
+def test_get_qualified_field_name__hierarchy_and_edge_cases() -> None:
+    writer = PdfWriter()
+
+    root = DictionaryObject({NameObject("/T"): TextStringObject("root")})
+    root_ref = writer._add_object(root)
+
+    mid = DictionaryObject(
+        {
+            NameObject("/Parent"): root_ref,
+            NameObject("/TM"): TextStringObject("tm_mid"),
+            NameObject("/T"): TextStringObject("mid"),
+        }
+    )
+    mid_ref = writer._add_object(mid)
+
+    leaf = DictionaryObject(
+        {
+            NameObject("/Parent"): mid_ref,
+            NameObject("/T"): writer._add_object(TextStringObject("leaf")),
+        }
+    )
+    assert writer._get_qualified_field_name(parent=leaf) == "tm_mid.leaf"
+
+    # Missing /T on intermediate node preserves empty segment; non-dict /Parent stops ascent.
+    broken_parent = DictionaryObject({NameObject("/Parent"): NullObject()})
+    broken_ref = writer._add_object(broken_parent)
+    child_under_broken = DictionaryObject(
+        {
+            NameObject("/Parent"): broken_ref,
+            NameObject("/T"): TextStringObject("child"),
+        }
+    )
+    assert writer._get_qualified_field_name(parent=child_under_broken) == ".child"
+
+    # Non-string /TM and /T values fall back to empty segments.
+    non_str_tm = DictionaryObject({NameObject("/TM"): NumberObject(1)})
+    assert writer._get_qualified_field_name(parent=non_str_tm) == ""
+    non_str_t_parent = writer._add_object(DictionaryObject({NameObject("/T"): NumberObject(2)}))
+    child_under_non_str_t = DictionaryObject(
+        {
+            NameObject("/Parent"): non_str_t_parent,
+            NameObject("/T"): TextStringObject("leaf"),
+        }
+    )
+    assert writer._get_qualified_field_name(parent=child_under_non_str_t) == ".leaf"
+
+
+def _build_parent_chain_field_reader(chain_length: int) -> tuple[PdfWriter, IndirectObject]:
+    """Build a PdfWriter with a page widget whose /Parent chain has ``chain_length`` nodes."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=100, height=100)
+
+    parent_ref: IndirectObject | None = None
+    for idx in range(chain_length):
+        node = DictionaryObject(
+            {
+                NameObject("/T"): TextStringObject(f"n{idx}"),
+                NameObject("/FT"): NameObject("/Tx"),
+                NameObject("/V"): TextStringObject("val"),
+            }
+        )
+        if parent_ref is not None:
+            node[NameObject("/Parent")] = parent_ref
+        parent_ref = writer._add_object(node)
+
+    assert parent_ref is not None
+    leaf = cast(DictionaryObject, parent_ref.get_object())
+    leaf[NameObject("/Subtype")] = NameObject("/Widget")
+    leaf[NameObject("/Rect")] = RectangleObject((0, 0, 50, 20))
+    page[NameObject("/Annots")] = ArrayObject([parent_ref])
+    writer._root_object[NameObject("/AcroForm")] = DictionaryObject(
+        {NameObject("/Fields"): ArrayObject([parent_ref])}
+    )
+    return writer, parent_ref
+
+
+def test_get_qualified_field_name__depth_limit() -> None:
+    writer, leaf_ref = _build_parent_chain_field_reader(chain_length=4)
+
+    buf = BytesIO()
+    writer.write(buf)
+    buf.seek(0)
+    reader = PdfReader(buf)
+
+    with apply_configuration(form_fields_maximum_depth=4):
+        fields = reader.get_fields()
+        assert fields is not None
+        assert "n0.n1.n2.n3" in fields
+        assert reader.get_form_text_fields() == {"n3": "val"}
+        assert reader.get_form_text_fields(full_qualified_name=True) == {"n0.n1.n2.n3": "val"}
+
+    with (
+        apply_configuration(form_fields_maximum_depth=3),
+        pytest.raises(
+            expected_exception=LimitReachedError,
+            match=r"^Reached maximum allowed form field depth\.$",
+        ),
+    ):
+        _ = reader.get_fields()
+
+    with (
+        apply_configuration(form_fields_maximum_depth=3),
+        pytest.raises(
+            expected_exception=LimitReachedError,
+            match=r"^Reached maximum allowed form field depth\.$",
+        ),
+    ):
+        _ = reader.get_form_text_fields()
+
+    with (
+        apply_configuration(form_fields_maximum_depth=3),
+        pytest.raises(
+            expected_exception=LimitReachedError,
+            match=r"^Reached maximum allowed form field depth\.$",
+        ),
+    ):
+        writer.update_page_form_field_values(writer.pages[0], {"n0.n1.n2.n3": "new"})
+
+    assert leaf_ref.get_object()["/V"] == "val"
+
+
+def test_get_qualified_field_name__deep_iterative_chain() -> None:
+    """Iterative /Parent traversal handles chains deeper than Python's recursion limit."""
+    writer, leaf_ref = _build_parent_chain_field_reader(chain_length=1200)
+    leaf = cast(DictionaryObject, leaf_ref.get_object())
+    with apply_configuration(form_fields_maximum_depth=1500):
+        name = writer._get_qualified_field_name(parent=leaf)
+    assert name.startswith("n0.n1.")
+    assert name.endswith(".n1198.n1199")
+
+
 def test_build_outline_item__non_array_color(caplog):
     """A malformed outline item whose /C is not an array must not crash."""
     writer = PdfWriter()
