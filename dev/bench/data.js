@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797258303893,
+  "lastUpdate": 1797258448309,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -188173,6 +188173,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.016470116341295693",
             "extra": "mean: 506.36124520000857 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "96178532+stefan6419846@users.noreply.github.com",
+            "name": "Stefan",
+            "username": "stefan6419846"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "d2b0b67d58b38a76af4b056fbcde2206ea808e18",
+          "message": "DEV: Update ruff to version 0.17.7 (#4636)",
+          "timestamp": "2026-12-14T15:23:13+01:00",
+          "tree_id": "1c9d9c2b15b31152aae47910636876daf3c616b2",
+          "url": "https://github.com/py-pdf/pypdf/commit/d2b0b67d58b38a76af4b056fbcde2206ea808e18"
+        },
+        "date": 1797258433669,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 50.12076261944314,
+            "unit": "iter/sec",
+            "range": "stddev: 0.009365067761203081",
+            "extra": "mean: 19.951811339998926 msec\nrounds: 50"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 37.32162817596744,
+            "unit": "iter/sec",
+            "range": "stddev: 0.003218903743329793",
+            "extra": "mean: 26.794115071430117 msec\nrounds: 28"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.4643775714063623,
+            "unit": "iter/sec",
+            "range": "stddev: 0.026993494664870873",
+            "extra": "mean: 682.8839908000077 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 40.37200984953197,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0176378789599264",
+            "extra": "mean: 24.769636283331902 msec\nrounds: 60"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.2959786939514583,
+            "unit": "iter/sec",
+            "range": "stddev: 0.06063120400959876",
+            "extra": "mean: 3.3786215712 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.4062826853495123,
+            "unit": "iter/sec",
+            "range": "stddev: 0.06511583416708165",
+            "extra": "mean: 711.0945832000084 msec\nrounds: 5"
           }
         ]
       }
