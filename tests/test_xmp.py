@@ -11,7 +11,8 @@ import pypdf.generic
 import pypdf.xmp
 from pypdf import PdfReader, PdfWriter
 from pypdf.errors import DeprecationError, LimitReachedError, PdfReadError, XmpDocumentError
-from pypdf.generic import ContentStream, NameObject, StreamObject
+from pypdf.filters import FlateDecode
+from pypdf.generic import ContentStream, EncodedStreamObject, NameObject, StreamObject
 from pypdf.xmp import XmpInformation
 
 from . import RESOURCE_ROOT, SAMPLE_ROOT, get_data_from_url
@@ -1257,3 +1258,50 @@ def test_xmp_missing_properties_cache():
         assert not xmp.dc_title
         assert not xmp.dc_creator
         assert not xmp.pdf_keywords
+
+
+def test_xmp_information__does_not_retain_decoded_cache() -> None:
+    """Reading compressed XMP metadata must not retain decoded_self on the underlying stream."""
+    xml_bytes = (
+        '<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+        f'<rdf:RDF xmlns:rdf="{pypdf.xmp.RDF_NAMESPACE}">'
+        f'<rdf:Description rdf:about="" xmlns:dc="{pypdf.xmp.DC_NAMESPACE}">'
+        '<dc:title><rdf:Alt><rdf:li xml:lang="x-default">Test Title</rdf:li></rdf:Alt></dc:title>'
+        "</rdf:Description></rdf:RDF></x:xmpmeta>"
+        '<?xpacket end="r"?>'
+    ).encode()
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    xmp_stream = EncodedStreamObject()
+    xmp_stream[NameObject("/Type")] = NameObject("/Metadata")
+    xmp_stream[NameObject("/Subtype")] = NameObject("/XML")
+    xmp_stream[NameObject("/Filter")] = NameObject("/FlateDecode")
+    xmp_stream._data = FlateDecode.encode(xml_bytes)
+    writer._root_object[NameObject("/Metadata")] = writer._add_object(xmp_stream)
+
+    buf = BytesIO()
+    writer.write(buf)
+    buf.seek(0)
+
+    reader = PdfReader(buf)
+    xmp = reader.xmp_metadata
+    assert xmp is not None
+    assert xmp.dc_title == {"x-default": "Test Title"}
+
+    resolved_stream = reader.root_object["/Metadata"]
+    assert isinstance(resolved_stream, EncodedStreamObject)
+    assert resolved_stream.decoded_self is None
+
+    # Assigning XmpInformation to another writer must also avoid retaining decoded_self.
+    copy_writer = PdfWriter()
+    copy_writer.xmp_metadata = xmp
+    assert resolved_stream.decoded_self is None
+
+    # Pre-existing cache is preserved if explicitly populated beforehand.
+    assert resolved_stream.get_data() == xml_bytes
+    existing_cache = resolved_stream.decoded_self
+    assert existing_cache is not None
+    assert XmpInformation(resolved_stream).dc_title == {"x-default": "Test Title"}
+    assert resolved_stream.decoded_self is existing_cache
