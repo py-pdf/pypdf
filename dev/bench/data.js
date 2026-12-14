@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797272842794,
+  "lastUpdate": 1797272913907,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -188569,6 +188569,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.015256033302503282",
             "extra": "mean: 587.0377130000065 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "139802361+eeshsaxena@users.noreply.github.com",
+            "name": "eeshsaxena",
+            "username": "eeshsaxena"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "1efe143a669e3c595c49d81e7ec7f4d472d18ca5",
+          "message": "ROB: Raise PdfReadError for a non-dictionary trailer (#4617)\n\n_read_xref read the trailer object and iterated it as a dictionary without\nchecking its type. A malformed file whose trailer is a number, array or other\nnon-dictionary object therefore raised a raw AttributeError instead of\nPdfReadError. Validate the object and raise PdfReadError with the type we got.",
+          "timestamp": "2026-12-14T19:25:11+01:00",
+          "tree_id": "4ecdf53545af509fdd517ff54bed0b3c345cf046",
+          "url": "https://github.com/py-pdf/pypdf/commit/1efe143a669e3c595c49d81e7ec7f4d472d18ca5"
+        },
+        "date": 1797272903888,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 81.049621893171,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007391738071446045",
+            "extra": "mean: 12.338120482758935 msec\nrounds: 87"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 62.11261428386028,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005464120515792905",
+            "extra": "mean: 16.099789254239234 msec\nrounds: 59"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 2.112419138269477,
+            "unit": "iter/sec",
+            "range": "stddev: 0.02503820207119184",
+            "extra": "mean: 473.39090140000053 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 58.61001782144442,
+            "unit": "iter/sec",
+            "range": "stddev: 0.013847254056943944",
+            "extra": "mean: 17.06192963541664 msec\nrounds: 96"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.36753216961852647,
+            "unit": "iter/sec",
+            "range": "stddev: 0.021108877676666287",
+            "extra": "mean: 2.7208502620000106 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.9441959656149923,
+            "unit": "iter/sec",
+            "range": "stddev: 0.030234032598518475",
+            "extra": "mean: 514.3514427999946 msec\nrounds: 5"
           }
         ]
       }
