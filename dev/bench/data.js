@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796904237909,
+  "lastUpdate": 1797253014415,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -136295,6 +136295,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0020725087580237187",
             "extra": "mean: 586.5732307999991 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "75754746+Yahiro025@users.noreply.github.com",
+            "name": "Bennett Payoyo",
+            "username": "Yahiro025"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "cd93830a453ae9dfb46005749a34a45a505d5340",
+          "message": "BUG: Measure multiline form text using glyph widths (#4629)\n\n* BUG: Measure multiline form text using glyph widths\n\nUse the same glyph IDs for measuring a word and drawing it. For Type 0 fonts, looking up Unicode code points can underestimate the width and leave text clipped at the right edge.\n\nCloses #4626\n\n* TST: Simplify glyph width test in test_scale_text",
+          "timestamp": "2026-12-14T13:54:38+01:00",
+          "tree_id": "106e13f52e8a417776f3a61240713cf43456ade8",
+          "url": "https://github.com/py-pdf/pypdf/commit/cd93830a453ae9dfb46005749a34a45a505d5340"
+        },
+        "date": 1797252997480,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 8.543561448157623,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005343932380234414",
+            "extra": "mean: 117.0472063750001 msec\nrounds: 8"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 23.009621151909048,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0014235290361149023",
+            "extra": "mean: 43.46008104166602 msec\nrounds: 24"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.3789428657884145,
+            "unit": "iter/sec",
+            "range": "stddev: 0.009529865971098046",
+            "extra": "mean: 2.638920244400002 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 22.42485248108806,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0016096823068655055",
+            "extra": "mean: 44.593381421052705 msec\nrounds: 19"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.1491115062692871,
+            "unit": "iter/sec",
+            "range": "stddev: 0.03359454939477483",
+            "extra": "mean: 6.706390573200002 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.663904399560754,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0011093032007909373",
+            "extra": "mean: 600.9960669999941 msec\nrounds: 5"
           }
         ]
       }
