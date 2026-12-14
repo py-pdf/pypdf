@@ -1387,6 +1387,55 @@ def _page_with_helvetica(content_stream: bytes) -> BytesIO:
     return buffer
 
 
+def test_raised_fraction_after_a_number() -> None:
+    """The first digit of the fraction must not become part of the integer (#4632)."""
+    page = PdfReader(_page_with_helvetica(
+        b"BT /F1 11 Tf .11 Tc 1 0 0 1 72 700 Tm (bear interest at the rate of 1) Tj ET\n"
+        b"BT /F1 7 Tf 0 Tc 1 0 0 1 210.44 704 Tm (1/2) Tj ET\n"
+        b"BT /F1 11 Tf .11 Tc 1 0 0 1 220.16 700 Tm (% per month) Tj ET"
+    )).pages[0]
+    assert page.extract_text() == "bear interest at the rate of 1 1/2% per month"
+
+
+@pytest.mark.parametrize(
+    ("size", "y", "mark", "expected"),
+    [
+        (8, 704, "2", "102"),
+        (8, 700, "2", "102"),
+        (8, 701, "2", "102"),
+        (8, 696, "2", "102"),
+        (12, 704, "2", "102"),
+        (8, 704, "a", "10a"),
+        (8, 704, " 2", "10 2"),
+        (8, 720, "2", "10\n2"),
+    ],
+)
+def test_nearby_runs_without_a_raised_fraction(size: int, y: int, mark: str, expected: str) -> None:
+    stream = (
+        "BT /F1 12 Tf 1 0 0 1 72 700 Tm (10) Tj ET\n"
+        f"BT /F1 {size} Tf 1 0 0 1 85.35 {y} Tm ({mark}) Tj ET"
+    )
+    assert PdfReader(_page_with_helvetica(stream.encode())).pages[0].extract_text() == expected
+
+
+def test_raised_fraction_after_a_word_gap() -> None:
+    """The ordinary gap check already inserted a space."""
+    stream = (
+        b"BT /F1 12 Tf 1 0 0 1 72 700 Tm (10) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 92 704 Tm (1/2) Tj ET"
+    )
+    assert PdfReader(_page_with_helvetica(stream)).pages[0].extract_text() == "10 1/2"
+
+
+def test_raised_fraction_uses_decoded_text() -> None:
+    """The character codes themselves are not ASCII digits."""
+    stream = (
+        b"BT /F1 12 Tf 1 0 0 1 72 700 Tm <00010002> Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 96 704 Tm <000300040005> Tj ET"
+    )
+    assert PdfReader(_page_with_cid_font("301∕2", stream)).pages[0].extract_text() == "30 1∕2"
+
+
 def _page_with_cid_font(text: str, content_stream: bytes | None = None) -> BytesIO:
     """
     Build a single page showing `text` through a Type0/Identity-H font.

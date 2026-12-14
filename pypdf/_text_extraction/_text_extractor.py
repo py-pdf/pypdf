@@ -27,6 +27,7 @@
 # ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, NamedTuple
@@ -34,7 +35,9 @@ from typing import Any, NamedTuple
 from .._codecs import encoding_dict_from_named_encoding
 from ..generic import DictionaryObject, TextStringObject
 from ..generic._font import Font, FontDescriptor
-from . import OrientationNotFoundError, crlf_space_check, get_display_str, get_text_operands, mult
+from . import OrientationNotFoundError, crlf_space_check, get_display_str, get_text_operands, mult, orient
+
+_RAISED_FRACTION = re.compile(r"\d+[/⁄∕]\d+")
 
 
 def _get_number_operand(operands: list[Any], index: int, default: float) -> float:
@@ -170,14 +173,35 @@ class TextExtraction:
     def compute_str_widths(self, str_widths: float) -> float:
         return str_widths / 1000
 
+    def _is_raised_after_digit(self, previous_size: float) -> bool:
+        """Use the superscript heuristic from the text extraction guide (#4632)."""
+        if not (self.text or self.output)[-1:].isdecimal() or self.rtl_dir:
+            return False
+        previous = mult(self.tm_prev, self.cm_prev)
+        current = mult(self.tm_matrix, self.cm_matrix)
+        if orient(previous) != 0 or orient(current) != 0:
+            return False
+        previous_height = previous_size * abs(previous[3])
+        return (
+            0 < self.font_size * abs(current[3]) <= 0.8 * previous_height
+            and current[5] - previous[5] > 0.2 * previous_height
+        )
+
     def process_operation(self, operator: bytes, operands: list[Any]) -> None:
         if operator in self.operation_handlers:
             handler = self.operation_handlers[operator]
+            digit_boundary = None
             if operator == b"Tj" and self._pending_move is not None:
                 pending_move = self._pending_move
                 self._pending_move = None
+                raised = self._is_raised_after_digit(pending_move.font_state.str_height)
                 self._post_process_text_operation(pending_move.str_widths, pending_move.font_state)
+                if raised and (self.text or self.output)[-1:].isdecimal():
+                    digit_boundary = len(self.text)
             str_widths = handler(operands)
+            # Inspect decoded text, since a PDF character code need not be a Unicode digit.
+            if digit_boundary is not None and _RAISED_FRACTION.match(self.text, digit_boundary):
+                self.text = self.text[:digit_boundary] + " " + self.text[digit_boundary:]
 
             # Post-process operations that affect text positioning. A move only matters once
             # text is shown from the new position, so it is compared then: a move that is not
