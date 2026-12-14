@@ -1,5 +1,24 @@
 # CHANGELOG
 
+## Version 7.4.0, 2026-12-14
+
+### Security (SEC)
+- Avoid storing EncodedStreamObject data for text extraction (#4635)
+- Limit amount of allowed articles (#4634)
+
+### New Features (ENH)
+- Load image content lazily (#4614)
+
+### Bug Fixes (BUG)
+- Measure multiline form text using glyph widths (#4629)
+- Decode image masks without BitsPerComponent (#4590)
+- Apply /Predictor when decoding /LZWDecode streams (#4307)
+
+### Maintenance (MAINT)
+- Measure shown strings in one Font method for both modes (#4608)
+
+[Full Changelog](https://github.com/py-pdf/pypdf/compare/7.3.1...7.4.0)
+
 ## Version 7.3.1, 2026-12-08
 
 ### Security (SEC)

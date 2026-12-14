@@ -129,6 +129,9 @@ class Configuration:
     or appending pages.
     """
 
+    articles_maximum_entries: int = 10_000
+    """The maximum allowed number of articles per call."""
+
     embedded_files_maximum_count: int = 1000
     """The maximum allowed number of embedded files."""
     embedded_files_maximum_output_length: int = 250_000_000

@@ -5,7 +5,8 @@ from pathlib import Path
 import pytest
 
 import pypdf
-from pypdf import PdfReader, PdfWriter
+from pypdf import PdfReader, PdfWriter, apply_configuration
+from pypdf.errors import LimitReachedError
 from pypdf.generic import ArrayObject, Destination, DictionaryObject, Fit, NameObject, NullObject, TextStringObject
 
 from . import RESOURCE_ROOT, get_data_from_url
@@ -395,13 +396,13 @@ def test_iss1344_with_writer(caplog):
 def test_articles_with_writer(caplog):
     url = "https://github.com/user-attachments/files/18381699/tika-924666.pdf"
     name = "924666.pdf"
-    m = PdfWriter()
-    m.append(PdfReader(BytesIO(get_data_from_url(url=url, name=name))), (2, 10))
-    b = BytesIO()
-    m.write(b)
-    r = PdfReader(b)
-    assert len(r.threads) == 4
-    assert r.threads[0].get_object()["/F"]["/P"] == r.pages[0]
+    writer = PdfWriter()
+    writer.append(PdfReader(BytesIO(get_data_from_url(url=url, name=name))), (2, 10))
+    buf = BytesIO()
+    writer.write(buf)
+    reader = PdfReader(buf)
+    assert len(reader.threads) == 4
+    assert reader.threads[0].get_object()["/F"]["/P"] == reader.pages[0]
 
 
 @pytest.mark.skipif(not HAS_AES, reason="No AES implementation")
@@ -681,3 +682,14 @@ def test_merge_widget_with_cyclic_parent_chain():
     assert merged_second["/Kids"] == [merged_widget.raw_get("/Parent")]
     fields = [obj for obj in writer._objects if isinstance(obj, DictionaryObject) and "/T" in obj]
     assert len(fields) == 2
+
+
+@pytest.mark.enable_socket
+def test_add_articles_thread__limit(caplog):
+    url = "https://github.com/user-attachments/files/18381699/tika-924666.pdf"
+    name = "924666.pdf"
+    writer = PdfWriter()
+
+    with apply_configuration(articles_maximum_entries=10), \
+            pytest.raises(LimitReachedError, match=r"^Maximum article entry limit reached: 11 > 10\.$"):
+        writer.append(PdfReader(BytesIO(get_data_from_url(url=url, name=name))))
