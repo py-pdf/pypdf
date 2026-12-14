@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797258448309,
+  "lastUpdate": 1797260569085,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -136559,6 +136559,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.003517101467964892",
             "extra": "mean: 456.6117793999979 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "96178532+stefan6419846@users.noreply.github.com",
+            "name": "stefan6419846",
+            "username": "stefan6419846"
+          },
+          "committer": {
+            "email": "96178532+stefan6419846@users.noreply.github.com",
+            "name": "stefan6419846",
+            "username": "stefan6419846"
+          },
+          "distinct": true,
+          "id": "ff7b92a0297781fca0f5ee18f9ba7eb5543fbc55",
+          "message": "REL: 7.4.0\n\n## What's new\n\n### Security (SEC)\n- Avoid storing EncodedStreamObject data for text extraction (#4635) by @stefan6419846\n- Limit amount of allowed articles (#4634) by @stefan6419846\n\n### New Features (ENH)\n- Load image content lazily (#4614) by @stefan6419846\n\n### Bug Fixes (BUG)\n- Measure multiline form text using glyph widths (#4629) by @Yahiro025\n- Decode image masks without BitsPerComponent (#4590) by @Zephyr761\n- Apply /Predictor when decoding /LZWDecode streams (#4307) by @metsw24-max\n\n### Maintenance (MAINT)\n- Measure shown strings in one Font method for both modes (#4608) by @MartinThoma\n\n[Full Changelog](https://github.com/py-pdf/pypdf/compare/7.3.1...7.4.0)",
+          "timestamp": "2026-12-14T16:00:22+01:00",
+          "tree_id": "0776e5478923e3398c8dd0f3179066b3b85d004e",
+          "url": "https://github.com/py-pdf/pypdf/commit/ff7b92a0297781fca0f5ee18f9ba7eb5543fbc55"
+        },
+        "date": 1797260555554,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 11.374644615437756,
+            "unit": "iter/sec",
+            "range": "stddev: 0.008085703410364659",
+            "extra": "mean: 87.9148346000008 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 25.49251722892708,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01559795255878464",
+            "extra": "mean: 39.2271971818174 msec\nrounds: 11"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.5066657191801538,
+            "unit": "iter/sec",
+            "range": "stddev: 0.013966679787420395",
+            "extra": "mean: 1.973687901400001 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 27.560387994518134,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0009651326659959139",
+            "extra": "mean: 36.28395943478386 msec\nrounds: 23"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.18839454122712807,
+            "unit": "iter/sec",
+            "range": "stddev: 0.02822369400308512",
+            "extra": "mean: 5.3080094226 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 2.449692678777855,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01058246832721383",
+            "extra": "mean: 408.2144706000008 msec\nrounds: 5"
           }
         ]
       }
