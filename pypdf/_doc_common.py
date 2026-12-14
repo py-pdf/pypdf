@@ -775,7 +775,7 @@ class PdfDocCommon(ABC):
             self._write_field(fileobj, field, field_attributes)
             fileobj.write("\n")
         retval[key] = Field(field)
-        obj = retval[key].indirect_reference.get_object()  # to get the full object
+        obj = field
         if obj.get(FieldDictionaryAttributes.FT, "") == "/Ch" and obj.get(NameObject(FieldDictionaryAttributes.Opt)):
             retval[key][NameObject("/_States_")] = obj[NameObject(FieldDictionaryAttributes.Opt)]
         if obj.get(FieldDictionaryAttributes.FT, "") == "/Btn" and "/AP" in obj:
