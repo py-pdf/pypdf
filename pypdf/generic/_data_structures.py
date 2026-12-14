@@ -1487,8 +1487,7 @@ class EncodedStreamObject(StreamObject):
         try:
             return self.get_data()
         finally:
-            if isinstance(self, EncodedStreamObject):
-                self.decoded_self = cached
+            self.decoded_self = cached
 
 
 CONTENT_STREAM_ARRAY_MAX_LENGTH = 10_000
