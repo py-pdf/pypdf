@@ -378,7 +378,10 @@ def test_xmp_metadata__content_stream_is_dictionary_object():
 
     with pytest.raises(
             PdfReadError,
-            match="XML in XmpInformation was invalid: 'DictionaryObject' object has no attribute 'get_data'"
+            match=(
+                "XML in XmpInformation was invalid: "
+                "'DictionaryObject' object has no attribute '_get_data_without_caching'"
+            ),
     ):
         assert reader.xmp_metadata is not None
 
