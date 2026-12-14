@@ -518,7 +518,7 @@ def _handle_flate(
                 img=img, nb=nb, base=base, lookup=lookup, mode=mode, conv=conv, hival=hival,
                 is_hival_limited=is_hival_limited, obj_as_text=obj_as_text
             )
-    elif not is_null_or_none(color_space) and color_space[0] == "/ICCBased":
+    elif not is_null_or_none(color_space) and color_space[0] == "/ICCBased":  # noqa: SIM102
         # Exclude pure black-and-white images.
         # TODO: The ICC profile itself is never applied; only the number of components
         #       (/N) and the alternate color space are used to pick the image mode.
