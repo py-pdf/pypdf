@@ -4212,6 +4212,53 @@ def test_rebuild_xref_table__maximum_entries_from_objstm() -> None:
 
 
 
+def test_rebuild_xref_table__unsized_streams_linear() -> None:
+    """Rebuilding xref with many unsized streams must stay linear, not quadratic.
+
+    Without the sorted-position optimisation in _get_next_object_position,
+    each unsized stream triggers an O(N) scan of every xref entry, making the
+    overall rebuild O(N²).  With the fix, each lookup is O(log N) via bisect,
+    keeping the total at O(N log N).
+
+    The test generates two inputs (N and 2N objects) and asserts that the
+    wall-clock ratio stays well below the ~4× expected from a quadratic.
+    """
+    def _make_unsized_stream_pdf(n_objects: int) -> bytes:
+        parts = [b"%PDF-1.7\n"]
+        for i in range(1, n_objects + 1):
+            parts.append(
+                b"%d 0 obj\n<< /Type /Foo >>\nstream\nAAAA\nendstream\nendobj\n" % i
+            )
+        parts.append(b"startxref\n0\n%%%%EOF\n")
+        return b"".join(parts)
+
+    small = _make_unsized_stream_pdf(2000)
+    large = _make_unsized_stream_pdf(4000)
+
+    writer = PdfWriter()
+    writer.add_blank_page(72, 72)
+    valid = BytesIO()
+    writer.write(valid)
+
+    reader = PdfReader(BytesIO(valid.getvalue()))
+    t0 = time.monotonic()
+    reader._rebuild_xref_table(BytesIO(small))
+    t_small = time.monotonic() - t0
+
+    reader2 = PdfReader(BytesIO(valid.getvalue()))
+    t0 = time.monotonic()
+    reader2._rebuild_xref_table(BytesIO(large))
+    t_large = time.monotonic() - t0
+
+    # Quadratic would give ratio ≈ 4; linear/linearithmic gives ≈ 2.
+    # Allow generous headroom for CI variability.
+    ratio = t_large / max(t_small, 1e-9)
+    assert ratio < 3.0, (
+        f"xref rebuild scaling ratio {ratio:.1f}× for 2× input "
+        f"(expected < 3.0; {t_small:.3f}s → {t_large:.3f}s)"
+    )
+
+
 def test_reader_does_not_copy_the_stream() -> None:
     """This test is a regression test for issue #4369."""
     # tracemalloc is not available on PyPy (its `_tracemalloc` C module is

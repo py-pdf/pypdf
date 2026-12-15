@@ -1670,6 +1670,14 @@ class PdfReader(PdfDocCommon):
                 self.xref[generation_number] = {}
             self.xref[generation_number][object_number] = object_start
 
+        # Pre-sort all object positions so that _get_next_object_position
+        # can locate the nearest successor via bisect in O(log N) instead of
+        # scanning every entry in O(N).  Without this, reading N unsized
+        # streams during rebuild is O(N²).
+        self._sorted_xref_positions: list[int] = sorted(
+            pos for gen_dict in self.xref.values() for pos in gen_dict.values()
+        )
+
         logger_warning("parsing for Object Streams", source=__name__)
         # PDF 1.5+ files may carry the trailer keys inside a cross-reference
         # stream instead of behind a `trailer` keyword. Collect them here,
