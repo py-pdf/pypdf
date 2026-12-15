@@ -671,6 +671,58 @@ def test_eof_marker_not_at_line_start(
     assert [warning for warning in normalize_warnings(caplog.text) if warning] == expected_warnings
 
 
+def _blank_pdf_bytes() -> bytes:
+    writer = PdfWriter()
+    writer.add_blank_page(200, 200)
+    buffer = BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(
+    "make_data",
+    [
+        pytest.param(lambda data: data + b"%PDF-1.4\r\n%\xe2\xe3\xcf\xd3\r\n%", id="header-after-marker"),
+        pytest.param(lambda data: data[:-1] + b"%PDF-1.4\r\n%\xe2\xe3\xcf\xd3\r\n%", id="header-glued-to-marker"),
+        pytest.param(lambda data: data + b"x\r\n%", id="one-line-between"),
+        pytest.param(lambda data: data + b"\r\n%", id="directly-below"),
+    ],
+)
+@pytest.mark.parametrize("strict", [False, True], ids=["non-strict", "strict"])
+def test_data_after_eof_marker_ending_with_percent(caplog, make_data, strict):
+    """A last line ending with % below a complete %%EOF is not a truncated marker (#4644)."""
+    data = _blank_pdf_bytes()
+    expected = PdfReader(BytesIO(data))._startxref
+
+    caplog.clear()
+    reader = PdfReader(BytesIO(make_data(data)), strict=strict)
+    assert len(reader.pages) == 1
+    assert reader._startxref == expected
+    assert [warning for warning in normalize_warnings(caplog.text) if warning] == [
+        "Ignoring data after %%EOF marker"
+    ]
+
+
+@pytest.mark.parametrize("cut", [3, 4, 5], ids=["%%E", "%%", "%"])
+@pytest.mark.parametrize("incremental", [False, True], ids=["single-revision", "incremental"])
+def test_truncated_eof_marker_still_detected(caplog, cut, incremental):
+    """A really truncated %%EOF marker is still accepted (#2853)."""
+    data = _blank_pdf_bytes()
+    if incremental:
+        # The complete %%EOF of the first revision must not be used instead.
+        writer = PdfWriter(BytesIO(data), incremental=True)
+        writer.add_blank_page(200, 200)
+        buffer = BytesIO()
+        writer.write(buffer)
+        data = buffer.getvalue()
+    expected = PdfReader(BytesIO(data))._startxref
+
+    caplog.clear()
+    reader = PdfReader(BytesIO(data[:-cut]))
+    assert reader._startxref == expected
+    assert "EOF marker seems truncated" in caplog.text
+
+
 @pytest.mark.parametrize(
     ("pdffile", "password", "should_fail"),
     [
