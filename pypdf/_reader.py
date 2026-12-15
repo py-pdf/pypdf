@@ -1746,6 +1746,10 @@ class PdfReader(PdfDocCommon):
                 except Exception:  # could be multiple causes
                     pass
 
+        # Discard the sorted cache so later xref mutations (e.g. the
+        # non-zero-indexed correction in read()) cannot use stale positions.
+        del self._sorted_xref_positions
+
         stream.seek(0, 0)
         trailers: list[tuple[int, dict[Any, Any]]] = list(xref_stream_trailers)
         for position in self._find_pdf_trailers(stream_data):

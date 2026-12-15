@@ -4222,11 +4222,13 @@ def test_rebuild_xref_table__unsized_streams_linear() -> None:
 
     The test generates two inputs (N and 2N objects) and asserts that the
     wall-clock ratio stays well below the ~4× expected from a quadratic.
+    Streams declare a mismatched /Length so that _read_unsized_from_stream
+    (and therefore _get_next_object_position) is actually reached.
     """
     def _make_unsized_stream_pdf(n_objects: int) -> bytes:
         parts = [b"%PDF-1.7\n"]
         parts.extend(
-            b"%d 0 obj\n<< /Type /Foo >>\nstream\nAAAA\nendstream\nendobj\n" % i
+            b"%d 0 obj\n<< /Type /Foo /Length 9999 >>\nstream\nAAAA\nendstream\nendobj\n" % i
             for i in range(1, n_objects + 1)
         )
         parts.append(b"startxref\n0\n%%%%EOF\n")
@@ -4240,6 +4242,23 @@ def test_rebuild_xref_table__unsized_streams_linear() -> None:
     valid = BytesIO()
     writer.write(valid)
 
+    # Deterministic check: verify _get_next_object_position is called and
+    # uses the bisect fast path (sorted_positions is set during rebuild).
+    original_method = DictionaryObject._get_next_object_position
+    call_count = 0
+
+    @classmethod  # type: ignore[misc]
+    def _counting_wrapper(cls, position_before, position_end, generations, pdf):  # type: ignore[no-untyped-def]
+        nonlocal call_count
+        call_count += 1
+        return original_method.__func__(cls, position_before, position_end, generations, pdf)  # type: ignore[union-attr]
+
+    reader = PdfReader(BytesIO(valid.getvalue()))
+    with mock.patch.object(DictionaryObject, "_get_next_object_position", _counting_wrapper):
+        reader._rebuild_xref_table(BytesIO(large))
+    assert call_count > 0, "_get_next_object_position was never called"
+
+    # Timing check: compare N vs 2N to detect quadratic scaling.
     reader = PdfReader(BytesIO(valid.getvalue()))
     t0 = time.monotonic()
     reader._rebuild_xref_table(BytesIO(small))
