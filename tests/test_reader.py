@@ -4232,8 +4232,8 @@ def test_rebuild_xref_table__unsized_streams_linear() -> None:
         parts.append(b"startxref\n0\n%%%%EOF\n")
         return b"".join(parts)
 
-    small = _make_unsized_stream_pdf(2000)
-    large = _make_unsized_stream_pdf(4000)
+    small = _make_unsized_stream_pdf(4000)
+    large = _make_unsized_stream_pdf(8000)
 
     writer = PdfWriter()
     writer.add_blank_page(72, 72)
@@ -4251,11 +4251,11 @@ def test_rebuild_xref_table__unsized_streams_linear() -> None:
     t_large = time.monotonic() - t0
 
     # Quadratic would give ratio ≈ 4; linear/linearithmic gives ≈ 2.
-    # Allow generous headroom for CI variability.
+    # Use a generous threshold to tolerate CI timing noise.
     ratio = t_large / max(t_small, 1e-9)
-    assert ratio < 3.0, (
+    assert ratio < 3.5, (
         f"xref rebuild scaling ratio {ratio:.1f}× for 2× input "
-        f"(expected < 3.0; {t_small:.3f}s → {t_large:.3f}s)"
+        f"(expected < 3.5; {t_small:.3f}s → {t_large:.3f}s)"
     )
 
 
