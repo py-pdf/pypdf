@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797344907515,
+  "lastUpdate": 1797345396707,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -136823,6 +136823,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0022811538745259497",
             "extra": "mean: 636.8500102000013 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "90474617+antoinegaubil@users.noreply.github.com",
+            "name": "Antoine Gaubil",
+            "username": "antoinegaubil"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a4962d63ffeee15e93fdd8d78ce49bfe2dd425d2",
+          "message": "PI: Look up generation numbers once when cloning in incremental mode (#4624)\n\nSince #4484, cloning a document into an incremental writer scanned every\ngeneration bucket of the cross-reference table for each object, which is\nquadratic for documents with many generation numbers. Build the mapping from\nobject number to its highest generation once before the loop instead.",
+          "timestamp": "2026-12-15T15:34:44+01:00",
+          "tree_id": "4ba8af5ecb84abb4a6a7b6960477909d1d1a4464",
+          "url": "https://github.com/py-pdf/pypdf/commit/a4962d63ffeee15e93fdd8d78ce49bfe2dd425d2"
+        },
+        "date": 1797345382886,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 11.926268279321754,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00041108860157679943",
+            "extra": "mean: 83.84852466666715 msec\nrounds: 6"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 23.903811997551603,
+            "unit": "iter/sec",
+            "range": "stddev: 0.02573712675465255",
+            "extra": "mean: 41.83433169999944 msec\nrounds: 20"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.5341791143099511,
+            "unit": "iter/sec",
+            "range": "stddev: 0.015245059663962276",
+            "extra": "mean: 1.8720312592000028 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 28.183879398141013,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0013070467402971305",
+            "extra": "mean: 35.48127586956533 msec\nrounds: 23"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.17476053677482017,
+            "unit": "iter/sec",
+            "range": "stddev: 0.04034297355426384",
+            "extra": "mean: 5.722115635800003 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 2.206905024291269,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005872349647502732",
+            "extra": "mean: 453.1232603999996 msec\nrounds: 5"
           }
         ]
       }
