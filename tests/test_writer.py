@@ -23,7 +23,7 @@ from pypdf import (
     apply_configuration,
 )
 from pypdf._doc_common import PdfDocCommon
-from pypdf._utils import get_stream_data
+from pypdf._utils import _TraversalState, get_stream_data
 from pypdf._writer import _NamedDestinationIndex, _RootPagePrefix
 from pypdf.annotations import Link, Text
 from pypdf.constants import FieldDictionaryAttributes
@@ -5077,7 +5077,9 @@ def test_add_articles_thread__cyclic() -> None:
             expected_exception=LimitReachedError,
             match=r"^Detected cyclic article structure\.$"
     ):
-        writer._add_articles_thread(thread=thread, pages={}, reader=reader)
+        writer._add_articles_thread(
+            thread=thread, pages={}, reader=reader, traversal_state=_TraversalState()
+        )
 
 
 def test_page_layout_warning_lists_the_valid_layouts(caplog):
