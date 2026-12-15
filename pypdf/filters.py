@@ -62,6 +62,7 @@ from .constants import (
     FilterTypeAbbreviations,
     FilterTypes,
     ImageAttributes,
+    LzwFilterParameters,
     StreamAttributes,
 )
 from .errors import DependencyError, LimitReachedError, PdfReadError, PdfStreamError
@@ -360,12 +361,33 @@ class LZWDecode:
         STOP = 257
         CLEARDICT = 256
 
-        def __init__(self, data: bytes) -> None:
+        def __init__(self, data: bytes, early_change: int = 1) -> None:
             self.data = data
+            self.early_change = early_change
 
         def decode(self) -> bytes:
             configuration = get_configuration()
-            return _LzwCodec(max_output_length=configuration.lzw_maximum_output_length).decode(self.data)
+            return _LzwCodec(
+                max_output_length=configuration.lzw_maximum_output_length,
+                early_change=self.early_change,
+            ).decode(self.data)
+
+    @staticmethod
+    def _get_early_change(decode_parms: DictionaryObject | None) -> int:
+        """§7.4.4.3, optional /EarlyChange parameter for the LZWDecode filter (ISO 32000)."""
+        if not isinstance(decode_parms, dict):
+            # Invalid parameters are already reported by the predictor, which gets the same object.
+            return 1
+        value = decode_parms.get(LzwFilterParameters.EARLY_CHANGE, 1)
+        if isinstance(value, PdfObject):
+            value = value.get_object()
+        if not isinstance(value, int) or value not in {0, 1}:
+            logger_warning(
+                "Ignoring invalid /EarlyChange value: %(value)s",
+                source=__name__, value=value,
+            )
+            return 1
+        return int(value)
 
     @staticmethod
     def decode(
@@ -387,7 +409,9 @@ class LZWDecode:
           PdfReadError: Unsupported parameters have been found.
 
         """
-        return Predictor(decode_parms).decode(LZWDecode.Decoder(data).decode())
+        return Predictor(decode_parms).decode(
+            LZWDecode.Decoder(data, LZWDecode._get_early_change(decode_parms)).decode()
+        )
 
 
 class ASCII85Decode:
