@@ -1465,7 +1465,7 @@ def test__derive_encoding_from_truetype_font_file__renumbered_glyphs_windows_sym
     """
     glyph_order = [".notdef"] + [f"glyph{index:05d}" for index in range(1, 40)]
     font_data = _build_symbolic_truetype_font(
-        [(3, 0, {0xF0C7: "glyph00001", 0xF0FC: "glyph00002"})],
+        [(3, 0, {0xF081: "glyph00001", 0xF0C7: "glyph00002", 0xF0FC: "glyph00003"})],
         glyph_order,
     )
     assert _derive_encoding_from_truetype_font_file(font_data) == {0xC7: "Ç", 0xFC: "ü"}
