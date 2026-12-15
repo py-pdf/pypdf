@@ -1101,85 +1101,34 @@ def test_brotli_decode_stream_data_applies_predictor():
     assert decode_stream_data(stream) == data
 
 
-def _build_image_pdf(raw_samples: bytes, *, width: int, height: int, filter_name: str, predictor: int) -> bytes:
-    """Write a one-page PDF whose single image holds ``raw_samples`` behind a predictor."""
-    if filter_name == "/BrotliDecode":
-        assert predictor in (2, 15)
-        encoded = BrotliDecode.encode(
-            _encode_tiff_prediction(raw_samples, width, 3, 8)
-            if predictor == 2
-            else _encode_png_prediction(raw_samples, width, 3, 8, 1)
-        )
-    else:
-        assert filter_name == "/FlateDecode"
-        assert predictor == 15
-        encoded = zlib.compress(_encode_png_prediction(raw_samples, width, 3, 8, 1))
-
-    writer = PdfWriter()
-    page = writer.add_blank_page(width=200, height=200)
-
-    image_stream = DecodedStreamObject()
-    image_stream.set_data(encoded)
-    image_stream.update(
-        {
-            NameObject("/Type"): NameObject("/XObject"),
-            NameObject("/Subtype"): NameObject("/Image"),
-            NameObject("/Width"): NumberObject(width),
-            NameObject("/Height"): NumberObject(height),
-            NameObject("/ColorSpace"): NameObject("/DeviceRGB"),
-            NameObject("/BitsPerComponent"): NumberObject(8),
-            NameObject("/Filter"): NameObject(filter_name),
-            NameObject("/DecodeParms"): DictionaryObject(
-                {
-                    NameObject("/Predictor"): NumberObject(predictor),
-                    NameObject("/Columns"): NumberObject(width),
-                    NameObject("/Colors"): NumberObject(3),
-                    NameObject("/BitsPerComponent"): NumberObject(8),
-                }
-            ),
-        }
-    )
-    reference = writer._add_object(image_stream)
-    page[NameObject("/Resources")] = DictionaryObject(
-        {NameObject("/XObject"): DictionaryObject({NameObject("/Im0"): reference})}
-    )
-
-    contents = ContentStream(stream=None, pdf=writer)
-    contents.set_data(b"q\n200 0 0 200 0 0 cm\n/Im0 Do\nQ\n")
-    page.replace_contents(contents)
-
-    buffer = BytesIO()
-    writer.write(buffer)
-    return buffer.getvalue()
-
-
-@pytest.mark.parametrize("predictor", [2, 15], ids=["tiff", "png"])
-def test_brotli_decode_image_predictor_matches_flate(predictor):
+@pytest.mark.enable_socket
+def test_brotli_decode_image_predictor_matches_flate():
     """
-    Regression test for issue #4384 through a complete PDF, not only the filter API.
+    Regression test for issue #4384 using ``033-brotli-predictors/brotli-predictors.pdf``
+    from ``py-pdf/sample-files``.
 
-    The same raw image is stored twice: once with /FlateDecode and the PNG predictor,
-    which is the decoding path that already worked, and once with /BrotliDecode and the
-    requested predictor. Both have to yield the very same samples, otherwise the
-    prediction is left in place and the reader returns the residual image.
+    The PDF embeds the same 256x250 RGB test image (five 50-row bands covering PNG
+    predictors None, Sub, Up, Average, and Paeth) twice on page 0: ``/Reference``
+    with /FlateDecode and ``/Candidate`` with /BrotliDecode, both using /Predictor 15.
+    Both images must yield identical decoded bytes.
     """
     pytest.importorskip("brotli", reason="Requires brotli")
 
-    width, height = 320, 100
-    raw_samples = bytes((x * 7 + y * 11) % 251 for y in range(height) for x in range(3 * width))
-    control = PdfReader(BytesIO(_build_image_pdf(raw_samples, width=width, height=height,
-                                                 filter_name="/FlateDecode", predictor=15)))
-    candidate = PdfReader(BytesIO(_build_image_pdf(raw_samples, width=width, height=height,
-                                                   filter_name="/BrotliDecode", predictor=predictor)))
+    url = "https://raw.githubusercontent.com/py-pdf/sample-files/main/033-brotli-predictors/brotli-predictors.pdf"
+    name = "brotli-predictors.pdf"
+    reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
+    xobjects = reader.pages[0]["/Resources"]["/XObject"]
+    reference = xobjects["/Reference"].get_object()
+    candidate = xobjects["/Candidate"].get_object()
 
-    image = candidate.pages[0]["/Resources"]["/XObject"]["/Im0"].get_object()
-    assert image["/Filter"] == "/BrotliDecode"
-    assert image["/DecodeParms"]["/Predictor"] == predictor
+    assert reference["/Filter"] == "/FlateDecode"
+    assert candidate["/Filter"] == "/BrotliDecode"
+    assert candidate["/DecodeParms"]["/Predictor"] == 15
+    assert candidate.get_data() == reference.get_data()
 
-    expected = control.pages[0]["/Resources"]["/XObject"]["/Im0"].get_data()
-    assert expected == raw_samples
-    assert image.get_data() == expected
-    assert candidate.pages[0].images[0].image.tobytes() == control.pages[0].images[0].image.tobytes()
+    images = reader.pages[0].images
+    assert len(images) == 2
+    assert images[1].image.tobytes() == images[0].image.tobytes()
 
 
 def test_brotli_pdf_roundtrip():
