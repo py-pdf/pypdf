@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797344514872,
+  "lastUpdate": 1797344640818,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -188701,6 +188701,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.030234032598518475",
             "extra": "mean: 514.3514427999946 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "143160525+Ohyesabhi28@users.noreply.github.com",
+            "name": "Abhinav Nair",
+            "username": "Ohyesabhi28"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4576e7aea8fa18192472e10240e1eabf0674e28d",
+          "message": "ROB: Recover from a negative xref offset and a rebuild during index correction (#4619)\n\n* ROB: Recover from a negative xref offset and a rebuild during index correction\n\nA standard xref entry with a negative offset made the reader seek to a\nnegative position and raise a ValueError. Such an entry is now treated like any\nother invalid entry, so the object is looked up by scanning the file.\n\nWhen the xref table does not start at 0, correcting the object numbers could\nrebuild the table. The loop kept going over the replaced table and raised a\nKeyError. It now stops after the rebuild.\n\n* ROB: Unpack the recovery cache as (offset, generation)\n\nThe recovery cache stores (offset, generation), but the xref table reader\nunpacked it the other way round. A recovered entry therefore went into the\nwrong generation with a wrong offset. Reading pages hid this by finding the\nobject again, but an incremental writer saw no pages.\n\nThe negative-offset test now checks the recovered xref entry and the\nincremental writer.\n\n* TST: Cover the recovery paths reached after the unpacking fix\n\nThe wrong unpacking order used to route recovered entries through other\ncode by accident. Add tests that reach the \"wrong pointing object\" warning\nand the recovery of an object with an unknown generation directly.\n\n* TST: Address review comments on the xref tests\n\nRename the xref entry helper to start with an action, assert exact log\nmessages through caplog.messages and fix the spacing between functions.\nThe helper now computes the object offsets instead of hard-coding them;\ntwo of them were slightly off, which logged extra warnings.",
+          "timestamp": "2026-12-15T15:19:41+01:00",
+          "tree_id": "4f2b690a45765bb8e751a6bdf9ef7effb26adc4f",
+          "url": "https://github.com/py-pdf/pypdf/commit/4576e7aea8fa18192472e10240e1eabf0674e28d"
+        },
+        "date": 1797344626266,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 50.945827384565575,
+            "unit": "iter/sec",
+            "range": "stddev: 0.010838550626059918",
+            "extra": "mean: 19.62869289473857 msec\nrounds: 57"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 30.714538155526547,
+            "unit": "iter/sec",
+            "range": "stddev: 0.012392101942808783",
+            "extra": "mean: 32.55787194117608 msec\nrounds: 34"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.4227439044974515,
+            "unit": "iter/sec",
+            "range": "stddev: 0.02906023294420413",
+            "extra": "mean: 702.8671828000029 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 42.52969622792264,
+            "unit": "iter/sec",
+            "range": "stddev: 0.016394880560786838",
+            "extra": "mean: 23.512982426228934 msec\nrounds: 61"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.26737321952178694,
+            "unit": "iter/sec",
+            "range": "stddev: 0.06501357651376197",
+            "extra": "mean: 3.740090356799982 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.5381443711991074,
+            "unit": "iter/sec",
+            "range": "stddev: 0.025025268020823797",
+            "extra": "mean: 650.1340307999953 msec\nrounds: 5"
           }
         ]
       }
