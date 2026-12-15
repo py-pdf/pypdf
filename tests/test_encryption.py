@@ -6,6 +6,7 @@ import secrets
 import subprocess
 import sys
 from io import BytesIO
+from pathlib import Path
 from typing import NoReturn
 
 import pytest
@@ -309,7 +310,7 @@ def test_pdf_encrypt(pdf_file_path, alg, requires_aes):
                 owner_password=owner_password,
                 algorithm=alg,
             )
-            with open(pdf_file_path, "wb") as output_stream:
+            with Path(pdf_file_path).open("wb") as output_stream:
                 writer.write(output_stream)
         assert exc.value.args[0] == _DEPENDENCY_ERROR_STR
         return
@@ -317,7 +318,7 @@ def test_pdf_encrypt(pdf_file_path, alg, requires_aes):
     writer.encrypt(
         user_password=user_password, owner_password=owner_password, algorithm=alg
     )
-    with open(pdf_file_path, "wb") as output_stream:
+    with Path(pdf_file_path).open("wb") as output_stream:
         writer.write(output_stream)
 
     reader = PdfReader(pdf_file_path)
@@ -409,7 +410,7 @@ def test_pdf_encrypt_multiple(pdf_file_path, count):
             owner_password=owner_password,
             algorithm="RC4-128",
         )
-    with open(pdf_file_path, "wb") as output_stream:
+    with Path(pdf_file_path).open("wb") as output_stream:
         writer.write(output_stream)
 
     reader = PdfReader(pdf_file_path)
@@ -524,7 +525,7 @@ def test_encrypt_stream_dictionary(pdf_file_path):
         owner_password=None,
         algorithm="RC4-128",
     )
-    with open(pdf_file_path, "wb") as output_stream:
+    with Path(pdf_file_path).open("wb") as output_stream:
         writer.write(output_stream)
 
     reader = PdfReader(pdf_file_path)

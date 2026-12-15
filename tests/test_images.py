@@ -239,7 +239,7 @@ def test_image_extraction(src, page_index, image_key, expected):
     actual_image = reader.pages[page_index].images[image_key]
     if not expected.exists():
         # A little helper for test generation
-        with open(f"page-{page_index}-{actual_image.name}", "wb") as fp:
+        with Path(f"page-{page_index}-{actual_image.name}").open("wb") as fp:
             fp.write(actual_image.data)
     assert image_similarity(BytesIO(actual_image.data), expected) >= 0.99
 

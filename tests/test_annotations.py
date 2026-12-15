@@ -1,6 +1,7 @@
 """Test the pypdf.annotations submodule."""
 
 from io import BytesIO
+from pathlib import Path
 
 import pytest
 
@@ -62,7 +63,7 @@ def test_ellipse(pdf_file_path):
     writer.add_annotation(0, ellipse_annotation)
 
     # Assert: You need to inspect the file manually
-    with open(pdf_file_path, "wb") as fp:
+    with Path(pdf_file_path).open("wb") as fp:
         writer.write(fp)
 
 
@@ -83,7 +84,7 @@ def test_text(pdf_file_path):
     writer.add_annotation(0, text_annotation)
 
     # Assert: You need to inspect the file manually
-    with open(pdf_file_path, "wb") as fp:
+    with Path(pdf_file_path).open("wb") as fp:
         writer.write(fp)
 
 
@@ -123,7 +124,7 @@ def test_free_text(pdf_file_path):
     writer.add_annotation(0, free_text_annotation)
 
     # Assert: You need to inspect the file manually
-    with open(pdf_file_path, "wb") as fp:
+    with Path(pdf_file_path).open("wb") as fp:
         writer.write(fp)
 
 
@@ -206,7 +207,7 @@ def test_polygon(pdf_file_path):
     writer.add_annotation(0, annotation)
 
     # Assert: You need to inspect the file manually
-    with open(pdf_file_path, "wb") as fp:
+    with Path(pdf_file_path).open("wb") as fp:
         writer.write(fp)
 
 
@@ -232,7 +233,7 @@ def test_polyline(pdf_file_path):
     writer.add_annotation(0, annotation)
 
     # Assert: You need to inspect the file manually
-    with open(pdf_file_path, "wb") as fp:
+    with Path(pdf_file_path).open("wb") as fp:
         writer.write(fp)
 
 
@@ -254,7 +255,7 @@ def test_line(pdf_file_path):
     writer.add_annotation(0, line_annotation)
 
     # Assert: You need to inspect the file manually
-    with open(pdf_file_path, "wb") as fp:
+    with Path(pdf_file_path).open("wb") as fp:
         writer.write(fp)
 
 
@@ -276,7 +277,7 @@ def test_rectangle(pdf_file_path):
     writer.add_annotation(0, square_annotation)
 
     # Assert: You need to inspect the file manually
-    with open(pdf_file_path, "wb") as fp:
+    with Path(pdf_file_path).open("wb") as fp:
         writer.write(fp)
 
 
@@ -340,7 +341,7 @@ def test_highlight(pdf_file_path):
             assert obj["/F"] == NumberObject(4)
 
     # Assert: You need to inspect the file manually
-    with open(pdf_file_path, "wb") as fp:
+    with Path(pdf_file_path).open("wb") as fp:
         writer.write(fp)
 
 
@@ -393,7 +394,7 @@ def test_link(pdf_file_path):
     writer.add_annotation(0, link_annotation)
 
     # Assert: You need to inspect the file manually
-    with open(pdf_file_path, "wb") as fp:
+    with Path(pdf_file_path).open("wb") as fp:
         writer.write(fp)
 
 

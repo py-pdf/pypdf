@@ -186,7 +186,7 @@ class PdfReader(PdfDocCommon):
             )
         self._stream_opened = False
         if isinstance(stream, (str, Path)):
-            with open(stream, "rb") as fh:
+            with Path(stream).open("rb") as fh:
                 stream = BytesIO(fh.read())
             self._stream_opened = True
         self.read(stream)

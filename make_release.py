@@ -5,6 +5,7 @@ import subprocess
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 
 GH_ORG = "py-pdf"
 GH_PROJECT = "pypdf"
@@ -74,7 +75,7 @@ def print_instructions(new_version: str) -> None:
 
 def adjust_version_py(version: str) -> None:
     """Adjust the __version__ string."""
-    with open(VERSION_FILE_PATH, "w") as fp:
+    with Path(VERSION_FILE_PATH).open("w") as fp:
         fp.write(f'__version__ = "{version}"\n')
 
 
@@ -113,7 +114,7 @@ def write_commit_msg_file(new_version: str, commit_changes: str) -> None:
 
         git commit -eF RELEASE_COMMIT_MSG.md && git push
     """
-    with open("RELEASE_COMMIT_MSG.md", "w") as fp:
+    with Path("RELEASE_COMMIT_MSG.md").open("w") as fp:
         fp.write(f"REL: {new_version}\n\n")
         fp.write("## What's new\n")
         fp.write(commit_changes)
@@ -129,7 +130,7 @@ def write_release_msg_file(
 
         git tag -eF RELEASE_TAG_MSG.md && git push
     """
-    with open("RELEASE_TAG_MSG.md", "w") as fp:
+    with Path("RELEASE_TAG_MSG.md").open("w") as fp:
         fp.write(f"Version {new_version}, {today:%Y-%m-%d}\n\n")
         fp.write("## What's new\n")
         fp.write(commit_changes)
@@ -194,7 +195,7 @@ def get_changelog(changelog_path: str) -> str:
         Data of the CHANGELOG
 
     """
-    with open(changelog_path, encoding="utf-8") as fh:
+    with Path(changelog_path).open(encoding="utf-8") as fh:
         return fh.read()
 
 
@@ -207,7 +208,7 @@ def write_changelog(new_changelog: str, changelog_path: str) -> None:
         changelog_path: Path where the CHANGELOG file is
 
     """
-    with open(changelog_path, "w", encoding="utf-8") as fh:
+    with Path(changelog_path).open("w", encoding="utf-8") as fh:
         fh.write(new_changelog)
 
 

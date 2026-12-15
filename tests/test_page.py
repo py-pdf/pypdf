@@ -45,7 +45,7 @@ def get_all_sample_files():
     meta_file = SAMPLE_ROOT / "files.json"
     if not Path(meta_file).is_file():
         return {"data": []}
-    with open(meta_file) as fp:
+    with Path(meta_file).open() as fp:
         data = fp.read()
     return json.loads(data)
 
@@ -1046,7 +1046,7 @@ def test_annotation_setter(pdf_file_path):
     arr.append(ind_obj)
 
     # Assert manually
-    with open(pdf_file_path, "wb") as fp:
+    with Path(pdf_file_path).open("wb") as fp:
         writer.write(fp)
 
 

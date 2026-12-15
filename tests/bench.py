@@ -5,6 +5,7 @@ The results are on https://py-pdf.github.io/pypdf/dev/bench/
 Please keep in mind that the variance is high.
 """
 from io import BytesIO
+from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import pytest
@@ -83,7 +84,7 @@ def merge():
     writer.append(PdfReader(pdf_path), outline_item="True")
 
     # File handle
-    with open(pdf_path, "rb") as fh:
+    with Path(pdf_path).open("rb") as fh:
         writer.append(fh)
 
     outline_item = writer.add_outline_item(title="An outline item", page_number=0)
@@ -128,7 +129,7 @@ def test_merge(benchmark):
 
 
 def text_extraction(pdf_path):
-    with open(pdf_path, mode="rb") as fd:
+    with Path(pdf_path).open(mode="rb") as fd:
         reader = PdfReader(fd)
         text = ""
         for page in reader.pages:

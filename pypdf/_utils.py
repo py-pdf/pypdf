@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from io import DEFAULT_BUFFER_SIZE
 from os import SEEK_CUR
+from pathlib import Path
 from re import Pattern
 from typing import (
     IO,
@@ -467,7 +468,7 @@ def mark_location(stream: StreamType) -> None:
     # Mainly for debugging
     radius = 5000
     stream.seek(-radius, 1)
-    with open("pypdf_pdfLocation.txt", "wb") as output_fh:
+    with Path("pypdf_pdfLocation.txt").open("wb") as output_fh:
         output_fh.write(stream.read(radius))
         output_fh.write(b"HERE")
         output_fh.write(stream.read(radius))
