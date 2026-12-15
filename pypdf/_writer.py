@@ -1410,7 +1410,7 @@ class PdfWriter(PdfDocCommon):
         self._root_object = reader.root_object.clone(self)
         self._pages = self._root_object.raw_get("/Pages")
 
-        trailer_size = cast(int, reader.trailer["/Size"])
+        trailer_size = cast(int, reader.trailer.get("/Size", 0))
         if len(self._objects) > trailer_size:
             if self.strict:
                 raise PdfReadError(
