@@ -899,7 +899,7 @@ def test_circular_xref_prev_reference(caplog):
     assert "Circular xref chain detected" in caplog.text
 
 
-def _pdf_with_trailer_entries(entries: bytes) -> bytes:
+def _build_pdf_with_trailer_entries(entries: bytes) -> bytes:
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -928,7 +928,7 @@ def _pdf_with_trailer_entries(entries: bytes) -> bytes:
 )
 def test_trailer_offset_not_an_integer(entries, message, caplog):
     """A trailer /Prev or /XRefStm that is not an integer is ignored, not resolved."""
-    pdf_data = _pdf_with_trailer_entries(entries)
+    pdf_data = _build_pdf_with_trailer_entries(entries)
 
     reader = PdfReader(BytesIO(pdf_data))
     assert len(reader.pages) == 1

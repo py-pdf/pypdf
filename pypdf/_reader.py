@@ -1322,7 +1322,7 @@ class PdfReader(PdfDocCommon):
                         break
                     raise PdfReadError(f"Trailer cannot be read: {exception!s}") from exception  # pragma: no cover
                 self._process_xref_stream(xrefstream, stream)
-                startxref = self._get_trailer_offset(xrefstream, "/Prev")
+                startxref = self._get_trailer_offset(trailer=xrefstream, key="/Prev")
                 if startxref is None:
                     break
             else:
@@ -1357,7 +1357,7 @@ class PdfReader(PdfDocCommon):
         for key in self._XREF_STREAM_TRAILER_KEYS:
             if key in xrefstream and key not in self.trailer:
                 self.trailer[NameObject(key)] = xrefstream.raw_get(key)
-        xref_stm = self._get_trailer_offset(xrefstream, "/XRefStm")
+        xref_stm = self._get_trailer_offset(trailer=xrefstream, key="/XRefStm")
         if xref_stm is not None:
             self._try_read_xref_stm(stream, xref_stm)
 
@@ -1377,12 +1377,12 @@ class PdfReader(PdfDocCommon):
         for key, value in new_trailer.items():
             if key not in self.trailer:
                 self.trailer[key] = value
-        xref_stm = self._get_trailer_offset(new_trailer, "/XRefStm")
+        xref_stm = self._get_trailer_offset(trailer=new_trailer, key="/XRefStm")
         if xref_stm is not None:
             self._try_read_xref_stm(stream, xref_stm)
-        return self._get_trailer_offset(new_trailer, "/Prev")
+        return self._get_trailer_offset(trailer=new_trailer, key="/Prev")
 
-    def _get_trailer_offset(self, trailer: DictionaryObject, key: str) -> int | None:
+    def _get_trailer_offset(self, *, trailer: DictionaryObject, key: str) -> int | None:
         """
         Return the byte offset that a trailer stores in ``key``, or None.
 
