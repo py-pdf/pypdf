@@ -703,6 +703,22 @@ def test_data_after_eof_marker_ending_with_percent(caplog, make_data, strict):
     ]
 
 
+@pytest.mark.parametrize(
+    "pdf_data",
+    [
+        # More lines after %%EOF than the bounded backward scan looks at.
+        _blank_pdf_bytes() + b"a\nb\nc\nd\ne\nf\n%",
+        # The backward scan reaches the start of the stream.
+        b"%PDF-1.7\nx\n%",
+    ],
+    ids=["beyond-scan-limit", "start-of-stream"],
+)
+def test_data_after_eof_marker_without_complete_marker_raises(pdf_data):
+    """Without a complete %%EOF close above, a last line ending with % is still a truncated marker."""
+    with pytest.raises(PdfReadError, match="startxref not found"):
+        PdfReader(BytesIO(pdf_data))
+
+
 @pytest.mark.parametrize("cut", [3, 4, 5], ids=["%%E", "%%", "%"])
 @pytest.mark.parametrize("incremental", [False, True], ids=["single-revision", "incremental"])
 def test_truncated_eof_marker_still_detected(caplog, cut, incremental):
@@ -719,6 +735,19 @@ def test_truncated_eof_marker_still_detected(caplog, cut, incremental):
 
     caplog.clear()
     reader = PdfReader(BytesIO(data[:-cut]))
+    assert reader._startxref == expected
+    assert "EOF marker seems truncated" in caplog.text
+
+
+@pytest.mark.parametrize("spelling", ["{}", "+{}", " {} ", "0{}"], ids=["plain", "sign", "spaces", "leading-zero"])
+def test_truncated_eof_marker_below_offset_is_not_skipped(caplog, spelling):
+    """An offset above a truncated marker is used, even with a %%EOF further above."""
+    data = _blank_pdf_bytes()
+    expected = PdfReader(BytesIO(data))._startxref
+
+    offset = spelling.format(expected).encode()
+    caplog.clear()
+    reader = PdfReader(BytesIO(data + b"%%EOF\n" + offset + b"\n%%"))
     assert reader._startxref == expected
     assert "EOF marker seems truncated" in caplog.text
 

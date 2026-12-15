@@ -1004,7 +1004,7 @@ class PdfReader(PdfDocCommon):
             line = read_previous_line(stream)
             if line.startswith(b"%%EOF"):
                 return True
-            if b"startxref" in line or line.strip().isdigit():
+            if b"startxref" in line or cls._is_valid_startxref_value(line.strip()):
                 break
         stream.seek(position)
         return False
