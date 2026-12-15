@@ -2041,3 +2041,39 @@ def test_decode_pdfdocencoding_performance():
         f"Executed {instruction_count:,} bytecode instructions, "
         f"expected fewer than {max_allowed_instructions:,}"
     )
+
+
+def _pdf_with_non_numeric_stream_length() -> bytes:
+    """A one-page PDF whose content stream declares a non-numeric /Length."""
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+        b"<< /Length << /NotANumber true >> >>\nstream\nBT /F1 12 Tf ET\nendstream",
+    ]
+    out = bytearray(b"%PDF-1.7\n")
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
+    xref_position = len(out)
+    out += b"xref\n0 %d\n" % (len(objects) + 1)
+    out += b"0000000000 65535 f \n"
+    for offset in offsets:
+        out += b"%010d 00000 n \n" % offset
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (
+        len(objects) + 1,
+        xref_position,
+    )
+    return bytes(out)
+
+
+def test_stream_with_non_numeric_length():
+    """A /Length that is not a number must not raise TypeError.
+
+    The reader already falls back to scanning for the endstream marker when
+    /Length is missing or None; a non-numeric value takes the same path.
+    """
+    reader = PdfReader(BytesIO(_pdf_with_non_numeric_stream_length()))
+    assert len(reader.pages) == 1
+    assert isinstance(reader.pages[0].get_contents(), ContentStream)
