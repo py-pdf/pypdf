@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797345524371,
+  "lastUpdate": 1797347061235,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -136889,6 +136889,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.005872349647502732",
             "extra": "mean: 453.1232603999996 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "38397408+chrishimm@users.noreply.github.com",
+            "name": "chrishimm",
+            "username": "chrishimm"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "2a69aa1e31b1d921b0c318eed3d5631ccd339d0b",
+          "message": "ROB: Disallow nested object streams (#4592)\n\n* ROB: Limit nested object-stream resolution depth\n\n* ROB: Disallow nested object streams per ISO 32000-2 7.5.7\n\n* test: drop manual nested object-stream test covered by Hayro file test",
+          "timestamp": "2026-12-15T16:02:35+01:00",
+          "tree_id": "52e11c6fac785266bcc47009004a45ccac68e56d",
+          "url": "https://github.com/py-pdf/pypdf/commit/2a69aa1e31b1d921b0c318eed3d5631ccd339d0b"
+        },
+        "date": 1797347048924,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 14.944519637667453,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004937393465363737",
+            "extra": "mean: 66.91416146153765 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 41.520467869922186,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00483467281168019",
+            "extra": "mean: 24.084507022725756 msec\nrounds: 44"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.6630601853350248,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005708255583378625",
+            "extra": "mean: 1.5081587194000037 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 34.97749929432601,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0008992925938779766",
+            "extra": "mean: 28.58980831034477 msec\nrounds: 29"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.2238758407927363,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007326662788634501",
+            "extra": "mean: 4.4667615606 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 2.192887432941858,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0012295800805649786",
+            "extra": "mean: 456.01975959999663 msec\nrounds: 5"
           }
         ]
       }
