@@ -1436,6 +1436,44 @@ def test_raised_fraction_uses_decoded_text() -> None:
     assert PdfReader(_page_with_cid_font("301∕2", stream)).pages[0].extract_text() == "30 1∕2"
 
 
+@pytest.mark.parametrize(
+    ("numerator_y", "denominator_x", "denominator_y", "expected"),
+    [
+        (701, 109, 699, "1 1∕2"),
+        (700, 109, 699, "11∕2"),
+        (701, 109, 700, "11∕2"),
+        (701, 109, 701, "11∕2"),
+        (701, 20, 699, "11∕2"),  # The last digit is left of the whole number.
+        (701, 95, 699, "11∕2"),  # The last digit is left of the slash.
+    ],
+)
+def test_fraction_in_separate_text_objects(
+    numerator_y: int, denominator_x: int, denominator_y: int, expected: str
+) -> None:
+    """Reproduce the 13/11 pt staggered Type0 runs from the Upjohn contract, page 66."""
+    stream = (
+        "BT /F1 13 Tf 72 700 Td <0001> Tj ET\n"
+        f"BT /F1 11 Tf 85 {numerator_y} Td <0002> Tj ET\n"
+        "BT /F1 13 Tf 96 700 Td <0003> Tj ET\n"
+        f"BT /F1 11 Tf {denominator_x} {denominator_y} Td <0004> Tj ET"
+    )
+    page = PdfReader(_page_with_cid_font("11∕2", stream.encode())).pages[0]
+    assert page.extract_text() == expected
+
+
+@pytest.mark.parametrize("gap", [0, 10])
+def test_staggered_fraction_in_one_text_object(gap: int) -> None:
+    """A scaled text matrix can change glyph height without a font change or flush."""
+    stream = (
+        "BT /F1 1 Tf 13 0 0 13 72 700 Tm <0001> Tj "
+        f"11 0 0 11 {85 + gap} 701 Tm <0002> Tj "
+        f"13 0 0 13 {96 + gap} 700 Tm <0003> Tj "
+        f"11 0 0 11 {109 + gap} 699 Tm <0004> Tj ET"
+    )
+    page = PdfReader(_page_with_cid_font("11∕2", stream.encode())).pages[0]
+    assert page.extract_text() == "1 1∕2"
+
+
 def _page_with_cid_font(text: str, content_stream: bytes | None = None) -> BytesIO:
     """
     Build a single page showing `text` through a Type0/Identity-H font.
