@@ -4225,10 +4225,10 @@ def test_rebuild_xref_table__unsized_streams_linear() -> None:
     """
     def _make_unsized_stream_pdf(n_objects: int) -> bytes:
         parts = [b"%PDF-1.7\n"]
-        for i in range(1, n_objects + 1):
-            parts.append(
-                b"%d 0 obj\n<< /Type /Foo >>\nstream\nAAAA\nendstream\nendobj\n" % i
-            )
+        parts.extend(
+            b"%d 0 obj\n<< /Type /Foo >>\nstream\nAAAA\nendstream\nendobj\n" % i
+            for i in range(1, n_objects + 1)
+        )
         parts.append(b"startxref\n0\n%%%%EOF\n")
         return b"".join(parts)
 

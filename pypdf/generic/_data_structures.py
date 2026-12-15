@@ -665,7 +665,7 @@ class DictionaryObject(dict[Any, Any], PdfObject):
     def _get_next_object_position(
             cls, position_before: int, position_end: int, generations: list[int], pdf: PdfReaderProtocol
     ) -> int:
-        sorted_positions = getattr(pdf, '_sorted_xref_positions', None)
+        sorted_positions = getattr(pdf, "_sorted_xref_positions", None)
         if isinstance(sorted_positions, list):
             idx = bisect.bisect_right(sorted_positions, position_before)
             if idx < len(sorted_positions) and sorted_positions[idx] <= position_end:
