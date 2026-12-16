@@ -71,19 +71,23 @@ def _translate_ocg_indirect_object(
     """
     if isinstance(obj, IndirectObject):
         source_id = obj.idnum
+        source_generation = obj.generation
         source_obj = obj.get_object()
     elif isinstance(obj, DictionaryObject) and getattr(obj, "indirect_reference", None):
-        source_id = cast(IndirectObject, obj.indirect_reference).idnum
+        ind_ref = cast(IndirectObject, obj.indirect_reference)
+        source_id = ind_ref.idnum
+        source_generation = ind_ref.generation
         source_obj = obj
     else:
         return None
-    if source_id in source_translated_mapping:
-        return IndirectObject(source_translated_mapping[source_id], 0, writer)
+    source_key = (source_id, source_generation)
+    if source_key in source_translated_mapping:
+        return IndirectObject(source_translated_mapping[source_key], 0, writer)
     if isinstance(source_obj, DictionaryObject):
         source_obj.clone(writer)
-    if source_id not in source_translated_mapping:
+    if source_key not in source_translated_mapping:
         return None
-    return IndirectObject(source_translated_mapping[source_id], 0, writer)
+    return IndirectObject(source_translated_mapping[source_key], 0, writer)
 
 
 def _map_ocg_reference_array(
