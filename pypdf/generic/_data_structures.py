@@ -1321,9 +1321,13 @@ class StreamObject(DictionaryObject):
     def set_data(self, data: bytes) -> None:
         self._data = data
 
+    def _get_data_without_caching(self) -> bytes:
+        """Read a temporary data view without retaining a new decoded buffer."""
+        return self.get_data()
+
     def hash_value_data(self) -> bytes:
         data = super().hash_value_data()
-        data += self.get_data()
+        data += self._get_data_without_caching()
         return data
 
     def write_to_stream(self, stream: StreamType) -> None:
@@ -1477,6 +1481,14 @@ class EncodedStreamObject(StreamObject):
                 "Streams encoded with a filter different from FlateDecode are not supported"
             )
 
+    def _get_data_without_caching(self) -> bytes:
+        """Read a temporary data view without retaining a new decoded buffer."""
+        cached = self.decoded_self
+        try:
+            return self.get_data()
+        finally:
+            self.decoded_self = cached
+
 
 CONTENT_STREAM_ARRAY_MAX_LENGTH = 10_000
 
@@ -1541,7 +1553,7 @@ class ContentStream(DecodedStreamObject):
                             type_name=type(s_resolved).__name__,
                         )
                     else:
-                        new_data = s_resolved.get_data()
+                        new_data = s_resolved._get_data_without_caching()
                         length += len(new_data)
                         if length > configuration.array_based_stream_maximum_output_length:
                             raise LimitReachedError(
@@ -1555,7 +1567,7 @@ class ContentStream(DecodedStreamObject):
                         data += b"\n"
                 super().set_data(bytes(data))
             else:
-                stream_data = stream.get_data()
+                stream_data = stream._get_data_without_caching()
                 assert stream_data is not None
                 super().set_data(stream_data)
         self.forced_encoding = forced_encoding
@@ -1708,7 +1720,10 @@ class ContentStream(DecodedStreamObject):
                 if operator == b"BI":
                     # begin inline image - a completely different parsing
                     # mechanism is required, of course... thanks buddy...
-                    assert operands == []
+                    if operands:
+                        raise PdfReadError(
+                            "Inline image operator BI must not be preceded by operands."
+                        )
                     self._check_limits(parsing_budget=parsing_budget, token_decrement=2)
 
                     from ._image_inline import read_inline_image  # noqa: PLC0415
