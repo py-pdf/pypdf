@@ -1452,7 +1452,7 @@ class EncodedStreamObject(StreamObject):
 
     # This overrides the parent method
     def get_data(self) -> bytes:
-        from ..filters import _expand_filter_abbreviations, decode_stream_data  # noqa: PLC0415
+        from ..filters import decode_stream_data  # noqa: PLC0415
 
         if self.decoded_self is not None:
             # Cached version of decoded object
@@ -1460,8 +1460,7 @@ class EncodedStreamObject(StreamObject):
 
         # Create decoded object
         decoded = DecodedStreamObject()
-        source = _expand_filter_abbreviations(self) if self._accept_filter_abbreviations else self
-        decoded.set_data(decode_stream_data(source))
+        decoded.set_data(decode_stream_data(self))
         for key, value in self.items():
             if key not in (StreamAttributes.LENGTH, StreamAttributes.FILTER, StreamAttributes.DECODE_PARMS):
                 decoded[key] = value

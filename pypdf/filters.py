@@ -824,39 +824,6 @@ def _expand_filter_names(filters: Any) -> tuple[Any, list[str]]:
     return filters, []
 
 
-def _expand_filter_abbreviations(stream: StreamObject) -> StreamObject:
-    """
-    Return the stream, or a shallow copy of it whose filter names are not abbreviated.
-
-    Abbreviated filter names are only allowed for inline images, but some files use
-    them in other streams. This is only used when reading in non-strict mode, so that
-    :func:`decode_stream_data` never receives an abbreviation from such a file.
-    """
-    if not stream._data:
-        return stream
-    filters = stream.get(StreamAttributes.FILTER)
-    if isinstance(filters, IndirectObject):
-        filters = filters.get_object()
-    if (len(filters) if isinstance(filters, ArrayObject) else 1) > get_configuration().stream_filters_maximum_length:
-        # Let decode_stream_data() raise the error without doing any work here.
-        return stream
-    expanded, abbreviations = _expand_filter_names(filters)
-    if not abbreviations:
-        return stream
-    for name in abbreviations:
-        logger_warning(
-            "Filter abbreviation %(name)s is only allowed for inline images, using %(full_name)s.",
-            source=__name__,
-            name=name,
-            full_name=_FILTER_ABBREVIATIONS[name],
-        )
-    copy = StreamObject()
-    copy.update(stream)
-    copy[NameObject(StreamAttributes.FILTER)] = expanded
-    copy._data = stream._data
-    return copy
-
-
 def decode_stream_data(stream: StreamObject) -> bytes:
     """
     Decode the stream data based on the specified filters.
@@ -894,6 +861,10 @@ def decode_stream_data(stream: StreamObject) -> bytes:
     if not data:
         return data
 
+    # Abbreviated filter names are only allowed for inline images, but some files use
+    # them in other streams: accept them for streams read in non-strict mode.
+    accept_abbreviations = getattr(stream, "_accept_filter_abbreviations", False)
+
     accumulated_decoding_work = 0
     decoding_work_maximum_length = configuration.stream_decoding_work_maximum_length
 
@@ -908,6 +879,15 @@ def decode_stream_data(stream: StreamObject) -> bytes:
 
     for filter_name, params in zip(filters, decode_parms, strict=False):
         _check_decoding_work(amount=len(data))
+
+        if accept_abbreviations and filter_name in _FILTER_ABBREVIATIONS:
+            logger_warning(
+                "Filter abbreviation %(name)s is only allowed for inline images, using %(full_name)s.",
+                source=__name__,
+                name=filter_name,
+                full_name=_FILTER_ABBREVIATIONS[filter_name],
+            )
+            filter_name = _FILTER_ABBREVIATIONS[filter_name]
 
         params = params.get_object()
         if is_null_or_none(params):
