@@ -459,7 +459,7 @@ def _handle_flate(
     img = _create_image_from_bytes(mode, size, data)
     if color_space == "/Indexed":
         if isinstance(lookup, (EncodedStreamObject, DecodedStreamObject)):
-            lookup = lookup.get_data()
+            lookup = lookup._get_data_without_caching()
         if isinstance(lookup, TextStringObject):
             lookup = lookup.original_bytes
         if isinstance(lookup, str):
@@ -518,7 +518,7 @@ def _handle_flate(
                 img=img, nb=nb, base=base, lookup=lookup, mode=mode, conv=conv, hival=hival,
                 is_hival_limited=is_hival_limited, obj_as_text=obj_as_text
             )
-    elif not is_null_or_none(color_space) and color_space[0] == "/ICCBased":
+    elif not is_null_or_none(color_space) and color_space[0] == "/ICCBased":  # noqa: SIM102
         # Exclude pure black-and-white images.
         # TODO: The ICC profile itself is never applied; only the number of components
         #       (/N) and the alternate color space are used to pick the image mode.
@@ -882,7 +882,7 @@ def _xobj_to_image(
         raise PdfReadError(
             f"Image width and height must be positive, got {size[0]}x{size[1]}."
         )
-    data = x_object.get_data()  # type: ignore[attr-defined]
+    data = x_object._get_data_without_caching()  # type: ignore[attr-defined]
     if isinstance(data, str):  # pragma: no cover
         data = data.encode()
     if len(data) % (size[0] * size[1]) == 1 and data[-1] == 0x0A:  # i.e. '\n'
