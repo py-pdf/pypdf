@@ -2041,3 +2041,16 @@ def test_decode_pdfdocencoding_performance():
         f"Executed {instruction_count:,} bytecode instructions, "
         f"expected fewer than {max_allowed_instructions:,}"
     )
+
+
+def test_content_stream_indirect_reference_operand():
+    """An indirect reference cannot be a content stream operand (ISO 32000-1, 7.8.2).
+
+    It used to surface as an AssertionError from read_object(), a type-narrowing
+    assertion that is also stripped under ``python -O``.
+    """
+    stream = DecodedStreamObject()
+    stream.set_data(b"12 0 R\nQ\n")
+    content_stream = ContentStream(stream=stream, pdf=None)
+    with pytest.raises(PdfReadError, match="Indirect reference"):
+        content_stream.operations
