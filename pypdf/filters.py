@@ -880,7 +880,7 @@ def decode_stream_data(stream: StreamObject) -> bytes:
     for filter_name, params in zip(filters, decode_parms, strict=False):
         _check_decoding_work(amount=len(data))
 
-        if accept_abbreviations and filter_name in _FILTER_ABBREVIATIONS:
+        if accept_abbreviations and isinstance(filter_name, str) and filter_name in _FILTER_ABBREVIATIONS:
             logger_warning(
                 "Filter abbreviation %(name)s is only allowed for inline images, using %(full_name)s.",
                 source=__name__,

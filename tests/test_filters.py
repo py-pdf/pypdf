@@ -1275,6 +1275,17 @@ def test_decode_stream_data__filter_abbreviation_in_file__array_and_indirect(cap
     assert isinstance(stream.raw_get("/Filter"), IndirectObject)
 
 
+@pytest.mark.parametrize("filter_entry", [ArrayObject(), DictionaryObject()])
+def test_decode_stream_data__filter_abbreviation_in_file__malformed_entry(filter_entry):
+    """A filter entry that is not a name still gives the unsupported filter error."""
+    stream = EncodedStreamObject()
+    stream[NameObject("/Filter")] = ArrayObject([filter_entry])
+    stream._data = b"data"
+    stream._accept_filter_abbreviations = True
+    with pytest.raises(NotImplementedError, match=r"^Unsupported filter "):
+        stream.get_data()
+
+
 def test_decode_stream_data__default_parms_are_dictionary_objects():
     """A stream without /DecodeParms hands the decoders a DictionaryObject."""
     stream = DecodedStreamObject()
