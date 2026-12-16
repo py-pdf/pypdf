@@ -5981,8 +5981,8 @@ def _pdf_with_indirect_trailer_size(target: bytes | None) -> bytes:
 
 @pytest.mark.parametrize(
     "target",
-    [b"3", None],
-    ids=["indirect-number", "dangling-reference"],
+    [b"3", None, b"/Name", b"(3)", b"3.0"],
+    ids=["indirect-number", "dangling-reference", "indirect-name", "indirect-string", "indirect-float"],
 )
 def test_clone_from_reader_with_indirect_trailer_size(target: bytes | None) -> None:
     """An indirect /Size must be resolved before it is compared with the object count.
