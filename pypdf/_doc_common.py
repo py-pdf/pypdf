@@ -152,10 +152,23 @@ class DocumentInformation(DictionaryObject):
 
     def _get_text(self, key: str) -> str | None:
         retval = self.get(key, None)
+        if retval is None:
+            return None
+        # The entry may be an indirect reference (ISO 32000-2:2020, 14.3.3).
+        retval = retval.get_object()
         if isinstance(retval, TextStringObject):
             return retval
         if isinstance(retval, ByteStringObject):
             return str(retval)
+        return None
+
+    def _get_text_raw(self, key: str) -> str | ByteStringObject | None:
+        retval = self.get(key, None)
+        if retval is None:
+            return None
+        retval = retval.get_object()
+        if isinstance(retval, (TextStringObject, ByteStringObject)):
+            return retval
         return None
 
     @property
@@ -166,17 +179,12 @@ class DocumentInformation(DictionaryObject):
         Returns a ``TextStringObject`` or ``None`` if the title is not
         specified.
         """
-        return (
-            self._get_text(DocumentInformationAttributes.TITLE)
-            or self.get(DocumentInformationAttributes.TITLE).get_object()  # type: ignore[union-attr]
-            if self.get(DocumentInformationAttributes.TITLE)
-            else None
-        )
+        return self._get_text(DocumentInformationAttributes.TITLE)
 
     @property
-    def title_raw(self) -> str | None:
+    def title_raw(self) -> str | ByteStringObject | None:
         """The "raw" version of title; can return a ``ByteStringObject``."""
-        return self.get(DocumentInformationAttributes.TITLE)
+        return self._get_text_raw(DocumentInformationAttributes.TITLE)
 
     @property
     def author(self) -> str | None:
@@ -189,9 +197,9 @@ class DocumentInformation(DictionaryObject):
         return self._get_text(DocumentInformationAttributes.AUTHOR)
 
     @property
-    def author_raw(self) -> str | None:
+    def author_raw(self) -> str | ByteStringObject | None:
         """The "raw" version of author; can return a ``ByteStringObject``."""
-        return self.get(DocumentInformationAttributes.AUTHOR)
+        return self._get_text_raw(DocumentInformationAttributes.AUTHOR)
 
     @property
     def subject(self) -> str | None:
@@ -204,9 +212,9 @@ class DocumentInformation(DictionaryObject):
         return self._get_text(DocumentInformationAttributes.SUBJECT)
 
     @property
-    def subject_raw(self) -> str | None:
+    def subject_raw(self) -> str | ByteStringObject | None:
         """The "raw" version of subject; can return a ``ByteStringObject``."""
-        return self.get(DocumentInformationAttributes.SUBJECT)
+        return self._get_text_raw(DocumentInformationAttributes.SUBJECT)
 
     @property
     def creator(self) -> str | None:
@@ -221,9 +229,9 @@ class DocumentInformation(DictionaryObject):
         return self._get_text(DocumentInformationAttributes.CREATOR)
 
     @property
-    def creator_raw(self) -> str | None:
+    def creator_raw(self) -> str | ByteStringObject | None:
         """The "raw" version of creator; can return a ``ByteStringObject``."""
-        return self.get(DocumentInformationAttributes.CREATOR)
+        return self._get_text_raw(DocumentInformationAttributes.CREATOR)
 
     @property
     def producer(self) -> str | None:
@@ -238,9 +246,9 @@ class DocumentInformation(DictionaryObject):
         return self._get_text(DocumentInformationAttributes.PRODUCER)
 
     @property
-    def producer_raw(self) -> str | None:
+    def producer_raw(self) -> str | ByteStringObject | None:
         """The "raw" version of producer; can return a ``ByteStringObject``."""
-        return self.get(DocumentInformationAttributes.PRODUCER)
+        return self._get_text_raw(DocumentInformationAttributes.PRODUCER)
 
     @property
     def creation_date(self) -> datetime | None:
@@ -248,14 +256,14 @@ class DocumentInformation(DictionaryObject):
         return parse_iso8824_date(self._get_text(DocumentInformationAttributes.CREATION_DATE))
 
     @property
-    def creation_date_raw(self) -> str | None:
+    def creation_date_raw(self) -> str | ByteStringObject | None:
         """
         The "raw" version of creation date; can return a ``ByteStringObject``.
 
         Typically in the format ``D:YYYYMMDDhhmmss[+Z-]hh'mm`` where the suffix
         is the offset from UTC.
         """
-        return self.get(DocumentInformationAttributes.CREATION_DATE)
+        return self._get_text_raw(DocumentInformationAttributes.CREATION_DATE)
 
     @property
     def modification_date(self) -> datetime | None:
@@ -267,7 +275,7 @@ class DocumentInformation(DictionaryObject):
         return parse_iso8824_date(self._get_text(DocumentInformationAttributes.MOD_DATE))
 
     @property
-    def modification_date_raw(self) -> str | None:
+    def modification_date_raw(self) -> str | ByteStringObject | None:
         """
         The "raw" version of modification date; can return a
         ``ByteStringObject``.
@@ -288,9 +296,9 @@ class DocumentInformation(DictionaryObject):
         return self._get_text(DocumentInformationAttributes.KEYWORDS)
 
     @property
-    def keywords_raw(self) -> str | None:
+    def keywords_raw(self) -> str | ByteStringObject | None:
         """The "raw" version of keywords; can return a ``ByteStringObject``."""
-        return self.get(DocumentInformationAttributes.KEYWORDS)
+        return self._get_text_raw(DocumentInformationAttributes.KEYWORDS)
 
 
 class PdfDocCommon(ABC):

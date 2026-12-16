@@ -2507,3 +2507,50 @@ def test_named_destinations__names_limit(key: str) -> None:
             match=r"^Maximum named destination entry limit exceeded: 4 > 2\.$",
     ):
         _ = writer.named_destinations
+
+
+def _metadata_reader(entries: dict[str, str], indirect: dict[str, str] | None = None) -> PdfReader:
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    writer.add_metadata(entries)
+    for key, value in (indirect or {}).items():
+        writer._info[NameObject(key)] = writer._add_object(TextStringObject(value))
+    buffer = BytesIO()
+    writer.write(buffer)
+    buffer.seek(0)
+    return PdfReader(buffer)
+
+
+def test_document_information_empty_title_is_not_a_missing_title():
+    """An explicitly empty /Title must read back as "" and not as None (#4655)."""
+    reader = _metadata_reader({"/Title": ""})
+
+    assert reader.metadata["/Title"] == ""
+    assert reader.metadata.title == ""
+    assert reader.metadata.title_raw == ""
+
+    missing = _metadata_reader({"/Author": "Example"})
+    assert missing.metadata.title is None
+    assert missing.metadata.title_raw is None
+
+
+@pytest.mark.parametrize(
+    ("attribute", "key"),
+    [
+        ("title", "/Title"),
+        ("author", "/Author"),
+        ("subject", "/Subject"),
+        ("creator", "/Creator"),
+        ("producer", "/Producer"),
+        ("keywords", "/Keywords"),
+    ],
+)
+def test_document_information_resolves_indirect_entries(attribute: str, key: str) -> None:
+    """Text entries may be indirect references (ISO 32000-2:2020, 14.3.3), for every property (#4474)."""
+    value = f"value of {key}"
+    reader = _metadata_reader({"/Title": "placeholder"}, indirect={key: value})
+    metadata = reader.metadata
+
+    assert getattr(metadata, attribute) == value
+    assert getattr(metadata, f"{attribute}_raw") == value
+    assert isinstance(getattr(metadata, f"{attribute}_raw"), TextStringObject)
