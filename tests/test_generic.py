@@ -2043,13 +2043,13 @@ def test_decode_pdfdocencoding_performance():
     )
 
 
-def _pdf_with_non_numeric_stream_length() -> bytes:
+def _pdf_with_non_numeric_stream_length(length: bytes) -> bytes:
     """A one-page PDF whose content stream declares a non-numeric /Length."""
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
-        b"<< /Length << /NotANumber true >> >>\nstream\nBT /F1 12 Tf ET\nendstream",
+        b"<< /Length " + length + b" >>\nstream\nBT /F1 12 Tf ET\nendstream",
     ]
     out = bytearray(b"%PDF-1.7\n")
     offsets = []
@@ -2068,12 +2068,17 @@ def _pdf_with_non_numeric_stream_length() -> bytes:
     return bytes(out)
 
 
-def test_stream_with_non_numeric_length():
-    """A /Length that is not a number must not raise TypeError.
+@pytest.mark.parametrize(
+    "length",
+    [b"<< /NotANumber true >>", b"19.0", b"19.5"],
+    ids=["dict", "float-integer-value", "float-fractional-value"],
+)
+def test_stream_with_non_numeric_length(length: bytes) -> None:
+    """A /Length that is not an integer must not raise TypeError.
 
     The reader already falls back to scanning for the endstream marker when
     /Length is missing or None; a non-numeric value takes the same path.
     """
-    reader = PdfReader(BytesIO(_pdf_with_non_numeric_stream_length()))
+    reader = PdfReader(BytesIO(_pdf_with_non_numeric_stream_length(length)))
     assert len(reader.pages) == 1
     assert isinstance(reader.pages[0].get_contents(), ContentStream)
