@@ -5950,3 +5950,50 @@ def test_clone_from_reader_without_trailer_size():
     output = BytesIO()
     writer.write(output)
     assert len(PdfReader(BytesIO(output.getvalue())).pages) == 1
+
+
+def _pdf_with_indirect_trailer_size(target: bytes | None) -> bytes:
+    """A one-page PDF whose trailer /Size is an indirect reference.
+
+    ``target`` is the body of the referenced object, or None for a reference
+    that resolves to nothing.
+    """
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+    ]
+    if target is not None:
+        objects.append(target)
+    out = bytearray(b"%PDF-1.7\n")
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
+    xref_position = len(out)
+    out += b"xref\n0 %d\n" % (len(objects) + 1)
+    out += b"0000000000 65535 f \n"
+    for offset in offsets:
+        out += b"%010d 00000 n \n" % offset
+    out += b"trailer\n<< /Root 1 0 R /Size 4 0 R >>\nstartxref\n%d\n%%%%EOF\n" % xref_position
+    return bytes(out)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [b"3", None],
+    ids=["indirect-number", "dangling-reference"],
+)
+def test_clone_from_reader_with_indirect_trailer_size(target: bytes | None) -> None:
+    """An indirect /Size must be resolved before it is compared with the object count.
+
+    .get() returns the IndirectObject itself, so comparing it with an int used
+    to raise TypeError. A reference that resolves to nothing (or to a name, a
+    string or a float) falls back to 0, the same way the reader does.
+    """
+    reader = PdfReader(BytesIO(_pdf_with_indirect_trailer_size(target)))
+    assert len(reader.pages) == 1
+    writer = PdfWriter(clone_from=reader)
+    output = BytesIO()
+    writer.write(output)
+    assert len(PdfReader(BytesIO(output.getvalue())).pages) == 1
