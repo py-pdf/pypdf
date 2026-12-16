@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
 
 _OCG_STATE_KEYS = ("/ON", "/OFF", "/Locked")
-_TranslationMap = dict[int | Literal["PreventGC"], Any]
+_TranslationMap = dict[tuple[int, int] | Literal["PreventGC"], Any]
 
 
 def _append_unique_indirect_reference(indirect_object_array: ArrayObject,
