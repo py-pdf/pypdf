@@ -671,7 +671,7 @@ def test_eof_marker_not_at_line_start(
     assert [warning for warning in normalize_warnings(caplog.text) if warning] == expected_warnings
 
 
-def _blank_pdf_bytes() -> bytes:
+def _make_blank_pdf_bytes() -> bytes:
     writer = PdfWriter()
     writer.add_blank_page(200, 200)
     buffer = BytesIO()
@@ -691,7 +691,7 @@ def _blank_pdf_bytes() -> bytes:
 @pytest.mark.parametrize("strict", [False, True], ids=["non-strict", "strict"])
 def test_data_after_eof_marker_ending_with_percent(caplog, make_data, strict):
     """A last line ending with % below a complete %%EOF is not a truncated marker (#4644)."""
-    data = _blank_pdf_bytes()
+    data = _make_blank_pdf_bytes()
     expected = PdfReader(BytesIO(data))._startxref
 
     caplog.clear()
@@ -707,7 +707,7 @@ def test_data_after_eof_marker_ending_with_percent(caplog, make_data, strict):
     "pdf_data",
     [
         # More lines after %%EOF than the bounded backward scan looks at.
-        _blank_pdf_bytes() + b"a\nb\nc\nd\ne\nf\n%",
+        _make_blank_pdf_bytes() + b"a\nb\nc\nd\ne\nf\n%",
         # The backward scan reaches the start of the stream.
         b"%PDF-1.7\nx\n%",
     ],
@@ -723,7 +723,7 @@ def test_data_after_eof_marker_without_complete_marker_raises(pdf_data):
 @pytest.mark.parametrize("incremental", [False, True], ids=["single-revision", "incremental"])
 def test_truncated_eof_marker_still_detected(caplog, cut, incremental):
     """A really truncated %%EOF marker is still accepted (#2853)."""
-    data = _blank_pdf_bytes()
+    data = _make_blank_pdf_bytes()
     if incremental:
         # The complete %%EOF of the first revision must not be used instead.
         writer = PdfWriter(BytesIO(data), incremental=True)
@@ -742,7 +742,7 @@ def test_truncated_eof_marker_still_detected(caplog, cut, incremental):
 @pytest.mark.parametrize("spelling", ["{}", "+{}", " {} ", "0{}"], ids=["plain", "sign", "spaces", "leading-zero"])
 def test_truncated_eof_marker_below_offset_is_not_skipped(caplog, spelling):
     """An offset above a truncated marker is used, even with a %%EOF further above."""
-    data = _blank_pdf_bytes()
+    data = _make_blank_pdf_bytes()
     expected = PdfReader(BytesIO(data))._startxref
 
     offset = spelling.format(expected).encode()
