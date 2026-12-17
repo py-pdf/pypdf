@@ -1,0 +1,195 @@
+"""
+Interpret content streams for text extraction.
+
+interpret_content() reads the fonts of a page or form XObject, passes the
+operators of its content stream to a TextExtraction, which builds the text of
+plain mode, and reads the form XObjects that the content stream paints.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
+
+from .._configuration import get_configuration
+from .._utils import _TraversalState, logger_warning
+from ..generic import ContentStream, DictionaryObject, NameObject, StreamObject
+from ..generic._font import Font
+from . import _get_content_stream_for_text
+
+if TYPE_CHECKING:
+    from ._text_extractor import TextExtraction
+
+
+@dataclass
+class TextExtractionContext:
+    """What stays the same for a page and all form XObjects it paints."""
+
+    pdf: Any
+    space_width: float | None = None
+    visitor_operand_before: Callable[[Any, Any, Any, Any], None] | None = None
+    visitor_operand_after: Callable[[Any, Any, Any, Any], None] | None = None
+    has_visitor: bool = False
+    known_ids: set[int] = field(default_factory=set)
+    traversal_state: _TraversalState = field(default_factory=_TraversalState)
+
+
+class _TextContent(NamedTuple):
+    """The resources, fonts and content stream of a page or form XObject."""
+
+    resources: DictionaryObject
+    font_dictionaries: dict[str, DictionaryObject]
+    fonts: dict[str, Font]
+    content: ContentStream
+
+
+def interpret_content(
+    obj: DictionaryObject,
+    extractor: "TextExtraction",
+    context: TextExtractionContext,
+    content_key: str | None,
+) -> None:
+    """
+    Interpret the content stream of a page or form XObject for text.
+
+    Args:
+        obj: The page or form XObject.
+        extractor: The TextExtraction that builds the text.
+        context: What stays the same for the page and its form XObjects.
+        content_key: The key of the content stream in obj, or None if obj is
+            the content stream.
+
+    """
+    text_content = _read_text_content(obj, context, content_key)
+    if text_content is not None:
+        _interpret_operators(text_content, extractor, context)
+
+
+def _read_text_content(
+    obj: DictionaryObject,
+    context: TextExtractionContext,
+    content_key: str | None,
+) -> _TextContent | None:
+    """
+    Read the resources, fonts and content stream of a page or form XObject.
+
+    Returns None if the content stream cannot hold text, so that no
+    TextExtraction is created for a form XObject without text.
+    """
+    # _page imports this module, so import its helpers here.
+    from .._page import _create_fonts, _get_font_resources, _get_page_resources  # noqa: PLC0415
+
+    resources = _get_page_resources(obj)
+    if not resources:
+        # No resources means no text is possible (no font); we consider the
+        # file as not damaged, no need to check for TJ or Tj
+        return None
+
+    font_resources = _get_font_resources(resources)
+    fonts = _create_fonts(font_resources)
+    # Only fonts that could be created, so that Tf never resolves an entry
+    # that _create_fonts had to skip.
+    font_dictionaries = {
+        font_name: cast(DictionaryObject, font_resources[font_name]) for font_name in fonts
+    }
+    # Override space width, if the user supplied a space_width value
+    if isinstance(context.space_width, (float, int)):
+        for font in fonts.values():
+            font.space_width = context.space_width
+
+    content = _get_content_stream_for_text(obj, context.pdf, content_key, has_visitor=context.has_visitor)
+    if content is None:
+        return None
+    return _TextContent(resources, font_dictionaries, fonts, content)
+
+
+def _interpret_operators(
+    text_content: _TextContent,
+    extractor: "TextExtraction",
+    context: TextExtractionContext,
+) -> None:
+    """Pass the operators of the content stream to the TextExtraction."""
+    resources = text_content.resources
+    extractor.set_fonts(text_content.font_dictionaries, text_content.fonts)
+
+    visitor_operand_before = context.visitor_operand_before
+    visitor_operand_after = context.visitor_operand_after
+    for operands, operator in text_content.content.operations:
+        if visitor_operand_before is not None:
+            visitor_operand_before(operator, operands, extractor.cm_matrix, extractor.tm_matrix)
+        if operator == b"Do" and operands:
+            _handle_do(operands[0], resources, extractor, context)
+        else:
+            extractor.process_operation(operator, operands)
+        if visitor_operand_after is not None:
+            visitor_operand_after(operator, operands, extractor.cm_matrix, extractor.tm_matrix)
+
+
+def _handle_do(
+    name: Any,
+    resources: DictionaryObject,
+    extractor: "TextExtraction",
+    context: TextExtractionContext,
+) -> None:
+    """Handle Do (paint an XObject), ISO 32000-2:2020, 8.8."""
+    extractor.begin_xobject()
+    try:
+        _interpret_form(name, resources, extractor, context)
+    except MemoryError:  # pragma: no cover  # TODO: BLE001
+        raise
+    except Exception as exception:
+        logger_warning(
+            "Impossible to decode XFormObject %(operand)s: %(exception)s",
+            source=__name__,
+            operand=name,
+            exception=exception,
+        )
+    finally:
+        extractor.end_xobject()
+
+
+def _interpret_form(
+    name: Any,
+    resources: DictionaryObject,
+    extractor: "TextExtraction",
+    context: TextExtractionContext,
+) -> None:
+    """Add the text of the form XObject of the given name (8.10)."""
+    xobjects = cast(DictionaryObject, resources["/XObject"])
+    xform = cast(StreamObject, xobjects[name])
+    if xform["/Subtype"] == NameObject("/Image"):
+        return
+
+    xform_id = id(xform)
+    if xform_id in context.known_ids:
+        logger_warning(
+            "Detected cyclic form XObject reference, skipping %(operand)s.",
+            source=__name__,
+            operand=name,
+        )
+        return
+
+    configuration = get_configuration()
+    traversal_state = context.traversal_state
+    if traversal_state.entry_count >= configuration.xform_maximum_invocations_per_extraction:
+        if not traversal_state.has_logged:
+            traversal_state.has_logged = True
+            logger_warning(
+                (
+                    "Exceeded %(limit)d form XObject invocations while extracting text; "
+                    "further form content is skipped."
+                ),
+                source=__name__,
+                limit=configuration.xform_maximum_invocations_per_extraction,
+            )
+        return
+
+    traversal_state.entry_count += 1
+    context.known_ids.add(xform_id)
+    try:
+        text_content = _read_text_content(xform, context, None)
+        if text_content is not None:
+            form_extractor = extractor.create_form_extractor()
+            _interpret_operators(text_content, form_extractor, context)
+            extractor.add_form_text(form_extractor)
+    finally:
+        context.known_ids.discard(xform_id)
