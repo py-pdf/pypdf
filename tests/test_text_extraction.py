@@ -1996,6 +1996,47 @@ def test_extract_text__form_xobject__ignores_non_form_operands(extraction_mode: 
 
 
 @pytest.mark.parametrize("extraction_mode", [pytest.param("plain", id="plain"), pytest.param("layout", id="layout")])
+def test_extract_text__form_xobject__operand_is_not_a_name(extraction_mode: str) -> None:
+    """A Do operand that is not a name selects no XObject, so it paints no text."""
+    writer, page = _writer_with_form_xobject(b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (F) Tj ET")
+
+    assert _extract_from_form_page(writer, page, b"q 5 Do Q q /Fx Do Q", extraction_mode).strip() == "F"
+
+
+def test_layout_mode_skips_a_form_without_resources() -> None:
+    """A form without /Resources cannot select a font, so its text is not painted."""
+    writer, page = _writer_with_form_xobject(b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (F) Tj ET")
+    del page["/Resources"]["/XObject"]["/Fx"].get_object()["/Resources"]
+
+    assert _extract_from_form_page(writer, page, b"q /Fx Do Q", "layout") == ""
+
+
+def test_layout_mode_without_page_resources() -> None:
+    """text_show_operations() resolves no Do operand when it is given no resources."""
+    page = PdfReader(_page_with_helvetica(b"q /Fx Do Q")).pages[0]
+    ops = iter(ContentStream(page["/Contents"].get_object(), page.pdf, "bytes").operations)
+
+    assert text_show_operations(ops, {}, resources=None, pdf=page.pdf) == []
+
+
+def test_layout_mode_keeps_rotated_text_when_not_stripped() -> None:
+    """Rotated text is kept, and reported as degraded, when it is not stripped."""
+    page = PdfReader(_page_with_helvetica(b"BT /F1 12 Tf 0 1 -1 0 72 700 Tm (Rotated) Tj ET")).pages[0]
+    resources = _get_page_resources(page)
+    ops = iter(ContentStream(page["/Contents"].get_object(), page.pdf, "bytes").operations)
+
+    groups = text_show_operations(
+        ops,
+        _create_fonts(_get_font_resources(resources)),
+        strip_rotated=False,
+        resources=resources,
+        pdf=page.pdf,
+    )
+
+    assert [group["text"] for group in groups] == ["Rotated"]
+
+
+@pytest.mark.parametrize("extraction_mode", [pytest.param("plain", id="plain"), pytest.param("layout", id="layout")])
 def test_extract_text__form_xobject__unbalanced_graphics_state(extraction_mode: str) -> None:
     """A form that leaves a q open does not leak its graphics state into the page."""
     writer, page = _writer_with_form_xobject(b"q BT /F1 12 Tf 1 0 0 1 0 0 Tm (u) Tj ET")
