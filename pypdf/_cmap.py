@@ -4,16 +4,14 @@ from binascii import unhexlify
 from functools import partial
 from hashlib import sha256
 from io import BytesIO
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 
 from ._codecs import adobe_glyphs, charset_encoding
 from ._utils import logger_error, logger_warning
 from .errors import LimitReachedError
 from .generic import (
     ArrayObject,
-    DecodedStreamObject,
     DictionaryObject,
-    IndirectObject,
     PdfObject,
     StreamObject,
     is_null_or_none,
@@ -182,141 +180,34 @@ def _parse_encoding(
     return encoding
 
 
-def _parse_to_unicode(
-    ft: DictionaryObject
-) -> tuple[dict[Any, Any], list[int]]:
-    # We store all character mappings in map_dict. In map_dict[-1] we store the byte length
-    # of the character codes (or CIDs) encoded inside the ToUnicode stream.
-    map_dict: dict[Any, Any] = {}
-    int_entry: list[int] = []
-
-    if "/ToUnicode" not in ft:
-        return map_dict, int_entry
-
-    process_rg: bool = False
-    process_char: bool = False
-    multiline_rg: (
-        tuple[int, int] | None
-    ) = None  # tuple = (current_char, remaining size) ; cf #1285 for example of file
-    cm = prepare_cm(ft)
-    for line in cm.split(b"\n"):
-        process_rg, process_char, multiline_rg = process_cm_line(
-            line.strip(b" \t"),
-            process_rg,
-            process_char,
-            multiline_rg,
-            map_dict,
-            int_entry,
-        )
-
-    map_dict.pop(-1, None)  # Don't pass the -1 key, we only used it to temporarily store encoding length
-
-    return map_dict, int_entry
-
-
-def _prepare_cmap_bytes(cm: bytes) -> bytes:
-    """
-    Normalize the raw data of a CMap for line based parsing.
-
-    /ToUnicode CMaps and embedded CMap streams share the same syntax (ISO
-    32000-2:2020, 9.7.5.2), so both are prepared in the same way before they
-    reach their respective parser.
-
-    Args:
-        cm: The raw, decoded data of the CMap stream.
-
-    Returns:
-        The normalized data, with one mapping instruction per line.
-    """
-    # Estimate the required amount of structural items to decide whether
-    # the actual splitting makes sense.
-    structural_items = (
-        # Regular split later on.
-        cm.count(b"<")
-        # Replacements at the end.
-        + cm.count(b"\n")
-        + cm.count(b"\r")
-        + cm.count(b"]")
-        # Replacements at the beginning.
-        + 2 * (
-            cm.count(b"beginbfchar")
-            + cm.count(b"endbfchar")
-            + cm.count(b"beginbfrange")
-            + cm.count(b"endbfrange")
-            + cm.count(b"<<")
-            + cm.count(b">>")
-        )
-    )
-    _check_cmap_preparation_size(structural_items)
-
-    # we need to prepare cm before due to missing return line in pdf printed
-    # to pdf from word
-    cm = (
-        cm.strip()
-        .replace(b"beginbfchar", b"\nbeginbfchar\n")
-        .replace(b"endbfchar", b"\nendbfchar\n")
-        .replace(b"beginbfrange", b"\nbeginbfrange\n")
-        .replace(b"endbfrange", b"\nendbfrange\n")
-        .replace(b"<<", b"\n{\n")  # text between << and >> not used but
-        .replace(b">>", b"\n}\n")  # some solution to find it back
-    )
-    ll = cm.split(b"<")
-    for i in range(len(ll)):
-        j = ll[i].find(b">")
-        if j >= 0:
-            if j == 0:
-                # string is empty: stash a placeholder here (see below)
-                # see https://github.com/py-pdf/pypdf/issues/1111
-                content = b"."
-            else:
-                content = ll[i][:j].replace(b" ", b"")
-            ll[i] = content + b" " + ll[i][j + 1 :]
-    return (
-        (b" ".join(ll))
-        .replace(b"[", b" [ ")
-        .replace(b"]", b" ]\n ")
-        .replace(b"\r", b"\n")
-    )
-
-
-def prepare_cm(ft: DictionaryObject) -> bytes:
-    tu = ft["/ToUnicode"]
-    cm: bytes
-    if isinstance(tu, StreamObject):
-        cm = cast(DecodedStreamObject, ft["/ToUnicode"]).get_data()
-    else:  # if (tu is None) or cast(str, tu).startswith("/Identity"):
-        # the full range 0000-FFFF will be processed
-        cm = b"beginbfrange\n<0000> <0001> <0000>\nendbfrange"
-    if isinstance(cm, str):
-        cm = cm.encode()
-    return _prepare_cmap_bytes(cm)
+class _EmbeddedCMap(TypedDict):
+    codespacerange: dict[bytes, bytes]
+    mappings: dict[bytes, str]
 
 
 _CMAP_CODESPACE_SECTION_START = b"begincodespacerange"
 _CMAP_CODESPACE_SECTION_END = b"endcodespacerange"
 
 
-def _parse_codespace_range_line(line: bytes, codespace_ranges: dict[bytes, bytes]) -> None:
-    """Store the code ranges declared on one begincodespacerange line."""
-    tokens = line.split(b"%", 1)[0].split()
-    for index in range(0, len(tokens) - 1, 2):
-        try:
-            _check_token_length(tokens[index], limit=MAX_CMAP_CODE_BYTES_LIMIT)
-            _check_token_length(tokens[index + 1], limit=MAX_CMAP_CODE_BYTES_LIMIT)
-            low = unhexlify(tokens[index])
-            high = unhexlify(tokens[index + 1])
-        except ValueError as error:
-            logger_warning(
-                "Skipping broken codespace range %(line)r: %(error)s", source=__name__, line=line, error=error
-            )
-            continue
-        if len(low) != len(high) or low > high:
-            logger_warning("Skipping invalid codespace range %(line)r.", source=__name__, line=line)
-            continue
-        codespace_ranges[low] = high
+def _parse_to_unicode(
+    font_dictionary: DictionaryObject
+) -> tuple[dict[Any, Any], list[int]]:
+    # We store all character mappings in map_dict. In map_dict[-1] we store the byte length
+    # of the character codes (or CIDs) encoded inside the ToUnicode stream.
+    map_dict: dict[Any, Any] = {}
+    int_entry: list[int] = []
+
+    if "/ToUnicode" not in font_dictionary:
+        return map_dict, int_entry
+
+    _parse_cmap_lines(prepare_cm(font_dictionary), map_dict, int_entry)
+
+    map_dict.pop(-1, None)  # Don't pass the -1 key, we only used it to temporarily store encoding length
+
+    return map_dict, int_entry
 
 
-def _parse_embedded_cmap(stream: StreamObject) -> dict[str, dict[Any, Any]]:
+def _parse_embedded_cmap(stream: StreamObject) -> _EmbeddedCMap:
     """
     Parse an embedded CMap stream into its codespace ranges and mappings.
 
@@ -342,7 +233,7 @@ def _parse_embedded_cmap(stream: StreamObject) -> dict[str, dict[Any, Any]]:
           decide how to interpret them. A /ToUnicode CMap keeps its string keys
           instead, because it is consumed per character.
     """
-    codespace_ranges: dict[Any, Any] = {}
+    codespace_ranges: dict[bytes, bytes] = {}
     map_dict: dict[Any, Any] = {}
 
     # Follow /UseCMap iteratively. Parent CMaps are applied first so that the
@@ -353,24 +244,68 @@ def _parse_embedded_cmap(stream: StreamObject) -> dict[str, dict[Any, Any]]:
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         chain.append(current)
-        use_cmap = current.get("/UseCMap")
-        if isinstance(use_cmap, IndirectObject):
-            use_cmap = use_cmap.get_object()
+        use_cmap = current.get("/UseCMap", DictionaryObject()).get_object()
         current = use_cmap if isinstance(use_cmap, StreamObject) else None
 
+    int_entry: list[int] = []
     for cmap_stream in reversed(chain):
-        cm = cmap_stream.get_data()
-        if isinstance(cm, str):
-            cm = cm.encode()
-        process_rg: bool = False
-        process_char: bool = False
-        multiline_rg: tuple[int, int] | None = None
-        int_entry: list[int] = []
-        in_codespace_section = False
-        for line in _prepare_cmap_bytes(cm).split(b"\n"):
-            line = line.strip(b" \t")
-            if not line or line[0] == 37:  # 37 = %
-                continue
+        cmap_bytes = cmap_stream.get_data()
+        if isinstance(cmap_bytes, str):
+            cmap_bytes = cmap_bytes.encode()
+        _parse_cmap_lines(
+            _prepare_cmap_bytes(cmap_bytes),
+            map_dict,
+            int_entry,
+            codespace_ranges=codespace_ranges,
+            key_as_bytes=True,
+        )
+
+    map_dict.pop(-1, None)  # Don't pass the -1 key, we only used it to temporarily store encoding length
+
+    return {"codespacerange": codespace_ranges, "mappings": map_dict}
+
+
+def _parse_codespace_range_line(line: bytes, codespace_ranges: dict[bytes, bytes]) -> None:
+    """Store the code ranges declared on one begincodespacerange line."""
+    tokens = line.split()
+    for index in range(0, len(tokens) - 1, 2):
+        try:
+            _check_token_length(tokens[index], limit=MAX_CMAP_CODE_BYTES_LIMIT)
+            _check_token_length(tokens[index + 1], limit=MAX_CMAP_CODE_BYTES_LIMIT)
+            low = unhexlify(tokens[index])
+            high = unhexlify(tokens[index + 1])
+        except ValueError as error:
+            logger_warning(
+                "Skipping broken codespace range %(line)r: %(error)s", source=__name__, line=line, error=error
+            )
+            continue
+        if len(low) != len(high) or low > high:
+            logger_warning("Skipping invalid codespace range %(line)r.", source=__name__, line=line)
+            continue
+        codespace_ranges[low] = high
+
+
+def _parse_cmap_lines(
+    prepared_cmap: bytes,
+    map_dict: dict[Any, Any],
+    int_entry: list[int],
+    *,
+    codespace_ranges: dict[bytes, bytes] | None = None,
+    key_as_bytes: bool = False,
+) -> None:
+    """Parse normalized CMap lines into *map_dict* and optional *codespace_ranges*."""
+    process_rg: bool = False
+    process_char: bool = False
+    multiline_rg: (
+        tuple[int, int] | None
+    ) = None  # tuple = (current_char, remaining size) ; cf #1285 for example of file
+    in_codespace_section = False
+
+    for line in prepared_cmap.split(b"\n"):
+        line = line.split(b"%", 1)[0].strip(b" \t")
+        if not line:
+            continue
+        if codespace_ranges is not None:
             start_index = line.find(_CMAP_CODESPACE_SECTION_START)
             if start_index >= 0:
                 # The begincodespacerange keyword may share its line with the
@@ -387,19 +322,93 @@ def _parse_embedded_cmap(stream: StreamObject) -> dict[str, dict[Any, Any]]:
                 line = line[end_index + len(_CMAP_CODESPACE_SECTION_END) :].strip(b" \t")
                 if not line:
                     continue
-            process_rg, process_char, multiline_rg = process_cm_line(
-                line,
-                process_rg,
-                process_char,
-                multiline_rg,
-                map_dict,
-                int_entry,
-                key_as_bytes=True,
-            )
+        process_rg, process_char, multiline_rg = process_cm_line(
+            line,
+            process_rg,
+            process_char,
+            multiline_rg,
+            map_dict,
+            int_entry,
+            key_as_bytes=key_as_bytes,
+        )
 
-    map_dict.pop(-1, None)  # Don't pass the -1 key, we only used it to temporarily store encoding length
 
-    return {"codespacerange": codespace_ranges, "mappings": map_dict}
+def _prepare_cmap_bytes(cmap_bytes: bytes) -> bytes:
+    """
+    Normalize the raw data of a CMap for line based parsing.
+
+    /ToUnicode CMaps and embedded CMap streams share the same syntax (ISO
+    32000-2:2020, 9.7.5.2), so both are prepared in the same way before they
+    reach their respective parser.
+
+    Args:
+        cmap_bytes: The raw, decoded data of the CMap stream.
+
+    Returns:
+        The normalized data, with one mapping instruction per line.
+    """
+    # Estimate the required amount of structural items to decide whether
+    # the actual splitting makes sense.
+    structural_items = (
+        # Regular split later on.
+        cmap_bytes.count(b"<")
+        # Replacements at the end.
+        + cmap_bytes.count(b"\n")
+        + cmap_bytes.count(b"\r")
+        + cmap_bytes.count(b"]")
+        # Replacements at the beginning.
+        + 2 * (
+            cmap_bytes.count(b"beginbfchar")
+            + cmap_bytes.count(b"endbfchar")
+            + cmap_bytes.count(b"beginbfrange")
+            + cmap_bytes.count(b"endbfrange")
+            + cmap_bytes.count(b"<<")
+            + cmap_bytes.count(b">>")
+        )
+    )
+    _check_cmap_preparation_size(structural_items)
+
+    # we need to prepare cm before due to missing return line in pdf printed
+    # to pdf from word
+    cmap_bytes = (
+        cmap_bytes.strip()
+        .replace(b"beginbfchar", b"\nbeginbfchar\n")
+        .replace(b"endbfchar", b"\nendbfchar\n")
+        .replace(b"beginbfrange", b"\nbeginbfrange\n")
+        .replace(b"endbfrange", b"\nendbfrange\n")
+        .replace(b"<<", b"\n{\n")  # text between << and >> not used but
+        .replace(b">>", b"\n}\n")  # some solution to find it back
+    )
+    ll = cmap_bytes.split(b"<")
+    for i in range(len(ll)):
+        j = ll[i].find(b">")
+        if j >= 0:
+            if j == 0:
+                # string is empty: stash a placeholder here (see below)
+                # see https://github.com/py-pdf/pypdf/issues/1111
+                content = b"."
+            else:
+                content = ll[i][:j].replace(b" ", b"")
+            ll[i] = content + b" " + ll[i][j + 1 :]
+    return (
+        (b" ".join(ll))
+        .replace(b"[", b" [ ")
+        .replace(b"]", b" ]\n ")
+        .replace(b"\r", b"\n")
+    )
+
+
+def prepare_cm(font_dictionary: DictionaryObject) -> bytes:
+    to_unicode_dictionary = font_dictionary["/ToUnicode"]
+    cmap_bytes: bytes
+    if isinstance(to_unicode_dictionary, StreamObject):
+        cmap_bytes = to_unicode_dictionary.get_data()
+    else:  # if (to_unicode_dictionary is None) or cast(str, to_unicode_dictionary).startswith("/Identity"):
+        # the full range 0000-FFFF will be processed
+        cmap_bytes = b"beginbfrange\n<0000> <0001> <0000>\nendbfrange"
+    if isinstance(cmap_bytes, str):
+        cmap_bytes = cmap_bytes.encode()
+    return _prepare_cmap_bytes(cmap_bytes)
 
 
 def process_cm_line(
@@ -478,7 +487,7 @@ def _check_token_length(token: bytes, limit: int) -> None:
         )
 
 
-def __parse_bfrange__decode(map_dict: dict[Any, Any], code: int, *, key_as_bytes: bool = False) -> Any:
+def __parse_bfrange__decode(map_dict: dict[Any, Any], code: int, *, key_as_bytes: bool = False) -> bytes | str:
     # `map_dict[-1]` is the number of bytes each source code occupies. Building
     # the bytes directly with `int.to_bytes` avoids the hex round-trip of
     # `unhexlify(b"%%0%dX" % (map_dict[-1] * 2) % code)` (format to hex, parse

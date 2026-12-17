@@ -1482,3 +1482,32 @@ def test_parse_embedded_cmap__skips_invalid_codespace_range() -> None:
         "codespacerange": {b"\x00\x00": b"\xff\xff"},
         "mappings": {b"\x01": "A"},
     }
+
+
+def test_parse_embedded_cmap__ignores_non_stream_use_cmap() -> None:
+    """A /UseCMap that is not a stream (e.g. a predefined CMap name) stops the chain safely."""
+    stream = DecodedStreamObject()
+    stream.set_data(b"1 beginbfchar\n<01> <0041>\nendbfchar")
+    stream[NameObject("/UseCMap")] = NameObject("/Identity-H")
+
+    assert _parse_embedded_cmap(stream) == {
+        "codespacerange": {},
+        "mappings": {b"\x01": "A"},
+    }
+
+
+def test_get_encoding__to_unicode_strips_comments(caplog: pytest.LogCaptureFixture) -> None:
+    """Full-line and inline PDF comments in a /ToUnicode CMap are ignored."""
+    to_unicode = DecodedStreamObject()
+    to_unicode.set_data(
+        b"% header comment\n"
+        b"1 beginbfchar % count\n"
+        b"<01> <0041> % maps 01 to A\n"
+        b"endbfchar % done\n"
+    )
+    font = DictionaryObject({NameObject("/ToUnicode"): to_unicode})
+
+    _, map_dict = get_encoding(font)
+
+    assert map_dict == {"\x01": "A"}
+    assert caplog.text == ""
