@@ -2008,13 +2008,81 @@ def test_layout_mode_form_xobject__limit(caplog) -> None:
     writer, page, _ = _writer_with_form(b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (.) Tj ET")
 
     with apply_configuration(xform_maximum_invocations_per_extraction=2):
-        text = _read_layout_text(writer, page, b"q /Fx Do /Fx Do /Fx Do Q")
+        text = _read_layout_text(writer, page, b"q /Fx Do /Fx Do /Fx Do /Fx Do Q")
 
     # The third invocation is the one over the limit, so two dots are painted.
     assert text.strip() == ".."
     assert caplog.messages == [
         "Exceeded 2 form XObject invocations while extracting text; further form content is skipped."
     ]
+
+
+def test_layout_mode_form_xobject__closes_unbalanced_graphics_states() -> None:
+    """A form that leaves a q open does not leak it into the rest of the page."""
+    writer, page, _ = _writer_with_form(b"q BT /F1 12 Tf 1 0 0 1 0 0 Tm (u) Tj ET")
+
+    assert _read_layout_text(writer, page, b"q /Fx Do Q") == "u"
+
+
+def test_layout_mode_form_xobject__ignores_unnamed_operands() -> None:
+    """A Do operand that is not a name cannot select an XObject and is skipped."""
+    writer, page, _ = _writer_with_form(b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (x) Tj ET")
+    content = DecodedStreamObject()
+    content.set_data(b"q /Fx Do Q")
+    page[NameObject("/Contents")] = writer._add_object(content)
+    buffer = BytesIO()
+    writer.write(buffer)
+    buffer.seek(0)
+    page = PdfReader(buffer).pages[0]
+    resources = _get_page_resources(page)
+    ops = iter([([], b"q"), ([ArrayObject()], b"Do"), ([], b"Q")])
+
+    assert text_show_operations(ops, {}, resources=resources, pdf=page.pdf) == []
+
+
+def test_layout_mode_form_xobject__ignores_non_form_operands() -> None:
+    """Do operands that are not forms (images, dictionaries, unknown names) paint no text."""
+    writer, page, _ = _writer_with_form(b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (F) Tj ET")
+
+    image = DecodedStreamObject()
+    image.update({
+        NameObject("/Type"): NameObject("/XObject"),
+        NameObject("/Subtype"): NameObject("/Image"),
+        NameObject("/Width"): NumberObject(1),
+        NameObject("/Height"): NumberObject(1),
+    })
+    image.set_data(b"\x00")
+    xobjects = page["/Resources"][NameObject("/XObject")]
+    xobjects[NameObject("/Im")] = writer._add_object(image)
+    xobjects[NameObject("/Dict")] = DictionaryObject()
+
+    assert _read_layout_text(writer, page, b"q /Im Do /Dict Do /Missing Do Q q /Fx Do Q").strip() == "F"
+
+
+def test_layout_mode_form_xobject__inherits_page_resources() -> None:
+    """A form without /Resources selects its fonts from the resources of the page."""
+    writer, page, form_ref = _writer_with_form(b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (F) Tj ET")
+    form = form_ref.get_object()
+    font_ref = form["/Resources"][NameObject("/Font")][NameObject("/F1")]
+    del form[NameObject("/Resources")]
+    page[NameObject("/Resources")][NameObject("/Font")] = DictionaryObject({NameObject("/F1"): font_ref})
+
+    assert _read_layout_text(writer, page, b"q /Fx Do Q").strip() == "F"
+
+
+def test_layout_mode_form_xobject__without_page_context() -> None:
+    """Without the page PDF and resources a Do operator is skipped instead of raising."""
+    writer, page, _ = _writer_with_form(b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (x) Tj ET")
+    content = DecodedStreamObject()
+    content.set_data(b"Do q /Fx Do Q")
+    page[NameObject("/Contents")] = writer._add_object(content)
+    buffer = BytesIO()
+    writer.write(buffer)
+    buffer.seek(0)
+    page = PdfReader(buffer).pages[0]
+    ops = iter(ContentStream(page["/Contents"].get_object(), page.pdf, "bytes").operations)
+
+    assert text_show_operations(ops, {}) == []
 
 
 def test_simple_font_character_widths_with_differences_encoding() -> None:

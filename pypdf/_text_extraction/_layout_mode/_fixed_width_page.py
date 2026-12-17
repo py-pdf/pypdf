@@ -182,8 +182,9 @@ def form_xobject_text(
         return [], []
     matrix = xform.get("/Matrix", ArrayObject()).get_object()
     form_matrix = list(matrix) if isinstance(matrix, ArrayObject) and len(matrix) == 6 else []
+    # A form may omit /Resources and inherit the ones of the painting content stream.
     child_resources = xform.get("/Resources", DictionaryObject()).get_object()
-    if not isinstance(child_resources, DictionaryObject):
+    if not isinstance(child_resources, DictionaryObject) or not child_resources:
         child_resources = resources
     saved_depth = len(text_state_mgr.q_depth)
     xobject_context.traversal_state.entry_count += 1
