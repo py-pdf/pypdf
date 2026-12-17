@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797347194986,
+  "lastUpdate": 1797515997918,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -136955,6 +136955,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0012295800805649786",
             "extra": "mean: 456.01975959999663 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "96178532+stefan6419846@users.noreply.github.com",
+            "name": "Stefan",
+            "username": "stefan6419846"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4fadfb7ad96fb606731d63afebd87869894301e4",
+          "message": "SEC: Limit memory for ASCII85 filter (#4661)\n\nThis limits the memory required for decoding ASCII85 data. A larger\nversion of the new test with 75 MB input data would previously take\nabout 1.8 GB of memory, while the new variant was tested at about 250\nMB.\n\nThe main issue here is not completely related to our own code, but to\nthe implementation within CPython as well. Recent CPython versions (>=\n3.15) have a native decoder written in C, which should both be faster\nand less memory hungry. As we can mitigate this without too much\noverhead, I decided to apply this patch to our code nevertheless.\nUnfortunately, getting chunking right with ASCII85 and its oddities is a\nbit more complex than I wished, but I hope that the bugs from the\ninitial patch versions could be resolved and all relevant cases are\nstill handled correctly.\n\nAs a second security measure, ASCII85 now has an output limit as well,\nalthough this would not have helped with the current default limit of 75\nMB alone. ASCII85 still mostly is an encoding, not a compression\nalgorithm. By this, we can close #4494 as well.\n\nWhile testing, I fixed two other tests as well I stumbled upon: The\nASCIIHex memory test would never run due to wrongly putting the skip\nreason on the minimum version field, and some PNG predictor tests are\nrather slow and thus have been marked accordingly.",
+          "timestamp": "2026-12-17T14:57:43+01:00",
+          "tree_id": "3ad865dd82632b0051ca8cc202b0574b623f3e25",
+          "url": "https://github.com/py-pdf/pypdf/commit/4fadfb7ad96fb606731d63afebd87869894301e4"
+        },
+        "date": 1797515980928,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 8.59611091010852,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004945925240201668",
+            "extra": "mean: 116.33167725000604 msec\nrounds: 8"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 22.697158841908394,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0016167634002553115",
+            "extra": "mean: 44.058377833334106 msec\nrounds: 24"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.3785652050708635,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01649489155784512",
+            "extra": "mean: 2.6415528596 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 22.992958702884007,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0014402743708537954",
+            "extra": "mean: 43.49157552631841 msec\nrounds: 19"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.1390697563695792,
+            "unit": "iter/sec",
+            "range": "stddev: 0.02634985575156208",
+            "extra": "mean: 7.1906360240000025 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.569465044069875,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006581742064983604",
+            "extra": "mean: 637.1597785999995 msec\nrounds: 5"
           }
         ]
       }
