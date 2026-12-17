@@ -188,6 +188,16 @@ class _EmbeddedCMap(TypedDict):
 _CMAP_CODESPACE_SECTION_START = b"begincodespacerange"
 _CMAP_CODESPACE_SECTION_END = b"endcodespacerange"
 
+# Sections that may follow a codespace section, so that a missing
+# endcodespacerange does not swallow them.
+_CMAP_SECTION_STARTS = (
+    b"beginbfchar",
+    b"beginbfrange",
+    b"begincidchar",
+    b"begincidrange",
+    b"usecmap",
+)
+
 
 def _parse_to_unicode(
     font_dictionary: DictionaryObject
@@ -218,6 +228,10 @@ def _parse_embedded_cmap(stream: StreamObject) -> _EmbeddedCMap:
     A /UseCMap entry that points to another CMap stream is followed, so that
     the mappings inherited from the parent are included. A stream overrides
     the entries it inherits.
+
+    Only the bfchar/bfrange sections that this step needs are parsed. Sections
+    that map codes to CIDs (cidchar, cidrange) and the usecmap operator are not
+    handled yet; they belong to the codec integration.
 
     Args:
         stream: The CMap stream, for example the /Encoding of a Type 0 font.
@@ -315,13 +329,19 @@ def _parse_cmap_lines(
             if in_codespace_section:
                 end_index = line.find(_CMAP_CODESPACE_SECTION_END)
                 if end_index < 0:
-                    _parse_codespace_range_line(line, codespace_ranges)
-                    continue
-                _parse_codespace_range_line(line[:end_index], codespace_ranges)
-                in_codespace_section = False
-                line = line[end_index + len(_CMAP_CODESPACE_SECTION_END) :].strip(b" \t")
-                if not line:
-                    continue
+                    if any(marker in line for marker in _CMAP_SECTION_STARTS):
+                        # A missing endcodespacerange must not swallow the
+                        # sections that follow it.
+                        in_codespace_section = False
+                    else:
+                        _parse_codespace_range_line(line, codespace_ranges)
+                        continue
+                else:
+                    _parse_codespace_range_line(line[:end_index], codespace_ranges)
+                    in_codespace_section = False
+                    line = line[end_index + len(_CMAP_CODESPACE_SECTION_END) :].strip(b" \t")
+                    if not line:
+                        continue
         process_rg, process_char, multiline_rg = process_cm_line(
             line,
             process_rg,

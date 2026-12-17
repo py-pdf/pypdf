@@ -1515,6 +1515,23 @@ def test_parse_embedded_cmap__ignores_non_stream_use_cmap() -> None:
     }
 
 
+def test_parse_embedded_cmap__missing_endcodespacerange_keeps_bfchar_section() -> None:
+    """A missing endcodespacerange does not swallow the following bfchar section."""
+    stream = DecodedStreamObject()
+    stream.set_data(
+        b"1 begincodespacerange\n"
+        b"<0000> <FFFF>\n"
+        b"1 beginbfchar\n"
+        b"<01> <0041>\n"
+        b"endbfchar"
+    )
+
+    assert _parse_embedded_cmap(stream) == {
+        "codespacerange": {b"\x00\x00": b"\xff\xff"},
+        "mappings": {b"\x01": "A"},
+    }
+
+
 def test_get_encoding__to_unicode_strips_comments(caplog: pytest.LogCaptureFixture) -> None:
     """Full-line and inline PDF comments in a /ToUnicode CMap are ignored."""
     to_unicode = DecodedStreamObject()
