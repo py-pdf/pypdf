@@ -13,11 +13,10 @@ from pypdf._cmap import (
     _parse_embedded_cmap,
     _parse_encoding,
     _parse_encoding_from_embedded_font,
-    _prepare_cmap_bytes,
+    _parse_to_unicode,
     get_encoding,
     parse_bfchar,
     parse_bfrange,
-    prepare_cm,
     process_cm_line,
 )
 from pypdf._codecs import charset_encoding
@@ -1299,17 +1298,7 @@ def test_prepare_cm__rejects_oversized_structure_before_expand() -> None:
     with mock.patch("pypdf._cmap.MAX_CMAP_PREPARATION_STRUCTURAL_ITEMS", 10 * 2 + 64), pytest.raises(
             LimitReachedError, match=r"^Maximum /ToUnicode preparation limit reached: 85 > 84\.$",
     ):
-        prepare_cm(font)
-
-
-def test_prepare_cm__uses_the_shared_normalization() -> None:
-    """prepare_cm() normalizes /ToUnicode data with the shared CMap normalizer."""
-    data = b"begincmap\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\nendcmap"
-    to_unicode = DecodedStreamObject()
-    to_unicode.set_data(data)
-    font = DictionaryObject({NameObject("/ToUnicode"): to_unicode})
-
-    assert prepare_cm(font) == _prepare_cmap_bytes(data)
+        _parse_to_unicode(font)
 
 
 def test_parse_embedded_cmap__bfchar() -> None:

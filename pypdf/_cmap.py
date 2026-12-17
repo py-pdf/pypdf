@@ -210,7 +210,17 @@ def _parse_to_unicode(
     if "/ToUnicode" not in font_dictionary:
         return map_dict, int_entry
 
-    _parse_cmap_lines(prepare_cm(font_dictionary), map_dict, int_entry)
+    to_unicode_dictionary = font_dictionary["/ToUnicode"].get_object()
+    cmap_bytes: bytes
+    if isinstance(to_unicode_dictionary, StreamObject):
+        cmap_bytes = to_unicode_dictionary.get_data()
+    else:  # Uf (to_unicode_dictionary is None) or cast(str, to_unicode_dictionary).startswith("/Identity"):
+           # the full range 0000-FFFF will be processed
+        cmap_bytes = b"beginbfrange\n<0000> <0001> <0000>\nendbfrange"
+    if isinstance(cmap_bytes, str):
+        cmap_bytes = cmap_bytes.encode()
+
+    _parse_cmap_lines(_prepare_cmap_bytes(cmap_bytes), map_dict, int_entry)
 
     map_dict.pop(-1, None)  # Don't pass the -1 key, we only used it to temporarily store encoding length
 
@@ -416,19 +426,6 @@ def _prepare_cmap_bytes(cmap_bytes: bytes) -> bytes:
         .replace(b"]", b" ]\n ")
         .replace(b"\r", b"\n")
     )
-
-
-def prepare_cm(font_dictionary: DictionaryObject) -> bytes:
-    to_unicode_dictionary = font_dictionary["/ToUnicode"]
-    cmap_bytes: bytes
-    if isinstance(to_unicode_dictionary, StreamObject):
-        cmap_bytes = to_unicode_dictionary.get_data()
-    else:  # if (to_unicode_dictionary is None) or cast(str, to_unicode_dictionary).startswith("/Identity"):
-        # the full range 0000-FFFF will be processed
-        cmap_bytes = b"beginbfrange\n<0000> <0001> <0000>\nendbfrange"
-    if isinstance(cmap_bytes, str):
-        cmap_bytes = cmap_bytes.encode()
-    return _prepare_cmap_bytes(cmap_bytes)
 
 
 def process_cm_line(
