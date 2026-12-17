@@ -2009,10 +2009,17 @@ def test_extract_text__form_xobject__operand_is_not_a_name(extraction_mode: str,
 
 
 @pytest.mark.parametrize("extraction_mode", [pytest.param("plain", id="plain"), pytest.param("layout", id="layout")])
-def test_extract_text__form_xobject__without_resources(extraction_mode: str) -> None:
-    """A form without /Resources cannot select a font, so its text is not painted."""
+@pytest.mark.parametrize(
+    "resources_kind", [pytest.param("missing", id="missing"), pytest.param("not-a-dictionary", id="not-a-dictionary")]
+)
+def test_extract_text__form_xobject__without_usable_resources(extraction_mode: str, resources_kind: str) -> None:
+    """A form without a usable /Resources cannot select a font, so it paints no text."""
     writer, page = _writer_with_form_xobject(b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (F) Tj ET")
-    del page["/Resources"]["/XObject"]["/Fx"].get_object()["/Resources"]
+    form = page["/Resources"]["/XObject"]["/Fx"].get_object()
+    if resources_kind == "missing":
+        del form["/Resources"]
+    else:
+        form[NameObject("/Resources")] = ArrayObject()
 
     assert _extract_from_form_page(writer, page, b"q /Fx Do Q", extraction_mode) == ""
 
