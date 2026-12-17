@@ -1824,10 +1824,13 @@ def test_visitor_text_uses_current_text_matrix():
     assert text_matrices[0] == pytest.approx((1.0, 0.0, 0.0, 1.0, 100.0, 20.0))
 
 
-def _page_with_form_xobject(
-    page_content: bytes, form_matrix: list[int], form_content: bytes
-) -> BytesIO:
-    """Build a page painting form XObject /Fx (using Helvetica /F1 inside)."""
+def _writer_with_form_xobject(form_content: bytes) -> tuple[PdfWriter, DictionaryObject]:
+    """
+    Build a page painting the form XObject /Fx, returning its writer and the page.
+
+    The form uses Helvetica /F1 and has no /Matrix; the caller adds either one
+    and serializes the writer once the page is final.
+    """
     writer = PdfWriter()
     page = writer.add_blank_page(width=612, height=792)
 
@@ -1843,7 +1846,6 @@ def _page_with_form_xobject(
         NameObject("/Subtype"): NameObject("/Form"),
         NameObject("/FormType"): NumberObject(1),
         NameObject("/BBox"): RectangleObject([0, 0, 595, 842]),
-        NameObject("/Matrix"): ArrayObject(list(map(NumberObject, form_matrix))),
         NameObject("/Resources"): DictionaryObject({
             NameObject("/Font"): DictionaryObject({
                 NameObject("/F1"): font_ref,
@@ -1851,18 +1853,20 @@ def _page_with_form_xobject(
         }),
     })
     form.set_data(form_content)
-    form_ref = writer._add_object(form)
 
-    resources = DictionaryObject({
+    page[NameObject("/Resources")] = DictionaryObject({
         NameObject("/Font"): DictionaryObject({
             NameObject("/F1"): font_ref,
         }),
         NameObject("/XObject"): DictionaryObject({
-            NameObject("/Fx"): form_ref,
+            NameObject("/Fx"): writer._add_object(form),
         }),
     })
-    page[NameObject("/Resources")] = resources
+    return writer, page
 
+
+def _set_page_contents(writer: PdfWriter, page: DictionaryObject, page_content: bytes) -> BytesIO:
+    """Paint page_content on page, serialize the writer and return the PDF."""
     content = DecodedStreamObject()
     content.set_data(page_content)
     page[NameObject("/Contents")] = writer._add_object(content)
@@ -1871,6 +1875,16 @@ def _page_with_form_xobject(
     writer.write(buffer)
     buffer.seek(0)
     return buffer
+
+
+def _page_with_form_xobject(
+    page_content: bytes, form_matrix: list[int], form_content: bytes
+) -> BytesIO:
+    """Build a page painting form XObject /Fx (using Helvetica /F1 inside)."""
+    writer, page = _writer_with_form_xobject(form_content)
+    form = page[NameObject("/Resources")][NameObject("/XObject")][NameObject("/Fx")].get_object()
+    form[NameObject("/Matrix")] = ArrayObject(list(map(NumberObject, form_matrix)))
+    return _set_page_contents(writer, page, page_content)
 
 
 def test_visitor_text_reports_form_xobject_text_once() -> None:
@@ -1925,57 +1939,41 @@ def test_visitor_text_reports_form_xobject_text_once() -> None:
     assert reports_b == [(0, "1111"), (1, "2222")]
 
 
-def _writer_with_form_xobject(form_content: bytes) -> tuple[PdfWriter, DictionaryObject]:
-    """Build a page painting the form XObject /Fx, returning its writer and the page."""
-    writer = PdfWriter()
-    page = writer.add_blank_page(width=612, height=792)
-
-    helvetica = DictionaryObject()
-    helvetica[NameObject("/Type")] = NameObject("/Font")
-    helvetica[NameObject("/Subtype")] = NameObject("/Type1")
-    helvetica[NameObject("/BaseFont")] = NameObject("/Helvetica")
-    font_ref = writer._add_object(helvetica)
-
-    form = DecodedStreamObject()
-    form.update({
-        NameObject("/Type"): NameObject("/XObject"),
-        NameObject("/Subtype"): NameObject("/Form"),
-        NameObject("/FormType"): NumberObject(1),
-        NameObject("/BBox"): RectangleObject([0, 0, 595, 842]),
-        NameObject("/Resources"): DictionaryObject({
-            NameObject("/Font"): DictionaryObject({NameObject("/F1"): font_ref}),
-        }),
-    })
-    form.set_data(form_content)
-    page[NameObject("/Resources")] = DictionaryObject({
-        NameObject("/Font"): DictionaryObject({NameObject("/F1"): font_ref}),
-        NameObject("/XObject"): DictionaryObject({NameObject("/Fx"): writer._add_object(form)}),
-    })
-    return writer, page
-
-
 def _extract_from_form_page(
     writer: PdfWriter, page: DictionaryObject, page_content: bytes, extraction_mode: str
 ) -> str:
     """Paint page_content on page and extract its text in the given mode."""
-    content = DecodedStreamObject()
-    content.set_data(page_content)
-    page[NameObject("/Contents")] = writer._add_object(content)
-    buffer = BytesIO()
-    writer.write(buffer)
-    buffer.seek(0)
+    buffer = _set_page_contents(writer, page, page_content)
     return PdfReader(buffer).pages[0].extract_text(extraction_mode=extraction_mode)
 
 
 @pytest.mark.parametrize("extraction_mode", [pytest.param("plain", id="plain"), pytest.param("layout", id="layout")])
-def test_extract_text__form_xobject__ignores_non_form_operands(extraction_mode: str) -> None:
+@pytest.mark.parametrize(
+    ("resources_kind", "operand", "text", "reason"),
+    [
+        pytest.param("image", "/Im", "F", None, id="image"),
+        pytest.param("entry-not-a-stream", "/Dict", "F", "the XObject is not a stream", id="entry-not-a-stream"),
+        pytest.param("missing-entry", "/Missing", "F", "no such entry in /XObject", id="missing-entry"),
+        pytest.param("no-xobject", "/Fx", "", "no /XObject in the resources", id="no-xobject"),
+        pytest.param(
+            "xobject-not-a-dictionary", "/Fx", "", "/XObject is not a dictionary", id="xobject-not-a-dictionary"
+        ),
+    ],
+)
+def test_extract_text__form_xobject__ignores_non_form_operands(
+    extraction_mode: str, resources_kind: str, operand: str, text: str, reason: str | None, caplog
+) -> None:
     """
-    A Do operand that names an image, a dictionary or nothing paints no text.
+    A Do operand that names no form paints no text, and plain mode says why.
 
-    Only a form XObject can add text (ISO 32000-2:2020, 8.8.1, Table 86).
+    Only a form XObject can add text (ISO 32000-2:2020, 8.8.1, Table 86). An
+    image is a valid Do target, so neither mode reports it; every other operand
+    names no usable XObject, which plain mode has always reported and layout
+    mode has always ignored.
     """
     writer, page = _writer_with_form_xobject(b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (F) Tj ET")
-
+    resources = page[NameObject("/Resources")]
+    xobjects = resources[NameObject("/XObject")]
     image = DecodedStreamObject()
     image.update({
         NameObject("/Type"): NameObject("/XObject"),
@@ -1984,31 +1982,78 @@ def test_extract_text__form_xobject__ignores_non_form_operands(extraction_mode: 
         NameObject("/Height"): NumberObject(1),
     })
     image.set_data(b"\x00")
-    xobjects = page[NameObject("/Resources")][NameObject("/XObject")]
     xobjects[NameObject("/Im")] = writer._add_object(image)
     xobjects[NameObject("/Dict")] = DictionaryObject()
+    if resources_kind == "no-xobject":
+        del resources[NameObject("/XObject")]
+    elif resources_kind == "xobject-not-a-dictionary":
+        resources[NameObject("/XObject")] = ArrayObject()
 
-    text = _extract_from_form_page(
-        writer, page, b"q /Im Do /Dict Do /Missing Do Q q /Fx Do Q", extraction_mode
-    )
+    paint_form = " q /Fx Do Q" if resources_kind not in {"no-xobject", "xobject-not-a-dictionary"} else ""
+    extracted = _extract_from_form_page(writer, page, f"q {operand} Do Q{paint_form}".encode(), extraction_mode)
 
-    assert text.strip() == "F"
+    assert extracted.strip() == text
+    reports_reason = reason is not None and extraction_mode == "plain"
+    expected = [f"Impossible to decode XFormObject {operand}: {reason}"] if reports_reason else []
+    assert caplog.messages == expected
 
 
 @pytest.mark.parametrize("extraction_mode", [pytest.param("plain", id="plain"), pytest.param("layout", id="layout")])
-def test_extract_text__form_xobject__operand_is_not_a_name(extraction_mode: str) -> None:
+def test_extract_text__form_xobject__operand_is_not_a_name(extraction_mode: str, caplog) -> None:
     """A Do operand that is not a name selects no XObject, so it paints no text."""
     writer, page = _writer_with_form_xobject(b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (F) Tj ET")
 
     assert _extract_from_form_page(writer, page, b"q 5 Do Q q /Fx Do Q", extraction_mode).strip() == "F"
+    expected = ["Impossible to decode XFormObject 5: the operand is not a name"] if extraction_mode == "plain" else []
+    assert caplog.messages == expected
 
 
-def test_layout_mode_skips_a_form_without_resources() -> None:
+@pytest.mark.parametrize("extraction_mode", [pytest.param("plain", id="plain"), pytest.param("layout", id="layout")])
+def test_extract_text__form_xobject__without_resources(extraction_mode: str) -> None:
     """A form without /Resources cannot select a font, so its text is not painted."""
     writer, page = _writer_with_form_xobject(b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (F) Tj ET")
     del page["/Resources"]["/XObject"]["/Fx"].get_object()["/Resources"]
 
-    assert _extract_from_form_page(writer, page, b"q /Fx Do Q", "layout") == ""
+    assert _extract_from_form_page(writer, page, b"q /Fx Do Q", extraction_mode) == ""
+
+
+@pytest.mark.parametrize("extraction_mode", [pytest.param("plain", id="plain"), pytest.param("layout", id="layout")])
+def test_extract_text__form_xobject__without_a_subtype(extraction_mode: str, caplog) -> None:
+    """A form without /Subtype still paints its text in both modes.
+
+    /Subtype is required for an XObject (ISO 32000-1, Table 8), but layout mode
+    has always treated a missing one as a form, so plain mode does the same
+    instead of dropping the text the form paints.
+    """
+    writer, page = _writer_with_form_xobject(b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (NO_SUBTYPE) Tj ET")
+    form = page[NameObject("/Resources")][NameObject("/XObject")][NameObject("/Fx")].get_object()
+    del form[NameObject("/Subtype")]
+
+    assert _extract_from_form_page(writer, page, b"q /Fx Do Q", extraction_mode).strip() == "NO_SUBTYPE"
+    assert caplog.messages == []
+
+
+def test_extract_text__form_xobject__resolves_an_indirect_subtype() -> None:
+    """An image whose /Subtype is an indirect object is still no text source.
+
+    The subtype is resolved before it is compared, so a file that stores it
+    indirectly does not have the image painted as a form.
+    """
+    writer, page = _writer_with_form_xobject(b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (F) Tj ET")
+    image = DecodedStreamObject()
+    image.update({
+        NameObject("/Type"): NameObject("/XObject"),
+        NameObject("/Width"): NumberObject(1),
+        NameObject("/Height"): NumberObject(1),
+    })
+    image[NameObject("/Subtype")] = writer._add_object(NameObject("/Image"))
+    image[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): page[NameObject("/Resources")][NameObject("/Font")],
+    })
+    image.set_data(b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (IMAGE) Tj ET")
+    page[NameObject("/Resources")][NameObject("/XObject")][NameObject("/Im")] = writer._add_object(image)
+
+    assert _extract_from_form_page(writer, page, b"q /Im Do Q q /Fx Do Q", "plain").strip() == "F"
 
 
 def test_layout_mode_without_page_resources() -> None:

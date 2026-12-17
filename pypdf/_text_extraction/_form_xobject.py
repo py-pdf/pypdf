@@ -62,26 +62,51 @@ def enter_form_xobject(
         known_ids.discard(xform_id)
 
 
-def select_form_xobject(resources: DictionaryObject, operand: object) -> StreamObject | None:
+def select_form_xobject(resources: DictionaryObject, operand: object, *, warn: bool = False) -> StreamObject | None:
     """
     Return the form XObject a Do operand names, or None when it names no form.
 
+    An image XObject is a valid Do target that paints no text, so it is never
+    reported. Every other operand that names no usable XObject means the file
+    references something it does not define, which ``warn`` reports.
+
     Args:
         resources: resources of the content stream containing the Do operator.
+            A missing or malformed /XObject names no form.
         operand: the operand of the Do operator.
+        warn: report an operand that names no usable XObject, naming the reason.
+            Layout mode leaves this off, because it has always ignored the Do
+            operands it cannot resolve.
 
     Returns:
         The form XObject, or None for a missing, malformed or image XObject.
 
     """
+    reason = None
+    xform = None
     if not isinstance(operand, (str, bytes)):
-        return None
-    xobjects = resources.get("/XObject", DictionaryObject()).get_object()
-    if not isinstance(xobjects, DictionaryObject) or operand not in xobjects:
-        return None
-    xform = xobjects[operand].get_object()
-    if not isinstance(xform, StreamObject):
-        return None
-    if xform.get("/Subtype", NameObject("/Form")).get_object() == NameObject("/Image"):
-        return None
+        reason = "the operand is not a name"
+    elif "/XObject" not in resources:
+        reason = "no /XObject in the resources"
+    else:
+        xobjects = resources["/XObject"].get_object()
+        if not isinstance(xobjects, DictionaryObject):
+            reason = "/XObject is not a dictionary"
+        elif operand not in xobjects:
+            reason = "no such entry in /XObject"
+        else:
+            candidate = xobjects[operand].get_object()
+            if not isinstance(candidate, StreamObject):
+                reason = "the XObject is not a stream"
+            elif candidate.get("/Subtype", NameObject("/Form")).get_object() == NameObject("/Image"):
+                return None
+            else:
+                xform = candidate
+    if warn and reason is not None:
+        logger_warning(
+            "Impossible to decode XFormObject %(operand)s: %(reason)s",
+            source=__name__,
+            operand=operand,
+            reason=reason,
+        )
     return xform

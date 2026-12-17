@@ -49,7 +49,7 @@ from ._protocols import PdfCommonDocProtocol
 from ._text_extraction import (
     _layout_mode,
 )
-from ._text_extraction._form_xobject import enter_form_xobject
+from ._text_extraction._form_xobject import enter_form_xobject, select_form_xobject
 from ._text_extraction._text_extractor import TextExtraction
 from ._utils import (
     CompressedTransformationMatrix,
@@ -2176,9 +2176,28 @@ class PageObject(DictionaryObject):
         known_ids: set[int],
         traversal_state: _TraversalState
     ) -> str | None:
-        xobj = cast(DictionaryObject, resources_dict["/XObject"])
-        xform = cast(EncodedStreamObject, xobj[operands[0]])
-        if xform["/Subtype"] == NameObject("/Image"):
+        """
+        Extract the text of the form XObject the Do operator paints.
+
+        The form is selected by the same helper layout mode uses, so that both
+        modes agree on what a Do operand paints.
+
+        Args:
+            resources_dict: resources of the content stream holding the Do
+                operator. Its /XObject is looked up, not required.
+            operands: the operands of the Do operator; the first one names the
+                XObject. It must not be empty.
+            known_ids: the forms currently being extracted, to detect cycles.
+            traversal_state: the invocation counter of the running extraction.
+
+        Returns:
+            The text of the form, "" when the form is already being extracted or
+            the invocation limit is reached, and None when the operand names no
+            form XObject (for example an image, which paints no text).
+
+        """
+        xform = select_form_xobject(resources_dict, operands[0], warn=True)
+        if xform is None:
             return None
 
         with enter_form_xobject(xform, operands[0], known_ids, traversal_state) as entered:
@@ -2402,7 +2421,7 @@ class PageObject(DictionaryObject):
 
     def extract_xform_text(
         self,
-        xform: EncodedStreamObject,
+        xform: StreamObject,
         orientations: tuple[int, ...] = (0, 90, 270, 360),
         space_width: float | None = None,
         visitor_operand_before: Callable[[Any, Any, Any, Any], None] | None = None,
