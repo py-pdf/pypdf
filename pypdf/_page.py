@@ -144,7 +144,7 @@ def _create_fonts(font_resources: DictionaryObject) -> dict[str, Font]:
     Create a Font for every entry of a /Font resource dictionary.
 
     Both text extraction modes use this, so that they read the same fonts. An
-    entry that is not a font dictionary, or that cannot be resolved, is
+    entry that is not a font dictionary, or whose Font cannot be created, is
     skipped.
 
     Returns:
@@ -153,10 +153,7 @@ def _create_fonts(font_resources: DictionaryObject) -> dict[str, Font]:
     """
     fonts: dict[str, Font] = {}
     for font_name in font_resources:
-        try:
-            font_dictionary = font_resources[font_name]
-        except (AttributeError, TypeError):
-            continue
+        font_dictionary = font_resources[font_name]
         if not isinstance(font_dictionary, DictionaryObject):
             continue
         try:

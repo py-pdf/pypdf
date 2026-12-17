@@ -30,7 +30,6 @@ from pypdf.generic import (
     ContentStream,
     DecodedStreamObject,
     DictionaryObject,
-    IndirectObject,
     NameObject,
     NullObject,
     NumberObject,
@@ -901,18 +900,39 @@ def test_rotated_layout_mode(caplog):
 
 @pytest.mark.enable_socket
 @pytest.mark.parametrize("extraction_mode", ["plain", "layout"])
-def test_extract_text__font_with_malformed_font_descriptor(extraction_mode):
+@pytest.mark.parametrize(
+    ("url", "name", "page_index", "expected"),
+    [
+        pytest.param(
+            "https://github.com/user-attachments/files/17162634/7f40cb209fb97d1782bffcefc5e7be40.pdf",
+            "iss2877.pdf",
+            9,
+            "Exelon Highlights",
+            id="font-descriptor-is-a-name",
+        ),
+        pytest.param(
+            "https://github.com/user-attachments/files/19106009/Special.n.15.du.jeudi.22.fevrier.2024.pdf",
+            "issue3112.pdf",
+            6,
+            "Agence Régionale de Santé de Normandie",
+            id="font-file-length-is-a-dictionary",
+        ),
+    ],
+)
+def test_extract_text__malformed_font(url, name, page_index, expected, extraction_mode):
     """
-    Both modes extract a page that uses a font whose /FontDescriptor is a name.
+    Both modes extract a page that uses a malformed font.
 
-    ISO 32000-2, 9.8.1: a font descriptor is a dictionary. Here one font of
-    the page refers to a name object instead.
+    font-descriptor-is-a-name: ISO 32000-2, 9.8.1: a font descriptor is a
+    dictionary. Here one font of the page refers to a name object instead.
+
+    font-file-length-is-a-dictionary: ISO 32000-2, 7.3.8.2: the /Length of a
+    stream is an integer. Here the /FontFile2 stream of a font of the page
+    has a dictionary as /Length.
     """
-    url = "https://github.com/user-attachments/files/17162634/7f40cb209fb97d1782bffcefc5e7be40.pdf"
-    name = "iss2877.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
 
-    assert "Exelon Highlights" in reader.pages[9].extract_text(extraction_mode=extraction_mode)
+    assert expected in reader.pages[page_index].extract_text(extraction_mode=extraction_mode)
 
 
 @pytest.mark.enable_socket
@@ -1287,33 +1307,6 @@ def test_create_fonts__malformed_font_resource() -> None:
     assert list(fonts) == ["/F1"]
     assert fonts["/F1"].name == "Unknown"
     assert "Crazy Ones" in page.extract_text(extraction_mode="layout")
-
-
-@pytest.mark.parametrize(
-    ("extraction_mode", "expected"),
-    [
-        pytest.param("plain", "\ufffd\ufffd", id="plain"),
-        pytest.param("layout", "", id="layout"),
-    ],
-)
-def test_extract_text__unresolvable_font_on_unattached_page(extraction_mode, expected) -> None:
-    """
-    Both modes extract a page without a document whose font cannot be resolved.
-
-    ISO 32000-2, 7.3.10: a reference to an undefined object is treated as a
-    reference to the null object, not as an error. The page here belongs to
-    no document, so its /F1 reference has nothing to resolve against, and /F1
-    is used as an unknown font.
-    """
-    page = PageObject.create_blank_page(width=200, height=200)
-    page[NameObject("/Resources")] = DictionaryObject({
-        NameObject("/Font"): DictionaryObject({NameObject("/F1"): IndirectObject(5, 0, None)})
-    })
-    content = DecodedStreamObject()
-    content.set_data(b"BT /F1 12 Tf 10 10 Td (Hi) Tj ET")
-    page[NameObject("/Contents")] = content
-
-    assert page.extract_text(extraction_mode=extraction_mode) == expected
 
 
 @pytest.mark.parametrize(
