@@ -4,7 +4,7 @@ from binascii import unhexlify
 from functools import partial
 from hashlib import sha256
 from io import BytesIO
-from typing import Any, TypedDict, cast
+from typing import Any, cast
 
 from ._codecs import adobe_glyphs, charset_encoding
 from ._utils import logger_error, logger_warning
@@ -180,11 +180,6 @@ def _parse_encoding(
     return encoding
 
 
-class _EmbeddedCMap(TypedDict):
-    codespacerange: dict[bytes, bytes]
-    mappings: dict[bytes, str]
-
-
 _CMAP_CODESPACE_SECTION_START = b"begincodespacerange"
 _CMAP_CODESPACE_SECTION_END = b"endcodespacerange"
 
@@ -214,7 +209,7 @@ def _parse_to_unicode(
     cmap_bytes: bytes
     if isinstance(to_unicode_dictionary, StreamObject):
         cmap_bytes = to_unicode_dictionary.get_data()
-    else:  # Uf (to_unicode_dictionary is None) or cast(str, to_unicode_dictionary).startswith("/Identity"):
+    else:  # If (to_unicode_dictionary is None) or cast(str, to_unicode_dictionary).startswith("/Identity"):
            # the full range 0000-FFFF will be processed
         cmap_bytes = b"beginbfrange\n<0000> <0001> <0000>\nendbfrange"
     if isinstance(cmap_bytes, str):
@@ -227,7 +222,7 @@ def _parse_to_unicode(
     return map_dict, int_entry
 
 
-def _parse_embedded_cmap(stream: StreamObject) -> _EmbeddedCMap:
+def _parse_embedded_cmap(stream: StreamObject) -> dict[str, Any]:
     """
     Parse an embedded CMap stream into its codespace ranges and mappings.
 
