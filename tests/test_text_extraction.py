@@ -16,7 +16,7 @@ import pytest
 
 from pypdf import PdfReader, PdfWriter, apply_configuration, mult
 from pypdf._page import PageObject, _create_fonts, _get_font_resources, _get_page_resources
-from pypdf._text_extraction import get_display_str, get_text_operands, set_custom_rtl
+from pypdf._text_extraction import get_display_str, measure_shown_string, set_custom_rtl
 from pypdf._text_extraction._layout_mode._fixed_width_page import (
     BTGroup,
     fixed_width_page,
@@ -1653,7 +1653,7 @@ def test_character_and_word_spacing_count_towards_the_advance(content: bytes, ex
         pytest.param(" ", 1250, id="space-added-for-a-tj-gap"),
     ],
 )
-def test_get_text_operands__advance(operand: bytes | str, expected: float) -> None:
+def test_measure_shown_string__advance(operand: bytes | str, expected: float) -> None:
     """
     A shown string moves the text position by its widths, Tc, Tw and Tz.
 
@@ -1663,9 +1663,7 @@ def test_get_text_operands__advance(operand: bytes | str, expected: float) -> No
     """
     font = Font(name="Test", encoding={65: "A", 32: " "}, character_map={}, character_widths={"default": 500})
 
-    _, _, advance = get_text_operands(
-        [operand], [1, 0, 0, 1, 0, 0], [1, 0, 0, 1, 0, 0], font, (0,), 10, 1, 2, 0.5
-    )
+    _, _, advance = measure_shown_string(operand, font, 10, 1, 2, 0.5)
 
     assert advance == expected
 
