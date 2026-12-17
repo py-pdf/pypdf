@@ -30,6 +30,7 @@ from pypdf.generic import (
     ContentStream,
     DecodedStreamObject,
     DictionaryObject,
+    IndirectObject,
     NameObject,
     NullObject,
     NumberObject,
@@ -1827,6 +1828,104 @@ def test_visitor_text_reports_form_xobject_text_once() -> None:
         )
     )
     assert reports_b == [(0, "1111"), (1, "2222")]
+
+
+def test_layout_mode_extracts_form_xobject_text() -> None:
+    """Regression test for #4660: layout mode must extract text painted by a form XObject."""
+    text = b"BT /F1 12 Tf 1 0 0 1 72 700 Tm (Hello from Form XObject) Tj ET"
+    pdf = _page_with_form_xobject(b"q /Fx Do Q", [1, 0, 0, 1, 0, 0], text)
+
+    page = PdfReader(pdf).pages[0]
+
+    assert page.extract_text(extraction_mode="plain") == "Hello from Form XObject"
+    assert page.extract_text(extraction_mode="layout") == "Hello from Form XObject"
+
+
+def test_layout_mode_applies_the_form_matrix() -> None:
+    """A form XObject is painted with its /Matrix, so its text moves accordingly."""
+    text = b"BT /F1 12 Tf 1 0 0 1 72 700 Tm (Shifted) Tj ET"
+    anchor = b"BT /F1 12 Tf 1 0 0 1 0 700 Tm (A) Tj ET q /Fx Do Q"
+
+    def form_text_x(translation: int) -> float:
+        pdf = _page_with_form_xobject(anchor, [1, 0, 0, 1, translation, 0], text)
+        page = PdfReader(pdf).pages[0]
+        ops = iter(ContentStream(page["/Contents"].get_object(), page.pdf, "bytes").operations)
+        groups = text_show_operations(
+            ops, page._layout_mode_fonts(), resources=page["/Resources"].get_object(), pdf=page.pdf
+        )
+        by_text = {group["text"]: group for group in groups}
+        assert set(by_text) == {"A", "Shifted"}
+        return by_text["Shifted"]["tx"] - by_text["A"]["tx"]
+
+    # The /Matrix translation of the form adds to the text position inside it.
+    assert form_text_x(100) - form_text_x(0) == pytest.approx(100)
+
+
+def _writer_with_form(
+    form_content: bytes,
+) -> tuple[PdfWriter, DictionaryObject, IndirectObject]:
+    """Return a writer, the page painting form /Fx and the form reference (Helvetica /F1)."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=10, height=10)
+
+    helvetica = DictionaryObject()
+    helvetica[NameObject("/Type")] = NameObject("/Font")
+    helvetica[NameObject("/Subtype")] = NameObject("/Type1")
+    helvetica[NameObject("/BaseFont")] = NameObject("/Helvetica")
+    font_ref = writer._add_object(helvetica)
+
+    form = DecodedStreamObject()
+    form.update({
+        NameObject("/Type"): NameObject("/XObject"),
+        NameObject("/Subtype"): NameObject("/Form"),
+        NameObject("/BBox"): RectangleObject([0, 0, 10, 10]),
+        NameObject("/Resources"): DictionaryObject({
+            NameObject("/Font"): DictionaryObject({NameObject("/F1"): font_ref}),
+        }),
+    })
+    form.set_data(form_content)
+    form_ref = writer._add_object(form)
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/XObject"): DictionaryObject({NameObject("/Fx"): form_ref}),
+    })
+    return writer, page, form_ref
+
+
+def _read_layout_text(writer: PdfWriter, page: DictionaryObject, page_content: bytes) -> str:
+    """Paint page_content on page and return the text extracted in layout mode."""
+    content = DecodedStreamObject()
+    content.set_data(page_content)
+    page[NameObject("/Contents")] = writer._add_object(content)
+    buffer = BytesIO()
+    writer.write(buffer)
+    buffer.seek(0)
+    return PdfReader(buffer).pages[0].extract_text(extraction_mode="layout")
+
+
+def test_layout_mode_form_xobject__self_references(caplog) -> None:
+    """A form XObject painting itself is skipped instead of recursing forever."""
+    writer, page, form_ref = _writer_with_form(b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (x) Tj ET /X1 Do")
+    form = form_ref.get_object()
+    form[NameObject("/Resources")][NameObject("/XObject")] = DictionaryObject({  # type: ignore[index]
+        NameObject("/X1"): form_ref,
+    })
+
+    assert _read_layout_text(writer, page, b"q /Fx Do Q") == "x"
+    assert caplog.messages == ["Detected cyclic form XObject reference, skipping /X1."]
+
+
+def test_layout_mode_form_xobject__limit(caplog) -> None:
+    """Layout mode honours the configured form XObject invocation limit."""
+    writer, page, _ = _writer_with_form(b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (.) Tj ET")
+
+    with apply_configuration(xform_maximum_invocations_per_extraction=2):
+        text = _read_layout_text(writer, page, b"q /Fx Do /Fx Do /Fx Do Q")
+
+    # The third invocation is the one over the limit, so two dots are painted.
+    assert text.strip() == ".."
+    assert caplog.messages == [
+        "Exceeded 2 form XObject invocations while extracting text; further form content is skipped."
+    ]
 
 
 def test_simple_font_character_widths_with_differences_encoding() -> None:

@@ -2290,7 +2290,12 @@ class PageObject(DictionaryObject):
 
         ops = iter(ContentStream(contents, self.pdf, "bytes").operations)
         bt_groups = _layout_mode.text_show_operations(
-            ops, fonts, strip_rotated, debug_path
+            ops,
+            fonts,
+            strip_rotated,
+            debug_path,
+            resources=_get_page_resources(self),
+            pdf=self.pdf,
         )
 
         if not bt_groups:

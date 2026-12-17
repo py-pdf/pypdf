@@ -1,13 +1,15 @@
 """Extract PDF text preserving the layout of the source PDF"""
 
 from collections.abc import Iterator
-from itertools import groupby
+from dataclasses import dataclass, field
+from itertools import chain, groupby
 from math import ceil
 from pathlib import Path
 from typing import Any, Literal, TypedDict
 
-from ..._utils import logger_warning
-from ...generic import ArrayObject
+from ..._configuration import get_configuration
+from ..._utils import _TraversalState, logger_warning
+from ...generic import ArrayObject, ContentStream, DictionaryObject, NameObject, StreamObject
 from ...generic._font import Font
 from .. import LAYOUT_NEW_BT_GROUP_SPACE_WIDTHS
 from ._text_state_manager import TextStateManager
@@ -116,12 +118,112 @@ def _show_text_operand(
         tj_ops.append(text_state_mgr.text_state_params(text))
 
 
+@dataclass
+class FormXObjectContext:
+    """State shared by the form XObjects painted by one content stream (issue #4660)."""
+
+    pdf: Any
+    known_ids: set[int] = field(default_factory=set)
+    traversal_state: _TraversalState = field(default_factory=_TraversalState)
+
+
+def _form_xobject_fonts(resources: DictionaryObject) -> dict[str, Font]:
+    """Return the fonts a form XObject can select with the Tf operator."""
+    fonts: dict[str, Font] = {}
+    font_resources = resources.get("/Font", DictionaryObject()).get_object()
+    if isinstance(font_resources, DictionaryObject):
+        for font_name, font_object in font_resources.items():
+            font_object = font_object.get_object()
+            if isinstance(font_object, DictionaryObject):
+                fonts[font_name] = Font.from_font_resource(font_object)
+    return fonts
+
+
+def form_xobject_text(
+    operands: list[Any],
+    text_state_mgr: TextStateManager,
+    resources: DictionaryObject | None,
+    strip_rotated: bool,
+    xobject_context: FormXObjectContext | None,
+) -> tuple[list[BTGroup], list[TextStateParams]]:
+    """
+    Extract the text of the form XObject painted by a ``Do`` operation.
+
+    Its /Matrix is concatenated to the current transformation matrix, so the text
+    lands where the form is rendered.
+    """
+    if xobject_context is None or xobject_context.pdf is None or resources is None:
+        return [], []
+    if not operands or not isinstance(operands[0], (str, bytes)):
+        return [], []
+    xobjects = resources.get("/XObject", DictionaryObject()).get_object()
+    if not isinstance(xobjects, DictionaryObject) or operands[0] not in xobjects:
+        return [], []
+    xform = xobjects[operands[0]].get_object()
+    if not isinstance(xform, StreamObject):
+        return [], []
+    if xform.get("/Subtype", NameObject("/Form")).get_object() == NameObject("/Image"):
+        return [], []
+    xform_id = id(xform)
+    if xform_id in xobject_context.known_ids:
+        logger_warning(
+            "Detected cyclic form XObject reference, skipping %(operand)s.",
+            source=__name__,
+            operand=operands[0],
+        )
+        return [], []
+    configuration = get_configuration()
+    limit = configuration.xform_maximum_invocations_per_extraction
+    if xobject_context.traversal_state.entry_count >= limit:
+        if not xobject_context.traversal_state.has_logged:
+            xobject_context.traversal_state.has_logged = True
+            logger_warning(
+                "Exceeded %(limit)d form XObject invocations while extracting text; "
+                "further form content is skipped.",
+                source=__name__,
+                limit=limit,
+            )
+        return [], []
+    matrix = xform.get("/Matrix", ArrayObject()).get_object()
+    form_matrix = list(matrix) if isinstance(matrix, ArrayObject) and len(matrix) == 6 else []
+    child_resources = xform.get("/Resources", DictionaryObject()).get_object()
+    if not isinstance(child_resources, DictionaryObject):
+        child_resources = resources
+    saved_depth = len(text_state_mgr.q_depth)
+    xobject_context.traversal_state.entry_count += 1
+    xobject_context.known_ids.add(xform_id)
+    try:
+        # recurse_to_target_op() adds the q level for the form, so the leading cm
+        # applies /Matrix within it and the trailing Q closes it at end of stream.
+        ops = chain(
+            [(form_matrix, b"cm")],
+            ContentStream(xform, xobject_context.pdf, "bytes").operations,
+            [([], b"Q")],
+        )
+        return recurse_to_target_op(
+            ops,
+            text_state_mgr,
+            b"Q",
+            _form_xobject_fonts(child_resources),
+            strip_rotated,
+            resources=child_resources,
+            xobject_context=xobject_context,
+        )
+    finally:
+        # A form with unbalanced q operators must not leak its state to the caller.
+        while len(text_state_mgr.q_depth) > saved_depth:
+            text_state_mgr.remove_q()
+        xobject_context.known_ids.discard(xform_id)
+
+
 def recurse_to_target_op(
     ops: Iterator[tuple[list[Any], bytes]],
     text_state_mgr: TextStateManager,
     end_target: Literal[b"Q", b"ET"],
     fonts: dict[str, Font],
     strip_rotated: bool = True,
+    resources: DictionaryObject | None = None,
+    xobject_context: FormXObjectContext | None = None,
 ) -> tuple[list[BTGroup], list[TextStateParams]]:
     """
     Recurse operators between BT/ET and/or q/Q operators managing the transform
@@ -132,6 +234,9 @@ def recurse_to_target_op(
         text_state_mgr: a TextStateManager instance
         end_target: Either b"Q" (ends b"q" op) or b"ET" (ends b"BT" op)
         fonts: font dictionary as returned by PageObject._layout_mode_fonts()
+        strip_rotated: Removes text if rotated w.r.t. to the page.
+        resources: resources of the current content stream, used to resolve ``Do``
+        xobject_context: state shared while descending into form XObjects
 
     Returns:
         tuple: list of BTGroup dicts + list of TextStateParams dataclass instances.
@@ -222,7 +327,14 @@ def recurse_to_target_op(
             break
         if op == b"q" or (op == b"BT" and end_target == b"Q"):
             bts, tjs = recurse_to_target_op(
-                ops, text_state_mgr, b"ET" if op == b"BT" else b"Q", fonts, strip_rotated
+                ops, text_state_mgr, b"ET" if op == b"BT" else b"Q", fonts, strip_rotated,
+                resources, xobject_context,
+            )
+            bt_groups.extend(bts)
+            tj_ops.extend(tjs)
+        elif op == b"Do":
+            bts, tjs = form_xobject_text(
+                operands, text_state_mgr, resources, strip_rotated, xobject_context
             )
             bt_groups.extend(bts)
             tj_ops.extend(tjs)
@@ -331,6 +443,8 @@ def text_show_operations(
     fonts: dict[str, Font],
     strip_rotated: bool = True,
     debug_path: Path | None = None,
+    resources: DictionaryObject | None = None,
+    pdf: Any = None,
 ) -> list[BTGroup]:
     """
     Extract text from BT/ET operator pairs.
@@ -340,18 +454,31 @@ def text_show_operations(
         fonts (Dict[str, Font]): font dictionary
         strip_rotated: Removes text if rotated w.r.t. to the page. Defaults to True.
         debug_path (Path, optional): Path to a directory for saving debug output.
+        resources: resources of the content stream, used to resolve ``Do`` operators.
+        pdf: document owning the content stream. Form XObject text is only
+            extracted when both ``resources`` and ``pdf`` are given.
 
     Returns:
         List[BTGroup]: list of dicts of text rendered by each BT operator
 
     """
     state_mgr = TextStateManager()  # transformation stack manager
+    xobject_context = (
+        FormXObjectContext(pdf=pdf) if pdf is not None and resources is not None else None
+    )
     bt_groups: list[BTGroup] = []  # BT operator dict
     tj_ops: list[TextStateParams] = []  # Tj/TJ operator data
     for operands, op in ops:
         if op in (b"BT", b"q"):
             bts, tjs = recurse_to_target_op(
-                ops, state_mgr, b"ET" if op == b"BT" else b"Q", fonts, strip_rotated
+                ops, state_mgr, b"ET" if op == b"BT" else b"Q", fonts, strip_rotated,
+                resources, xobject_context,
+            )
+            bt_groups.extend(bts)
+            tj_ops.extend(tjs)
+        elif op == b"Do":
+            bts, tjs = form_xobject_text(
+                operands, state_mgr, resources, strip_rotated, xobject_context
             )
             bt_groups.extend(bts)
             tj_ops.extend(tjs)
