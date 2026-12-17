@@ -18,6 +18,7 @@ from pypdf._cmap import (
     parse_bfchar,
     parse_bfrange,
     prepare_cm,
+    process_cm_line,
 )
 from pypdf._codecs import charset_encoding
 from pypdf.errors import LimitReachedError
@@ -786,6 +787,24 @@ def test_parse_bfchar__invalid_tokens(caplog):
     parse_bfchar(b"01 0041 02", map_dict, int_entry)
     assert map_dict == {-1: 1, "\x01": "A"}
     assert caplog.messages == ["Ignoring final token of odd-length line b'01 0041 02'."]
+
+
+def test_process_cm_line__ignores_blank_and_comment_lines() -> None:
+    """
+    Blank and comment lines leave the parser state untouched.
+
+    ISO 32000-2:2020, 7.2.4 "Comments": everything from a percent sign to the
+    end of the line is a comment, so it must not take part in the parsing.
+    process_cm_line() is shared by the /ToUnicode and embedded CMap parsers and
+    skips such lines itself, so a caller may hand over unfiltered lines.
+    """
+    map_dict: dict = {}
+    int_entry: list[int] = []
+
+    assert process_cm_line(b"", False, True, None, map_dict, int_entry) == (False, True, None)
+    assert process_cm_line(b"% a comment", False, True, None, map_dict, int_entry) == (False, True, None)
+    assert map_dict == {}
+    assert int_entry == []
 
 
 def _make_japanese_cmap_pdf(cmap_name: str, encoding: str) -> bytes:
