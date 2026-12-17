@@ -2045,25 +2045,25 @@ def test_extract_text__form_xobject__unbalanced_graphics_state(extraction_mode: 
 
 
 def test_layout_mode_places_form_text_with_the_form_matrix() -> None:
-    """Layout mode paints a form with its /Matrix, so its text moves with the form."""
-    text = b"BT /F1 12 Tf 1 0 0 1 72 700 Tm (Shifted) Tj ET"
-    anchor = b"BT /F1 12 Tf 1 0 0 1 0 700 Tm (A) Tj ET q /Fx Do Q"
+    """Layout mode paints a form with its /Matrix, so its text moves with the form.
 
-    def form_text_x(translation: int) -> float:
-        pdf = _page_with_form_xobject(anchor, [1, 0, 0, 1, translation, 0], text)
-        page = PdfReader(pdf).pages[0]
-        ops = iter(ContentStream(page["/Contents"].get_object(), page.pdf, "bytes").operations)
-        groups = text_show_operations(
-            ops,
-            _create_fonts(_get_font_resources(_get_page_resources(page))),
-            resources=_get_page_resources(page),
-            pdf=page.pdf,
-        )
-        by_text = {group["text"]: group for group in groups}
-        assert set(by_text) == {"A", "Shifted"}
-        return by_text["Shifted"]["tx"] - by_text["A"]["tx"]
+    GeoBase page 9 paints the /Meta84 form, whose /Matrix scales its content by
+    about 0.10 in x and 0.07 in y. The form text is placed at the scaled
+    coordinates rather than the unscaled ones.
+    """
+    page = PdfReader(RESOURCE_ROOT / "GeoBase_NHNC1_Data_Model_UML_EN.pdf").pages[9]
+    resources = _get_page_resources(page)
+    ops = iter(ContentStream(page["/Contents"].get_object(), page.pdf, "bytes").operations)
+    groups = text_show_operations(
+        ops,
+        _create_fonts(_get_font_resources(resources)),
+        resources=resources,
+        pdf=page.pdf,
+    )
+    group = next(group for group in groups if group["text"] == "cd Hydro Network")
 
-    assert form_text_x(100) - form_text_x(0) == pytest.approx(100)
+    assert group["tx"] == pytest.approx(58.18, abs=0.05)
+    assert group["ty"] == pytest.approx(648.90, abs=0.05)
 
 
 def test_simple_font_character_widths_with_differences_encoding() -> None:
