@@ -3535,7 +3535,7 @@ def test_rebuild_xref_table__object_stream__long_offset():
                 5: 5,
             },
             5,
-            r"^Circular object-stream reference detected: 5 -> 5$",
+            r"^Object stream 5 referenced by object 5 cannot be stored in another object stream\.$",
         ),
         (
             {
@@ -3543,7 +3543,7 @@ def test_rebuild_xref_table__object_stream__long_offset():
                 6: 5,
             },
             5,
-            r"^Circular object-stream reference detected: 5 -> 6 -> 5$",
+            r"^Object stream 6 referenced by object 5 cannot be stored in another object stream\.$",
         ),
         (
             {
@@ -3552,7 +3552,7 @@ def test_rebuild_xref_table__object_stream__long_offset():
                 7: 5,
             },
             5,
-            r"^Circular object-stream reference detected: 5 -> 6 -> 7 -> 5$",
+            r"^Object stream 6 referenced by object 5 cannot be stored in another object stream\.$",
         ),
         (
             {
@@ -3563,15 +3563,15 @@ def test_rebuild_xref_table__object_stream__long_offset():
                 9: 5,
             },
             5,
-            r"^Circular object-stream reference detected: 5 -> 6 -> 7 -> 8 -> 9 -> 5$",
+            r"^Object stream 6 referenced by object 5 cannot be stored in another object stream\.$",
         ),
     ],
-    ids=["direct", "intermediate-1", "intermediate-2", "intermediate-4"]
+    ids=["direct", "intermediate-1", "intermediate-2", "intermediate-4"],
 )
 def test_get_object_from_stream__circular_reference(
-        xref_obj_stm: dict[int, int],
-        root_object: int,
-        expected_message: str,
+    xref_obj_stm: dict[int, int],
+    root_object: int,
+    expected_message: str,
 ) -> None:
     def xref_entry(kind: int, field2: int, field3: int) -> bytes:
         """Encode one entry for /W [1 4 2]."""
@@ -3646,9 +3646,64 @@ def test_get_object_from_stream__circular_reference(
         + b"%%EOF\n"
     )
 
-    reader = PdfReader(BytesIO(data))
+    reader = PdfReader(BytesIO(data), strict=True)
     with pytest.raises(expected_exception=PdfReadError, match=expected_message):
         _ = list(reader.pages)
+    assert reader._object_stream_resolution_stack == []
+
+    reader = PdfReader(BytesIO(data), strict=False)
+    with pytest.raises(expected_exception=PdfReadError, match=r"^Cannot find Root object in pdf$"):
+        _ = list(reader.pages)
+    assert reader._object_stream_resolution_stack == []
+
+
+def test_get_object_from_stream__circular_reference_via_indirect_object() -> None:
+    reader = PdfReader(RESOURCE_ROOT / "crazyones.pdf")
+    reader._object_stream_resolution_stack = []
+    reader.xref_objStm = {5: (6, 0)}
+
+    def resolve_cyclic_stream() -> PdfObject:
+        return reader._get_object_from_stream(IndirectObject(5, 0, reader))
+
+    with (
+        mock.patch("pypdf._reader.IndirectObject.get_object", side_effect=resolve_cyclic_stream),
+        pytest.raises(
+            expected_exception=PdfReadError,
+            match=r"^Circular object-stream reference detected: 5 -> 5$",
+        ),
+    ):
+        reader._get_object_from_stream(IndirectObject(5, 0, reader))
+    assert reader._object_stream_resolution_stack == []
+
+
+@pytest.mark.enable_socket
+def test_get_object_from_stream__nested_object_stream_file(caplog: pytest.LogCaptureFixture) -> None:
+    url = (
+        "https://raw.githubusercontent.com/LaurenzV/hayro/"
+        "5e3da0af829f1b508379e789e7e7e7657f47032d/tests/pdfs/load/nested_object_streams.pdf"
+    )
+    data = get_data_from_url(url=url, name="hayro-nested-object-streams.pdf")
+
+    reader = PdfReader(BytesIO(data), strict=True)
+    with pytest.raises(
+        expected_exception=PdfReadError,
+        match=r"^Object stream 2 referenced by object 1 cannot be stored in another object stream\.$",
+    ):
+        _ = list(reader.pages)
+    assert reader._object_stream_resolution_stack == []
+
+    reader = PdfReader(BytesIO(data), strict=False, root_object_recovery_limit=5)
+    assert isinstance(reader.get_object(1), NullObject)
+    assert (
+        "Object stream 2 referenced by object 1 cannot be stored in another object stream; ignoring it."
+        in caplog.messages
+    )
+    with pytest.raises(
+        expected_exception=LimitReachedError,
+        match=r"^Maximum Root object recovery limit reached\.$",
+    ):
+        _ = list(reader.pages)
+    assert reader._object_stream_resolution_stack == []
 
 
 def test_get_object_from_stream__read_object_raises_and_warns(caplog):
@@ -4322,3 +4377,83 @@ def test_reader_does_not_copy_the_stream() -> None:
     # Without copying, retained memory is a few KB; a getbuffer() copy retains >= len(data),
     # so len(data) // 2 cleanly separates normal overhead from a copied stream.
     assert after - before < len(data) // 2
+
+
+_XREF_TABLE_PDF_BODY = (
+    b"%PDF-1.7\n"
+    b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
+    b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n"
+    b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>\nendobj\n"
+)
+
+
+def _build_xref_table_pdf(entries: list[bytes], first: int = 0) -> bytes:
+    """Build a one-page PDF whose xref table lists the given 20-byte entries."""
+    body = _XREF_TABLE_PDF_BODY
+    return (
+        body
+        + b"xref\n%d %d\n" % (first, len(entries))
+        + b"".join(entries)
+        + b"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % len(body)
+    )
+
+
+def _create_xref_entries(overrides: dict[int, bytes] | None = None) -> list[bytes]:
+    entries = {0: b"0000000000 65535 f \n"}
+    for number in (1, 2, 3):
+        offset = _XREF_TABLE_PDF_BODY.index(b"%d 0 obj" % number)
+        entries[number] = b"%010d 00000 n \n" % offset
+    entries.update(overrides or {})
+    return [entries[number] for number in sorted(entries)]
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_read_standard_xref_table__negative_offset(strict, caplog):
+    """A negative offset in an xref entry must not leak a ValueError from a negative seek."""
+    entries = _create_xref_entries({2: b"-000003773 00000 n \n"})
+    assert all(len(entry) == 20 for entry in entries)
+    data = _build_xref_table_pdf(entries)
+
+    reader = PdfReader(BytesIO(data), strict=strict)
+    assert reader.xref[0][2] == data.index(b"2 0 obj")
+    assert 2 not in {number for generation, table in reader.xref.items() if generation != 0 for number in table}
+    assert len(reader.pages) == 1
+    assert caplog.messages == ["entry 2 in Xref table invalid but object found"]
+
+    writer = PdfWriter(BytesIO(data), incremental=True)
+    assert len(writer.pages) == 1
+
+
+def test_read_xref_table__rebuilt_while_fixing_the_xref_index(caplog):
+    """Rebuilding the xref table while correcting a non-zero start index must stop the correction."""
+    offset_of_page = _XREF_TABLE_PDF_BODY.index(b"3 0 obj")
+    entries = _create_xref_entries({1: b"0000000003 00000 n \n", 3: b"%010d 00007 n \n" % offset_of_page})
+    assert all(len(entry) == 20 for entry in entries)
+    data = _build_xref_table_pdf(entries, first=3)
+
+    reader = PdfReader(BytesIO(data))
+    assert len(reader.pages) == 1
+    assert caplog.messages == ["parsing for Object Streams"]
+
+
+def test_read_standard_xref_table__entry_pointing_to_no_object(caplog):
+    """An xref entry that points to the wrong place is dropped, and the object is found again."""
+    entries = _create_xref_entries({2: b"0000000003 00000 n \n"})
+    assert all(len(entry) == 20 for entry in entries)
+    data = _build_xref_table_pdf(entries)
+
+    reader = PdfReader(BytesIO(data))
+    assert caplog.messages == ["Ignoring wrong pointing object 2 0 (offset 3)"]
+    assert 2 not in reader.xref[0]
+    assert len(reader.pages) == 1
+
+
+def test_get_object__found_by_recovery_with_unknown_generation(caplog):
+    """An object missing from the xref table is found by scanning, even for a generation the table lacks."""
+    data = _build_xref_table_pdf(_create_xref_entries({})) + b"4 5 obj\n(hello)\nendobj\n"
+
+    reader = PdfReader(BytesIO(data))
+    assert 5 not in reader.xref
+    assert reader.get_object(IndirectObject(4, 5, reader)) == "hello"
+    assert caplog.messages == ["Object 4 5 found"]
+    assert reader.xref[5][4] == data.index(b"4 5 obj")

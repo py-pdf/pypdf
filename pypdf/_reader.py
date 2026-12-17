@@ -428,6 +428,24 @@ class PdfReader(PdfDocCommon):
             # indirect reference to object in object stream
             # read the entire object stream into memory
             stmnum, _idx = self.xref_objStm[indirect_reference.idnum]
+            if stmnum in self.xref_objStm:
+                # An object stream is itself a stream and cannot be stored in
+                # another object stream (ISO 32000-2:2020, 7.5.7).
+                if self.strict:
+                    raise PdfReadError(
+                        f"Object stream {stmnum} referenced by object {obj_id} "
+                        "cannot be stored in another object stream."
+                    )
+                logger_warning(
+                    (
+                        "Object stream %(stmnum)d referenced by object %(obj_id)d "
+                        "cannot be stored in another object stream; ignoring it."
+                    ),
+                    source=__name__,
+                    stmnum=stmnum,
+                    obj_id=obj_id,
+                )
+                return NullObject()
             obj_stm = IndirectObject(stmnum, 0, self).get_object()
             # This is an xref to a stream, so its type better be a stream.
             # A missing or wrongly typed object stream (e.g. in a truncated
@@ -852,6 +870,7 @@ class PdfReader(PdfDocCommon):
         # if not zero-indexed, verify that the table is correct; change it if necessary
         if self.xref_index and not self.strict:
             loc = stream.tell()
+            rebuilt = False
             for gen, xref_entry in self.xref.items():
                 if gen == 65535:
                     continue
@@ -864,6 +883,7 @@ class PdfReader(PdfDocCommon):
                         pid, _pgen = self.read_object_header(stream)
                     except ValueError:
                         self._rebuild_xref_table(stream)
+                        rebuilt = True
                         break
                     if pid == xref_id - self.xref_index:
                         # fixing index item per item is required for revised PDF.
@@ -871,6 +891,9 @@ class PdfReader(PdfDocCommon):
                         del self.xref[gen][xref_id]
                     # if not, then either it's just plain wrong, or the
                     # non-zero-index is actually correct
+                if rebuilt:
+                    # The rebuild replaced `self.xref`; the remaining entries are stale.
+                    break
             stream.seek(loc, 0)  # return to where it was
 
         # remove wrong objects (not pointing to correct structures) - cf #2326
@@ -1238,6 +1261,8 @@ class PdfReader(PdfDocCommon):
                     entry_type_b = line[17:18]
 
                     offset, generation = int(offset_b), int(generation_b)
+                    if offset < 0 and entry_type_b == b"n":
+                        raise ValueError(f"negative offset {offset}")
                 except MemoryError:  # pragma: no cover  # TODO: BLE001
                     raise
                 except Exception:
@@ -1260,7 +1285,7 @@ class PdfReader(PdfDocCommon):
                             source=__name__,
                             num=num,
                         )
-                        generation, offset = recovery_cache[num]
+                        offset, generation = recovery_cache[num]
                         entry_type_b = b"n"
 
                 if generation not in self.xref:
