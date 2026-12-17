@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797516885777,
+  "lastUpdate": 1797517081504,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -189295,6 +189295,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.00602517124557548",
             "extra": "mean: 599.2705976000025 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "96178532+stefan6419846@users.noreply.github.com",
+            "name": "stefan6419846",
+            "username": "stefan6419846"
+          },
+          "committer": {
+            "email": "96178532+stefan6419846@users.noreply.github.com",
+            "name": "stefan6419846",
+            "username": "stefan6419846"
+          },
+          "distinct": true,
+          "id": "7b40cf906a2887a0aab17e1f32472f2581d28be7",
+          "message": "REL: 7.4.1\n\n## What's new\n\n### Security (SEC)\n- Limit memory for ASCII85 filter (#4661) by @stefan6419846\n- Avoid retaining decoded_self for XObject images and XMP streams (#4637) by @Giriprasada\n\n### Performance Improvements (PI)\n- Look up generation numbers once when cloning in incremental mode (#4624) by @antoinegaubils\n\n[Full Changelog](https://github.com/py-pdf/pypdf/compare/7.4.0...7.4.1)",
+          "timestamp": "2026-12-17T15:12:28+01:00",
+          "tree_id": "4f27f453665b16876748e6117faf709fe4ba1da5",
+          "url": "https://github.com/py-pdf/pypdf/commit/7b40cf906a2887a0aab17e1f32472f2581d28be7"
+        },
+        "date": 1797517064163,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 37.10298519769065,
+            "unit": "iter/sec",
+            "range": "stddev: 0.011360190998130968",
+            "extra": "mean: 26.952009243241204 msec\nrounds: 37"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 24.13468810331091,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01343326178675378",
+            "extra": "mean: 41.43413810526166 msec\nrounds: 19"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.2068363554757897,
+            "unit": "iter/sec",
+            "range": "stddev: 0.03881353100221089",
+            "extra": "mean: 828.6127572000055 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 35.5431536298715,
+            "unit": "iter/sec",
+            "range": "stddev: 0.018671368136261256",
+            "extra": "mean: 28.134813539999755 msec\nrounds: 50"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.22915642119956334,
+            "unit": "iter/sec",
+            "range": "stddev: 0.06884439972844636",
+            "extra": "mean: 4.363831459599988 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.1179348132979465,
+            "unit": "iter/sec",
+            "range": "stddev: 0.025796259027416488",
+            "extra": "mean: 894.5065384000031 msec\nrounds: 5"
           }
         ]
       }
