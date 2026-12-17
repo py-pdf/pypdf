@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797517899572,
+  "lastUpdate": 1797518020364,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -189427,6 +189427,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.025796259027416488",
             "extra": "mean: 894.5065384000031 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "info@martin-thoma.de",
+            "name": "Martin Thoma",
+            "username": "MartinThoma"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a15ef0df68c3840970349677a823795d2df95369",
+          "message": "BUG: Find the fonts of a page in layout mode as in plain mode (#4620)\n\n* BUG: Find the fonts of a page in layout mode as in plain mode\n\nPlain and layout mode each looked up the fonts of a page with their own\ncode. Plain mode used the /Resources of the page, or, if the page has\nnone, those of its nearest ancestor as a whole. Layout mode merged the\n/Font entries of the page and of every ancestor, and an ancestor's font\nreplaced the page's font of the same name. ISO 32000-2:2020, 7.7.3.4\nsays that inherited values \"shall be inherited as-is, without merging\".\nSo a page that names /F1 Courier under a /Pages node that names /F1\nHelvetica was measured with Helvetica in layout mode: \"iiii\" and a word\n70 points after it were 19 spaces apart instead of 10.\n\nThe new _create_fonts() creates the Font objects of a /Font resource\ndictionary, and both modes call it with the fonts of\n_get_page_resources(). _layout_mode_fonts() is gone. An entry that is\nnot a font dictionary, or whose Font cannot be created, is skipped in\nboth modes. Plain mode already skipped them; layout mode raised\nAttributeError for a font whose /FontDescriptor is a name, as on four\npages of iss2877.pdf.\n\nLayout mode now also follows plain mode on a /Parent cycle above a page\nwithout /Resources: both raise LimitReachedError from get_inherited().\nLayout mode used to log a warning and go on. A null /Resources no longer\nlogs \"Page resources are not a dictionary\" in layout mode, as it does\nnot in plain mode.\n\nOf 465 PDFs from resources/, sample-files/ and the test PDF cache,\nfirst 50 pages, the plain output is the same. The layout output changes\non 4 pages, all of iss2877.pdf, which raised AttributeError before and\nnow give their text. The plain text of the 15 documents with ground\ntruth in py-pdf/benchmarks is identical, so their scores stay the same\n(mean 0.9691), and the CPU time stays within noise.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n\n* BUG: Skip unresolvable font entries in both extraction modes\n\nA page without a document whose /Font entry is an indirect reference\ncannot resolve that entry. _create_fonts() read it outside its try, and\nthe plain-mode extractor got the raw /Font dictionary, so its Tf handler\nread the entry again. Both raised AttributeError where main used the\nunknown font.\n\n_create_fonts() now skips such an entry, and the extractor gets only the\nfont dictionaries of the fonts that were created, as on main.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n\n* BUG: Resolve font entries without catching exceptions\n\nThe try around font_resources[font_name] in _create_fonts() caught\nAttributeError and TypeError, but no real PDF raises there: none of\n214,747 font lookups in 3,898 PDFs and none of 102,381 in 1,964 more.\nThe only triggers are synthetic: a page without a document whose /Font\nentry is an IndirectObject without a document, and a font reference to\na stream with a non-numeric /Length (#4652).\n\nThe try is gone, and so is the test of the unattached page. Such a page\nnow raises AttributeError in both modes. On main, plain mode used the\nunknown font and layout mode ignored all fonts of a page without a\ndocument.\n\nThe except around Font.from_font_resource() stays, and its test now\ncovers both exceptions with real PDFs: iss2877.pdf page 9 raises\nAttributeError (its /FontDescriptor is a name), and issue3112.pdf\npage 6 raises TypeError (its /FontFile2 stream has a dictionary as\n/Length). Both raised in layout mode on main.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T15:29:52+01:00",
+          "tree_id": "9791d9fa48fd52ef647f653de5e5d8fa8f772263",
+          "url": "https://github.com/py-pdf/pypdf/commit/a15ef0df68c3840970349677a823795d2df95369"
+        },
+        "date": 1797518008943,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 65.80671205056039,
+            "unit": "iter/sec",
+            "range": "stddev: 0.010575472093892042",
+            "extra": "mean: 15.196018291138499 msec\nrounds: 79"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 45.05028723622297,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007173787419090485",
+            "extra": "mean: 22.1974167391311 msec\nrounds: 46"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.7913114770526237,
+            "unit": "iter/sec",
+            "range": "stddev: 0.048334854428709835",
+            "extra": "mean: 558.2502053999974 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 51.56049115491936,
+            "unit": "iter/sec",
+            "range": "stddev: 0.016779654941413317",
+            "extra": "mean: 19.394695000002738 msec\nrounds: 85"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.3086711201310741,
+            "unit": "iter/sec",
+            "range": "stddev: 0.03976258922163822",
+            "extra": "mean: 3.2396940781999946 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.7387983557462303,
+            "unit": "iter/sec",
+            "range": "stddev: 0.030274773435548335",
+            "extra": "mean: 575.1098146000004 msec\nrounds: 5"
           }
         ]
       }
