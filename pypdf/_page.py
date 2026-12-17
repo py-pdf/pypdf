@@ -49,6 +49,7 @@ from ._protocols import PdfCommonDocProtocol
 from ._text_extraction import (
     _layout_mode,
 )
+from ._text_extraction._form_xobject import enter_form_xobject
 from ._text_extraction._text_extractor import TextExtraction
 from ._utils import (
     CompressedTransformationMatrix,
@@ -2180,33 +2181,10 @@ class PageObject(DictionaryObject):
         if xform["/Subtype"] == NameObject("/Image"):
             return None
 
-        xform_id = id(xform)
-        if xform_id in known_ids:
-            logger_warning(
-                "Detected cyclic form XObject reference, skipping %(operand)s.",
-                source=__name__,
-                operand=operands[0]
-            )
-            return ""
-
-        configuration = get_configuration()
-        if traversal_state.entry_count >= configuration.xform_maximum_invocations_per_extraction:
-            if not traversal_state.has_logged:
-                traversal_state.has_logged = True
-                logger_warning(
-                    (
-                        "Exceeded %(limit)d form XObject invocations while extracting text; "
-                        "further form content is skipped."
-                    ),
-                    source=__name__,
-                    limit=configuration.xform_maximum_invocations_per_extraction
-                )
-            return ""
-
-        traversal_state.entry_count += 1
-        known_ids.add(xform_id)
-        try:
-            text = self.extract_xform_text(
+        with enter_form_xobject(xform, operands[0], known_ids, traversal_state) as entered:
+            if entered is None:
+                return ""
+            return self.extract_xform_text(
                 xform,
                 orientations,
                 space_width,
@@ -2216,9 +2194,6 @@ class PageObject(DictionaryObject):
                 known_ids=known_ids,
                 traversal_state=traversal_state,
             )
-        finally:
-            known_ids.discard(xform_id)
-        return text
 
     def _layout_mode_text(
         self,

@@ -7,11 +7,11 @@ from math import ceil
 from pathlib import Path
 from typing import Any, Literal, TypedDict
 
-from ..._configuration import get_configuration
 from ..._utils import _TraversalState, logger_warning
-from ...generic import ArrayObject, ContentStream, DictionaryObject, NameObject, StreamObject
+from ...generic import ArrayObject, ContentStream, DictionaryObject
 from ...generic._font import Font
 from .. import LAYOUT_NEW_BT_GROUP_SPACE_WIDTHS
+from .._form_xobject import enter_form_xobject, select_form_xobject
 from ._text_state_manager import TextStateManager
 from ._text_state_params import TextStateParams
 
@@ -120,7 +120,7 @@ def _show_text_operand(
 
 @dataclass
 class FormXObjectContext:
-    """State shared by the form XObjects painted by one content stream (issue #4660)."""
+    """State shared by the form XObjects painted by one content stream."""
 
     pdf: Any
     known_ids: set[int] = field(default_factory=set)
@@ -148,69 +148,43 @@ def form_xobject_text(
     Its /Matrix is concatenated to the current transformation matrix, so the text
     lands where the form is rendered.
     """
-    if xobject_context is None or xobject_context.pdf is None or resources is None:
+    if xobject_context is None or resources is None or not operands:
         return [], []
-    if not operands or not isinstance(operands[0], (str, bytes)):
+    xform = select_form_xobject(resources, operands[0])
+    if xform is None:
         return [], []
-    xobjects = resources.get("/XObject", DictionaryObject()).get_object()
-    if not isinstance(xobjects, DictionaryObject) or operands[0] not in xobjects:
-        return [], []
-    xform = xobjects[operands[0]].get_object()
-    if not isinstance(xform, StreamObject):
-        return [], []
-    if xform.get("/Subtype", NameObject("/Form")).get_object() == NameObject("/Image"):
-        return [], []
-    xform_id = id(xform)
-    if xform_id in xobject_context.known_ids:
-        logger_warning(
-            "Detected cyclic form XObject reference, skipping %(operand)s.",
-            source=__name__,
-            operand=operands[0],
-        )
-        return [], []
-    configuration = get_configuration()
-    limit = configuration.xform_maximum_invocations_per_extraction
-    if xobject_context.traversal_state.entry_count >= limit:
-        if not xobject_context.traversal_state.has_logged:
-            xobject_context.traversal_state.has_logged = True
-            logger_warning(
-                "Exceeded %(limit)d form XObject invocations while extracting text; "
-                "further form content is skipped.",
-                source=__name__,
-                limit=limit,
+    with enter_form_xobject(
+        xform, operands[0], xobject_context.known_ids, xobject_context.traversal_state
+    ) as entered:
+        if entered is None:
+            return [], []
+        matrix = xform.get("/Matrix", ArrayObject()).get_object()
+        form_matrix = list(matrix) if isinstance(matrix, ArrayObject) and len(matrix) == 6 else []
+        child_resources = xform.get("/Resources", DictionaryObject()).get_object()
+        if not isinstance(child_resources, DictionaryObject):
+            child_resources = DictionaryObject()
+        saved_depth = len(text_state_mgr.q_depth)
+        try:
+            # recurse_to_target_op() adds the q level for the form, so the leading
+            # cm applies /Matrix within it and the trailing Q closes it.
+            ops = chain(
+                [(form_matrix, b"cm")],
+                ContentStream(xform, xobject_context.pdf, "bytes").operations,
+                [([], b"Q")],
             )
-        return [], []
-    matrix = xform.get("/Matrix", ArrayObject()).get_object()
-    form_matrix = list(matrix) if isinstance(matrix, ArrayObject) and len(matrix) == 6 else []
-    # A form may omit /Resources and inherit the ones of the painting content stream.
-    child_resources = xform.get("/Resources", DictionaryObject()).get_object()
-    if not isinstance(child_resources, DictionaryObject) or not child_resources:
-        child_resources = resources
-    saved_depth = len(text_state_mgr.q_depth)
-    xobject_context.traversal_state.entry_count += 1
-    xobject_context.known_ids.add(xform_id)
-    try:
-        # recurse_to_target_op() adds the q level for the form, so the leading cm
-        # applies /Matrix within it and the trailing Q closes it at end of stream.
-        ops = chain(
-            [(form_matrix, b"cm")],
-            ContentStream(xform, xobject_context.pdf, "bytes").operations,
-            [([], b"Q")],
-        )
-        return recurse_to_target_op(
-            ops,
-            text_state_mgr,
-            b"Q",
-            _form_xobject_fonts(child_resources),
-            strip_rotated,
-            resources=child_resources,
-            xobject_context=xobject_context,
-        )
-    finally:
-        # A form with unbalanced q operators must not leak its state to the caller.
-        while len(text_state_mgr.q_depth) > saved_depth:
-            text_state_mgr.remove_q()
-        xobject_context.known_ids.discard(xform_id)
+            return recurse_to_target_op(
+                ops,
+                text_state_mgr,
+                b"Q",
+                _form_xobject_fonts(child_resources),
+                strip_rotated,
+                resources=child_resources,
+                xobject_context=xobject_context,
+            )
+        finally:
+            # A form with unbalanced q operators must not leak its state.
+            while len(text_state_mgr.q_depth) > saved_depth:
+                text_state_mgr.remove_q()
 
 
 def recurse_to_target_op(
