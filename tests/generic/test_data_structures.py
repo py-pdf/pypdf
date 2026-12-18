@@ -11,6 +11,7 @@ import pytest
 
 from pypdf import PdfReader, PdfWriter, apply_configuration
 from pypdf.errors import LimitReachedError, PdfReadError
+from pypdf.filters import FlateDecode
 from pypdf.generic import (
     ArrayObject,
     ByteStringObject,
@@ -18,6 +19,7 @@ from pypdf.generic import (
     DecodedStreamObject,
     Destination,
     DictionaryObject,
+    EncodedStreamObject,
     Field,
     Fit,
     IndirectObject,
@@ -1437,3 +1439,79 @@ def test_dictionary_object__clone__chain_with_direct_dictionary() -> None:
     assert last_clone == last
     assert last_clone is not last
     assert getattr(last_clone, "indirect_reference", None) is None
+
+
+def _create_encoded_stream_object(data: bytes) -> EncodedStreamObject:
+    encoded_stream = EncodedStreamObject()
+    encoded_stream._data = FlateDecode.encode(data)
+    encoded_stream[NameObject("/Filter")] = NameObject("/FlateDecode")
+    return encoded_stream
+
+
+def test_encoded_stream_object__hash_does_not_retain_new_decode() -> None:
+    stream = _create_encoded_stream_object(b"ABCD")
+    before = stream.hash_value()
+    assert stream.decoded_self is None
+    assert stream.hash_value() == before
+
+
+def test_encoded_stream_object__hash_preserves_existing_decoded_cache() -> None:
+    stream = _create_encoded_stream_object(b"ABCD")
+    assert stream.get_data() == b"ABCD"
+    cache = stream.decoded_self
+    expected = stream.hash_value()
+    assert stream.decoded_self is cache
+    assert stream.hash_value() == expected
+
+
+def test_content_stream__single__keeps_bytes_without_source_cache() -> None:
+    stream = _create_encoded_stream_object(b"q Q\n")
+    content_stream = ContentStream(stream, None)
+    assert content_stream.get_data() == b"q Q\n"
+    assert stream.decoded_self is None
+
+
+def test_content_stream__array__keeps_order_and_data() -> None:
+    stream1 = _create_encoded_stream_object(b"q")
+    stream2 = _create_encoded_stream_object(b"Q\n")
+    content_stream = ContentStream(ArrayObject([stream1, stream2]), None)
+    assert content_stream.get_data() == b"q\nQ\n"
+    assert stream1.decoded_self is None
+    assert stream2.decoded_self is None
+
+
+def test_content_stream__preserves_existing_cache() -> None:
+    stream = _create_encoded_stream_object(b"q Q\n")
+    assert stream.get_data() == b"q Q\n"
+    cache = stream.decoded_self
+    _content_stream = ContentStream(stream, None)
+    assert stream.decoded_self is cache
+
+
+def test_decoded_stream() -> None:
+    stream = DecodedStreamObject()
+    stream.set_data(b"q Q\n")
+    assert ContentStream(stream, None).get_data() == b"q Q\n"
+    assert stream.hash_value_data() == b"{}q Q\n"
+
+
+def test_identical_streams__merge_and_roundtrip() -> None:
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=100, height=100)
+    reference1 = writer._add_object(_create_encoded_stream_object(b"q Q\n"))
+    reference2 = writer._add_object(_create_encoded_stream_object(b"q Q\n"))
+    page[NameObject("/Contents")] = ArrayObject([reference1, reference2])
+    writer.compress_identical_objects(remove_unreferenced=False)
+    contents = page["/Contents"]
+    assert isinstance(contents, ArrayObject)
+    assert contents[0] == contents[1]
+
+    buf = BytesIO()
+    writer.write(buf)
+    reader = PdfReader(buf)
+    page_contents = reader.pages[0].get_contents()
+    assert page_contents is not None
+    assert page_contents.get_data() == b"q Q\nq Q\n"
+    for obj in writer._objects:
+        if isinstance(obj, EncodedStreamObject):
+            assert obj.decoded_self is None

@@ -143,6 +143,18 @@ Option D
     )
     assert b"OneWord" in appearance_stream.get_data()
 
+    # Test that we use glyph widths in scale_text. The following fits on one line
+    # under that condition.
+    layout.rectangle = RectangleObject((0, 0, 100, 24))
+    font_size = 0.0
+    text = "أهلاً بكم في pypdf!"
+    is_multiline = True
+    appearance_stream = TextStreamAppearance(
+        layout=layout, text=text, font_size=font_size, is_multiline=is_multiline
+    )
+    assert appearance_stream.get_data().count(b" Tj") == 1
+
+
 @pytest.mark.skipif(
     not HAS_RTL_SUPPORT or not HAS_FONTTOOLS,
     reason="Requires arabic-reshaper, python-bidi and fontTools"

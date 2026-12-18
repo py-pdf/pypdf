@@ -160,7 +160,8 @@ def test_read_string_from_stream_performance(benchmark):
 
 def image_new_property(data):
     reader = PdfReader(data)
-    assert reader.pages[0].images.keys() == [
+    images = reader.pages[0].images
+    assert images.keys() == [
         "/I0",
         "/I1",
         "/I2",
@@ -198,21 +199,21 @@ def image_new_property(data):
         ["/TPL11", "/Image30"],
         ["/TPL12", "/Image30"],
     ]
-    assert len(reader.pages[0].images.items()) == 36
-    assert reader.pages[0].images[0].name == "I0.png"
-    for image in reader.pages[0].images:
+    assert len(images.items()) == 36
+    assert images[0].name == "I0.png"
+    for image in images:
         _ = image.image
-    assert len(reader.pages[0].images[-1].data) > 10000
-    assert reader.pages[0].images["/TPL1", "/Image5"].image.format == "JPEG"
+    assert len(images[-1].data) > 10000
+    assert images["/TPL1", "/Image5"].image.format == "JPEG"
     assert (
-        reader.pages[0].images["/I0"].indirect_reference.get_object()
+        images["/I0"].indirect_reference.get_object()
         == reader.pages[0]["/Resources"]["/XObject"]["/I0"]
     )
-    list(reader.pages[0].images[0:2])
+    assert len(list(images[0:2])) == 2
     with pytest.raises(TypeError):
-        reader.pages[0].images[b"0"]
+        images[b"0"]
     with pytest.raises(IndexError):
-        reader.pages[0].images[9999]
+        images[9999]
     # just for test coverage:
     with pytest.raises(KeyError):
         reader.pages[0]._get_image(["test"], reader.pages[0])
