@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797518020364,
+  "lastUpdate": 1797585674896,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -137153,6 +137153,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0018964366170743702",
             "extra": "mean: 454.1901307999865 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "92312713+CodeAvk@users.noreply.github.com",
+            "name": "Abhisek Samal",
+            "username": "CodeAvk"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "583b99ea93b4f49aee3801e078e174611b3c36fa",
+          "message": "ROB: Ignore a trailer /Prev or /XRefStm that is not an integer (#4615)\n\n* ROB: Ignore a trailer /Prev or /XRefStm that is not an integer\n\nA trailer whose /Prev or /XRefStm was an indirect reference made\nPdfReader resolve it while the cross-reference data was still being\nread, which failed with \"AttributeError: 'PdfReader' object has no\nattribute 'stream'\". Read both values without resolving them. A value\nthat is not an integer is now ignored with a warning, or raises a\nPdfReadError in strict mode.\n\n* Check /XRefStm in cross-reference streams and log a stable message\n\nA /XRefStm reference in a cross-reference stream dictionary was still\nresolved and failed the same way. It now goes through _get_trailer_offset.\n\nThe message now describes a reference as \"999 0 R\" instead of the\nIndirectObject repr, which contains id(pdf), so tests can match the full\nmessage.\n\n* Make _get_trailer_offset keyword-only and rename the test helper",
+          "timestamp": "2026-12-18T10:18:47+01:00",
+          "tree_id": "4a597d0b939a7008accae7473262268235607519",
+          "url": "https://github.com/py-pdf/pypdf/commit/583b99ea93b4f49aee3801e078e174611b3c36fa"
+        },
+        "date": 1797585658045,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 8.439202531311743,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006968608559686483",
+            "extra": "mean: 118.49460850000071 msec\nrounds: 8"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 22.516127408760322,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0019120252890064333",
+            "extra": "mean: 44.4126106521733 msec\nrounds: 23"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.3758592319447818,
+            "unit": "iter/sec",
+            "range": "stddev: 0.012173698330531533",
+            "extra": "mean: 2.6605705407999976 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 22.6825543697882,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0020515591304936017",
+            "extra": "mean: 44.08674542105099 msec\nrounds: 19"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.13762328469140314,
+            "unit": "iter/sec",
+            "range": "stddev: 0.031841558891700865",
+            "extra": "mean: 7.2662122710000006 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.5683198688895803,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002313626478896225",
+            "extra": "mean: 637.625027799993 msec\nrounds: 5"
           }
         ]
       }
