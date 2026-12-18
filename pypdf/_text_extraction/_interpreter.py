@@ -133,7 +133,7 @@ def _handle_do(
     """Handle Do (paint an XObject), ISO 32000-2:2020, 8.8."""
     extractor.begin_xobject()
     try:
-        _interpret_form(name, resources, extractor, context)
+        _interpret_form_xobject(name, resources, extractor, context)
     except MemoryError:  # pragma: no cover  # TODO: BLE001
         raise
     except Exception as exception:
@@ -147,7 +147,7 @@ def _handle_do(
         extractor.end_xobject()
 
 
-def _interpret_form(
+def _interpret_form_xobject(
     name: Any,
     resources: DictionaryObject,
     extractor: "TextExtraction",
