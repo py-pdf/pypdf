@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797589097347,
+  "lastUpdate": 1797595132474,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -137285,6 +137285,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0015351637566158147",
             "extra": "mean: 446.63601659999586 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "info@martin-thoma.de",
+            "name": "Martin Thoma",
+            "username": "MartinThoma"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "cb81e6e4bb4ba3cfc24989298b44d9160e9f4f7f",
+          "message": "MAINT: Measure a shown string without checking its orientation (#4665)\n\nThis is the first of five steps that separate the interpreter of content\nstreams from the text assembly of plain mode, so that layout mode can use\nthe same interpreter later (see the ideas collected in #3792).\n\nget_text_operands() took nine parameters and did two things: it measured\na shown string, and it returned an empty result for a string in an\norientation that is not extracted. The cm and tm matrices and the\norientations were only needed for the second, which is a decision of plain\nmode, not a measurement.\n\nIt is now measure_shown_string(operand, font, font_size, character_spacing,\nword_spacing, horizontal_scaling), and TextExtraction._handle_tj() checks\nthe orientation. A string in another orientation still adds no text and\nno width, and still sets the height of the text, as before.\n\nThe plain text and every visitor_text, visitor_operand_before and\nvisitor_operand_after call are the same as before, compared call by call\nwith the matrices on the first 5 pages of 434 PDFs of resources/,\nsample-files and the test cache, with all orientations, with\norientations=(0,) and without visitors.\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T12:56:33+01:00",
+          "tree_id": "c89b09cff723269496262f85cd775222afeaa0b8",
+          "url": "https://github.com/py-pdf/pypdf/commit/cb81e6e4bb4ba3cfc24989298b44d9160e9f4f7f"
+        },
+        "date": 1797595115424,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 8.577824390295067,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006272019170428611",
+            "extra": "mean: 116.57967737499942 msec\nrounds: 8"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 22.171933321192196,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0019170772380381752",
+            "extra": "mean: 45.10206599999957 msec\nrounds: 23"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.3736850119252919,
+            "unit": "iter/sec",
+            "range": "stddev: 0.05560952354587287",
+            "extra": "mean: 2.676050599000001 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 22.74314844995316,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0018911459280301175",
+            "extra": "mean: 43.96928605555751 msec\nrounds: 18"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.13800514031930475,
+            "unit": "iter/sec",
+            "range": "stddev: 0.031187749568935722",
+            "extra": "mean: 7.246106903599994 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.5592439648257967,
+            "unit": "iter/sec",
+            "range": "stddev: 0.003948410997733857",
+            "extra": "mean: 641.3364569999942 msec\nrounds: 5"
           }
         ]
       }
