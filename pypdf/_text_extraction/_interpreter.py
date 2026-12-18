@@ -22,7 +22,24 @@ if TYPE_CHECKING:
 
 @dataclass
 class TextExtractionContext:
-    """What stays the same for a page and all form XObjects it paints."""
+    """
+    What stays the same for a page and all form XObjects it paints.
+
+    Attributes:
+        pdf: The document that the content streams belong to.
+        space_width: The space width that overrides the one of every font,
+            or None to keep the fonts' own.
+        visitor_operand_before: Called before each operator. visitor_text
+            is called by the TextExtraction, which builds the text.
+        visitor_operand_after: Called after each operator.
+        has_visitor: Whether any visitor is set. Then a content stream
+            without text operators is interpreted too, for the visitors.
+        known_ids: The ids of the form XObjects being read, to skip a form
+            XObject that paints itself (a cycle).
+        traversal_state: How many form XObjects were read so far, against
+            the xform_maximum_invocations_per_extraction limit.
+
+    """
 
     pdf: Any
     space_width: float | None = None
@@ -37,7 +54,7 @@ class _TextContent(NamedTuple):
     """The resources, fonts and content stream of a page or form XObject."""
 
     resources: DictionaryObject
-    font_dictionaries: dict[str, DictionaryObject]
+    font_resources: dict[str, DictionaryObject]
     fonts: dict[str, Font]
     content: ContentStream
 
@@ -84,12 +101,12 @@ def _read_text_content(
         # file as not damaged, no need to check for TJ or Tj
         return None
 
-    font_resources = _get_font_resources(resources)
-    fonts = _create_fonts(font_resources)
+    all_font_resources = _get_font_resources(resources)
+    fonts = _create_fonts(all_font_resources)
     # Only fonts that could be created, so that Tf never resolves an entry
     # that _create_fonts had to skip.
-    font_dictionaries = {
-        font_name: cast(DictionaryObject, font_resources[font_name]) for font_name in fonts
+    font_resources = {
+        font_name: cast(DictionaryObject, all_font_resources[font_name]) for font_name in fonts
     }
     # Override space width, if the user supplied a space_width value
     if isinstance(context.space_width, (float, int)):
@@ -99,7 +116,7 @@ def _read_text_content(
     content = _get_content_stream_for_text(obj, context.pdf, content_key, has_visitor=context.has_visitor)
     if content is None:
         return None
-    return _TextContent(resources, font_dictionaries, fonts, content)
+    return _TextContent(resources, font_resources, fonts, content)
 
 
 def _interpret_operators(
@@ -109,7 +126,7 @@ def _interpret_operators(
 ) -> None:
     """Pass the operators of the content stream to the TextExtraction."""
     resources = text_content.resources
-    extractor.set_fonts(text_content.font_dictionaries, text_content.fonts)
+    extractor.set_fonts(text_content.font_resources, text_content.fonts)
 
     visitor_operand_before = context.visitor_operand_before
     visitor_operand_after = context.visitor_operand_after
