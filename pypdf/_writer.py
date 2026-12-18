@@ -557,7 +557,7 @@ class PdfWriter(PdfDocCommon):
             metadata_stream = cast(StreamObject, metadata.get_object())
 
         if isinstance(value, XmpInformation):
-            bytes_data = value.stream.get_data()
+            bytes_data = value.stream._get_data_without_caching()
         else:
             bytes_data = value
         metadata_stream.set_data(bytes_data)
@@ -1392,13 +1392,16 @@ class PdfWriter(PdfDocCommon):
         if self.incremental:
             object_ids = self._collect_incremental_clone_object_ids(reader)
             self._objects = [None] * (object_ids[-1] if object_ids else 0)
+            # Generation numbers only increase when an object number is reused,
+            # thus the highest one is the version the references point to.
+            # Iterating in ascending order lets the highest generation win.
+            generations = {
+                object_id: generation
+                for generation in sorted(reader.xref)
+                for object_id in reader.xref[generation]
+            }
             for object_id in object_ids:
-                # Generation numbers only increase when an object number is reused,
-                # thus the highest one is the version the references point to.
-                generation = max(
-                    (generation for generation, entries in reader.xref.items() if object_id in entries),
-                    default=0,
-                )
+                generation = generations.get(object_id, 0)
                 reader_object = reader.get_object(IndirectObject(object_id, generation, reader))
                 if reader_object is not None:
                     self._objects[object_id - 1] = reader_object.replicate(self)
@@ -3220,9 +3223,11 @@ class PdfWriter(PdfDocCommon):
 
     def _add_articles_thread(
         self,
+        *,
         thread: DictionaryObject,
         pages: dict[tuple[int, int], PageObject],
         reader: PdfReader,
+        traversal_state: _TraversalState,
     ) -> IndirectObject:
         """
         Clone the thread with only the applicable articles.
@@ -3231,6 +3236,7 @@ class PdfWriter(PdfDocCommon):
             thread: Thread entry from the reader's array of threads
             pages: Mapping of object numbers to page objects.
             reader: The corresponding reader.
+            traversal_state: The current entry count.
 
         Returns:
             The added thread as an indirect reference
@@ -3245,11 +3251,18 @@ class PdfWriter(PdfDocCommon):
         new_article: DictionaryObject | None = None
 
         visited: set[int] = set()
+        configuration = get_configuration()
         while current_article is not None:
             article_id = id(current_article)
             if article_id in visited:
                 raise LimitReachedError("Detected cyclic article structure.")
             visited.add(article_id)
+            traversal_state.entry_count += 1
+            if traversal_state.entry_count > configuration.articles_maximum_entries:
+                raise LimitReachedError(
+                    f"Maximum article entry limit reached: "
+                    f"{traversal_state.entry_count} > {configuration.articles_maximum_entries}."
+                )
 
             page = self._get_cloned_page(
                 cast("PageObject", current_article.get("/P", NullObject()).get_object()),
@@ -3313,27 +3326,29 @@ class PdfWriter(PdfDocCommon):
         """
         if isinstance(fltr, str):
             fltr = re.compile(fltr)
-        elif not isinstance(fltr, Pattern):
-            fltr = re.compile("")
-        for p in pages.values():
-            pp = p.original_page
-            for a in pp.get("/B", ()):
-                a_obj = a.get_object()
-                if is_null_or_none(a_obj):
+
+        traversal_state = _TraversalState()
+        for page in pages.values():
+            original_page = page.original_page
+            for article in original_page.get("/B", ()):
+                article_obj = article.get_object()
+                if is_null_or_none(article_obj):
                     continue
-                thr = a_obj.get("/T")
-                if thr is None:
+                thread = article_obj.get("/T")
+                if thread is None:
                     continue
-                thr = thr.get_object()
-                thread_reference = thr.indirect_reference
+                thread = thread.get_object()
+                thread_reference = thread.indirect_reference
                 thread_key = (
                     thread_reference.idnum,
                     thread_reference.generation,
                 )
                 if thread_key not in self._id_translated[id(reader)] and fltr.search(
-                    (thr.get("/I", {})).get("/Title", "")
+                    (thread.get("/I", {})).get("/Title", "")
                 ):
-                    self._add_articles_thread(thr, pages, reader)
+                    self._add_articles_thread(
+                        thread=thread, pages=pages, reader=reader, traversal_state=traversal_state
+                    )
 
     def _get_cloned_page(
         self,

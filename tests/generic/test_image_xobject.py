@@ -1570,3 +1570,123 @@ def test_image_replace__preserves_dct_smask_matte_colors_issue_2256() -> None:
     replaced_img = PdfReader(out_bytes).pages[0].images[0].image
     assert replaced_img is not None
     assert replaced_img.getpixel((4, 4)) == (255, 255, 255, 51)
+
+
+def _create_flate_image_stream(
+    *,
+    width: int,
+    height: int,
+    color_space: PdfObject,
+    raw_data: bytes,
+    extra: dict[NameObject, PdfObject] | None = None,
+) -> EncodedStreamObject:
+    stream = EncodedStreamObject()
+    stream.update(
+        {
+            NameObject(ImageAttributes.TYPE): NameObject("/XObject"),
+            NameObject(ImageAttributes.SUBTYPE): NameObject("/Image"),
+            NameObject(ImageAttributes.WIDTH): NumberObject(width),
+            NameObject(ImageAttributes.HEIGHT): NumberObject(height),
+            NameObject(ImageAttributes.COLOR_SPACE): color_space,
+            NameObject(ImageAttributes.BITS_PER_COMPONENT): NumberObject(8),
+            NameObject(StreamAttributes.FILTER): NameObject(FilterTypes.FLATE_DECODE),
+        }
+    )
+    if extra:
+        stream.update(extra)
+    stream._data = zlib.compress(raw_data)
+    return stream
+
+
+def _build_single_image_reader(writer: PdfWriter, img_stream: EncodedStreamObject) -> PdfReader:
+    page = writer.add_blank_page(width=100, height=100)
+    img_ref = writer._add_object(img_stream)
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/XObject"): DictionaryObject({NameObject("/Im0"): img_ref})}
+    )
+    content = DecodedStreamObject()
+    content.set_data(b"q 100 0 0 100 0 0 cm /Im0 Do Q")
+    page[NameObject("/Contents")] = writer._add_object(content)
+
+    buf = BytesIO()
+    writer.write(buf)
+    buf.seek(0)
+    return PdfReader(buf)
+
+
+def _get_im0_stream(reader: PdfReader) -> EncodedStreamObject:
+    resources = reader.pages[0]["/Resources"]
+    assert isinstance(resources, DictionaryObject)
+    xobjects = resources["/XObject"]
+    assert isinstance(xobjects, DictionaryObject)
+    resolved_img = xobjects["/Im0"]
+    assert isinstance(resolved_img, EncodedStreamObject)
+    return resolved_img
+
+
+def test_xobj_to_image__does_not_retain_decoded_cache() -> None:
+    """Extracting XObject images (including /SMask and /Indexed lookup) must not retain decoded_self."""
+    writer = PdfWriter()
+
+    lookup_stream = EncodedStreamObject()
+    lookup_stream[NameObject(StreamAttributes.FILTER)] = NameObject(FilterTypes.FLATE_DECODE)
+    lookup_stream._data = zlib.compress(bytes([10, 20, 30, 40, 50, 60]))
+    lookup_ref = writer._add_object(lookup_stream)
+
+    smask_stream = _create_flate_image_stream(
+        width=2,
+        height=2,
+        color_space=NameObject(ColorSpaces.DEVICE_GRAY),
+        raw_data=bytes([128, 128, 128, 128]),
+    )
+    smask_ref = writer._add_object(smask_stream)
+
+    color_space = ArrayObject(
+        [NameObject("/Indexed"), NameObject(ColorSpaces.DEVICE_RGB), NumberObject(1), lookup_ref]
+    )
+    img_stream = _create_flate_image_stream(
+        width=2,
+        height=2,
+        color_space=color_space,
+        raw_data=bytes([0, 1, 1, 0]),
+        extra={NameObject(ImageAttributes.S_MASK): smask_ref},
+    )
+
+    reader = _build_single_image_reader(writer, img_stream)
+    extracted = reader.pages[0].images[0].image
+    assert extracted is not None
+    assert extracted.getpixel((0, 0)) == (10, 20, 30, 128)
+    assert extracted.getpixel((1, 0)) == (40, 50, 60, 128)
+
+    resolved_img = _get_im0_stream(reader)
+    assert resolved_img.decoded_self is None
+
+    resolved_smask = resolved_img["/SMask"]
+    assert isinstance(resolved_smask, EncodedStreamObject)
+    assert resolved_smask.decoded_self is None
+
+    resolved_color_space = resolved_img["/ColorSpace"]
+    assert isinstance(resolved_color_space, ArrayObject)
+    resolved_lookup = resolved_color_space[3].get_object()
+    assert isinstance(resolved_lookup, EncodedStreamObject)
+    assert resolved_lookup.decoded_self is None
+
+
+def test_xobj_to_image__preserves_existing_decoded_cache() -> None:
+    """An already populated decoded_self cache on an image XObject is preserved."""
+    img_stream = _create_flate_image_stream(
+        width=2,
+        height=2,
+        color_space=NameObject(ColorSpaces.DEVICE_GRAY),
+        raw_data=bytes([10, 20, 30, 40]),
+    )
+    reader = _build_single_image_reader(PdfWriter(), img_stream)
+    resolved_img = _get_im0_stream(reader)
+    assert resolved_img.get_data() == bytes([10, 20, 30, 40])
+    existing_cache = resolved_img.decoded_self
+    assert existing_cache is not None
+
+    extracted = reader.pages[0].images[0].image
+    assert extracted is not None
+    assert extracted.getpixel((0, 0)) == 10
+    assert resolved_img.decoded_self is existing_cache
