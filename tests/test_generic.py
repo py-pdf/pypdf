@@ -1285,8 +1285,16 @@ def test_cloning(caplog):
         PdfObject().clone(writer)
     assert "PdfObject does not implement .clone so far" in exc.value.args[0]
 
+    direct_obj = DictionaryObject()
+    assert direct_obj.indirect_reference is None
+    n = len(writer._objects)
+    direct_clone = direct_obj.clone(writer)
+    assert len(writer._objects) == n
+    assert direct_clone.indirect_reference is None
+
+    source_writer = PdfWriter()
     obj1 = DictionaryObject()
-    obj1.indirect_reference = None
+    source_writer._add_object(obj1)
     n = len(writer._objects)
     obj2 = obj1.clone(writer)
     assert len(writer._objects) == n + 1

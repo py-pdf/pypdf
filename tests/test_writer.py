@@ -1585,7 +1585,7 @@ def test_append_with_direct_dests_dictionary():
     source.write(source_stream)
 
     writer = PdfWriter(clone_from=target_stream)
-    assert not hasattr(writer.root_object["/Names"]["/Dests"], "indirect_reference")
+    assert writer.root_object["/Names"]["/Dests"].indirect_reference is None
 
     writer.append(source_stream)
 

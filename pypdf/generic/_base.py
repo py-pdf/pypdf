@@ -57,7 +57,7 @@ __author_email__ = "biziqe@mathieu.fenniak.net"
 class PdfObject:
     # function for calculating a hash value
     hash_func: Callable[..., "hashlib._Hash"] = hashlib.sha1
-    indirect_reference: Optional["IndirectObject"]
+    indirect_reference: Optional["IndirectObject"] = None
 
     def hash_bin(self) -> int:
         """
@@ -129,23 +129,30 @@ class PdfObject:
         )
 
     def _reference_clone(
-        self, clone: "PdfObject", pdf_dest: PdfWriterProtocol, force_duplicate: bool = False
+        self,
+        clone: "PdfObject",
+        pdf_dest: PdfWriterProtocol,
+        force_duplicate: bool = False,
+        *,
+        force_indirect: bool = False,
     ) -> "PdfObject":
         """
         Reference the object within the _objects of pdf_dest only if
-        indirect_reference attribute exists (which means the objects was
-        already identified in xref/xobjstm) if object has been already
-        referenced do nothing.
+        indirect_reference is set (which means the object was already
+        identified in xref/xobjstm) or force_indirect is True.
+        If the object has already been referenced, do nothing.
 
         Args:
           clone:
           pdf_dest:
+          force_duplicate:
+          force_indirect:
 
         Returns:
           The clone
 
         """
-        if not hasattr(self, "indirect_reference"):
+        if self.indirect_reference is None and not force_indirect:
             # Direct object: nothing to reference.
             # Returning early is much faster than handling the exceptions below.
             return clone
@@ -212,7 +219,7 @@ class NullObject(PdfObject):
         ignore_fields: Sequence[str | int] | None = (),
     ) -> "NullObject":
         """Clone object into pdf_dest."""
-        if not hasattr(self, "indirect_reference"):
+        if self.indirect_reference is None:
             # Direct object: shortcut, as some arrays consist mostly of nulls
             return NullObject()
         return cast(

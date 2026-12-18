@@ -574,7 +574,7 @@ class TextStreamAppearance(BaseStreamAppearance):
         # Update Resources with font information
         self[NameObject("/Resources")] = DictionaryObject({
             NameObject("/Font"): DictionaryObject({
-                NameObject(font_name): getattr(font_resource, "indirect_reference", font_resource)
+                NameObject(font_name): getattr(font_resource, "indirect_reference", None) or font_resource
             })
         })
 

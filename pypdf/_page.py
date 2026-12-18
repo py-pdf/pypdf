@@ -45,7 +45,7 @@ from typing import (
 )
 
 from ._configuration import get_configuration
-from ._protocols import PdfCommonDocProtocol
+from ._protocols import PdfCommonDocProtocol, PdfWriterProtocol
 from ._text_extraction import (
     _layout_mode,
 )
@@ -705,6 +705,19 @@ class PageObject(DictionaryObject):
             assert indirect_reference is not None, "mypy"
             self.update(cast(DictionaryObject, indirect_reference.get_object()))
 
+    def _reference_clone(
+        self,
+        clone: PdfObject,
+        pdf_dest: PdfWriterProtocol,
+        force_duplicate: bool = False,
+        *,
+        force_indirect: bool = False,
+    ) -> PdfObject:
+        # Page objects are always indirect objects in PDF page trees.
+        return super()._reference_clone(
+            clone, pdf_dest, force_duplicate, force_indirect=True
+        )
+
     def hash_bin(self) -> int:
         """
         Used to detect modified object.
@@ -1206,9 +1219,12 @@ class PageObject(DictionaryObject):
 
             if not same_value:
                 if is_pdf_writer:
-                    merged_type_resources[new_name] = page2_type_resources.raw_get(key).clone(pdf)
-                    with contextlib.suppress(AttributeError):
-                        merged_type_resources[new_name] = merged_type_resources[new_name].indirect_reference
+                    cloned_resource = page2_type_resources.raw_get(key).clone(pdf)
+                    merged_type_resources[new_name] = (
+                        cloned_resource.indirect_reference
+                        if cloned_resource.indirect_reference is not None
+                        else cloned_resource
+                    )
                 else:
                     merged_type_resources[new_name] = page2_type_resources.raw_get(key)
             lst = sorted(merged_type_resources.items())
@@ -1316,7 +1332,7 @@ class PageObject(DictionaryObject):
         Args:
             content: new content; if None delete the content field.
         """
-        if not hasattr(self, "indirect_reference") or self.indirect_reference is None:
+        if self.indirect_reference is None:
             # the page is not attached : the content is directly attached.
             self[NameObject(PageAttributes.CONTENTS)] = content
             return
@@ -1353,7 +1369,7 @@ class PageObject(DictionaryObject):
             assert contents_reference is not None, "mypy"
             writer._replace_object(indirect_reference=contents_reference, obj=NullObject())
             del self[PageAttributes.CONTENTS]
-        elif not hasattr(self.get(PageAttributes.CONTENTS, None), "indirect_reference"):
+        elif getattr(self.get(PageAttributes.CONTENTS, None), "indirect_reference", None) is None:
             assert content is not None, "mypy"
             self[NameObject(PageAttributes.CONTENTS)] = writer._add_object(content)
         else:

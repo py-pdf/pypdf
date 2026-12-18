@@ -544,9 +544,9 @@ class DictionaryObject(dict[Any, Any], PdfObject):
                 # The type check does not change the result. It only skips the
                 # slower isinstance() check for the most common values.
                 if type(v) not in _SCALAR_TYPES and isinstance(v, StreamObject):
-                    if not hasattr(v, "indirect_reference"):
-                        v.indirect_reference = None
                     vv = v.clone(pdf_dest, force_duplicate, ignore_fields)
+                    if vv.indirect_reference is None:
+                        pdf_dest._add_object(vv)
                     assert vv.indirect_reference is not None
                     self[k.clone(pdf_dest)] = vv.indirect_reference
                 elif k not in self:
@@ -1405,13 +1405,13 @@ class StreamObject(DictionaryObject):
         from ._image_xobject import _xobj_to_image  # noqa: PLC0415
 
         if self.get("/Subtype", "") != "/Image":
-            try:
+            if self.indirect_reference is not None:
                 logger_warning(  # pragma: no cover
                     "%(indirect_reference)s does not seem to be an Image",
                     source=__name__,
                     indirect_reference=self.indirect_reference,
                 )
-            except AttributeError:
+            else:
                 logger_warning(  # pragma: no cover
                     "%(obj)r object does not seem to be an Image",
                     source=__name__,

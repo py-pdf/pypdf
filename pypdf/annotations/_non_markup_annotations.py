@@ -96,9 +96,10 @@ class Popup(AnnotationDictionary):
         )
         if parent:
             # This needs to be an indirect object
-            try:
-                self[NameObject("/Parent")] = parent.indirect_reference
-            except AttributeError:
+            parent_ref = getattr(parent, "indirect_reference", None)
+            if parent_ref is not None:
+                self[NameObject("/Parent")] = parent_ref
+            else:
                 from .._utils import logger_warning  # noqa: PLC0415
 
                 logger_warning(

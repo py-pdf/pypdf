@@ -9,13 +9,21 @@ import pytest
 
 from pypdf import PdfReader, PdfWriter
 from pypdf._utils import StreamType
+from pypdf.annotations import Popup
 from pypdf.errors import LimitReachedError, PdfReadError
 from pypdf.generic import (
+    ArrayObject,
+    BooleanObject,
+    ByteStringObject,
+    DictionaryObject,
     FloatObject,
     IndirectObject,
     NameObject,
+    NullObject,
     NumberObject,
     PdfObject,
+    StreamObject,
+    TextStringObject,
     read_hex_string_from_stream,
 )
 from tests import RESOURCE_ROOT, get_data_from_url
@@ -182,3 +190,26 @@ def test_indirect_object__int() -> None:
     reference = writer._add_object(NumberObject(42))
     assert isinstance(reference, IndirectObject)
     assert int(reference) == 42
+
+
+def test_pdf_object__default_indirect_reference() -> None:
+    """Every PdfObject instance provides indirect_reference defaulting to None (issue #3294)."""
+    objects: list[PdfObject] = [
+        PdfObject(),
+        NullObject(),
+        BooleanObject(True),
+        NumberObject(1),
+        FloatObject(1.5),
+        NameObject("/Test"),
+        TextStringObject("hello"),
+        ByteStringObject(b"hello"),
+        ArrayObject(),
+        DictionaryObject(),
+        StreamObject(),
+    ]
+    for obj in objects:
+        assert obj.indirect_reference is None
+
+    # Unregistered DictionaryObject passed as Popup parent should not raise TypeError.
+    popup = Popup(rect=(0, 0, 10, 10), parent=DictionaryObject())
+    assert "/Parent" not in popup

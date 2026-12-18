@@ -1513,9 +1513,12 @@ class PdfDocCommon(ABC):
         configuration = get_configuration()
         while stack:
             parent, kids = stack[-1]
-            pages_reference = getattr(parent.node, "indirect_reference", object())
+            pages_reference = getattr(parent.node, "indirect_reference", None)
             for page in kids:
-                if getattr(page, "indirect_reference", object()) == pages_reference:
+                if (
+                    pages_reference is not None
+                    and getattr(page, "indirect_reference", None) == pages_reference
+                ):
                     raise PdfReadError("Detected cyclic page references.")
 
                 obj = page.get_object()

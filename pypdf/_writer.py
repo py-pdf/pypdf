@@ -2411,8 +2411,8 @@ class PdfWriter(PdfDocCommon):
     ) -> tuple[list[str], list[str]]:
         # elt in recursive call is a new ContentStream object, so we have to check the indirect_reference
         if (elt in stack) or (
-                hasattr(elt, "indirect_reference") and any(
-                    elt.indirect_reference == getattr(x, "indirect_reference", -1)
+                elt.indirect_reference is not None and any(
+                    elt.indirect_reference == x.indirect_reference
                     for x in stack
                 )
         ):
