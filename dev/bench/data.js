@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797585832851,
+  "lastUpdate": 1797588988917,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -137219,6 +137219,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.002313626478896225",
             "extra": "mean: 637.625027799993 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "81862107+mccalpink@users.noreply.github.com",
+            "name": "Vadim Didenko",
+            "username": "mccalpink"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "7e86aa62a89185314ceaea623c0e84f8cc010f4b",
+          "message": "BUG: Include font descent when auto-sizing multi-line form fields (#4630)\n\n* BUG: Keep descenders of the last line inside auto-sized multiline text fields\n\nCloses #4627\n\n* TST: Avoid mutating shared Helvetica font descriptor\n\n* MAINT: Drop zero leading factor handling from the auto-size fix\n\nKeep the multiline height estimate to the actual fix, correct its comment and test against the Helvetica bounding box value directly.\n\n* TST: Read font size and last baseline from the stream with regular expressions\n\n* TST: Use a neutral last word in the descender test and narrow the regex match for mypy",
+          "timestamp": "2026-12-18T11:14:37+01:00",
+          "tree_id": "6d10c287d8bd196f092be188efa4388ff9932d20",
+          "url": "https://github.com/py-pdf/pypdf/commit/7e86aa62a89185314ceaea623c0e84f8cc010f4b"
+        },
+        "date": 1797588975326,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 14.755682497607374,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004390129191192168",
+            "extra": "mean: 67.77050130769278 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 41.772130021238624,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004456561545567715",
+            "extra": "mean: 23.93940647727468 msec\nrounds: 44"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.665366518133927,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005579349364996165",
+            "extra": "mean: 1.5029310503999795 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 37.9762635251164,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0010438268382839562",
+            "extra": "mean: 26.332237749999518 msec\nrounds: 28"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.2230639334631772,
+            "unit": "iter/sec",
+            "range": "stddev: 0.008776298994539643",
+            "extra": "mean: 4.4830196638000075 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 2.2389596065549573,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0015351637566158147",
+            "extra": "mean: 446.63601659999586 msec\nrounds: 5"
           }
         ]
       }
