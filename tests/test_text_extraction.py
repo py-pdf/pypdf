@@ -1473,6 +1473,93 @@ def _page_with_helvetica(content_stream: bytes) -> BytesIO:
     return buffer
 
 
+def test_raised_fraction_after_a_number() -> None:
+    """The first digit of the fraction must not become part of the integer (#4632)."""
+    page = PdfReader(_page_with_helvetica(
+        b"BT /F1 11 Tf .11 Tc 1 0 0 1 72 700 Tm (bear interest at the rate of 1) Tj ET\n"
+        b"BT /F1 7 Tf 0 Tc 1 0 0 1 210.44 704 Tm (1/2) Tj ET\n"
+        b"BT /F1 11 Tf .11 Tc 1 0 0 1 220.16 700 Tm (% per month) Tj ET"
+    )).pages[0]
+    assert page.extract_text() == "bear interest at the rate of 1 1/2% per month"
+
+
+@pytest.mark.parametrize(
+    ("size", "y", "mark", "expected"),
+    [
+        (8, 704, "2", "102"),
+        (8, 700, "2", "102"),
+        (8, 701, "2", "102"),
+        (8, 696, "2", "102"),
+        (12, 704, "2", "102"),
+        (8, 704, "a", "10a"),
+        (8, 704, " 2", "10 2"),
+        (8, 720, "2", "10\n2"),
+    ],
+)
+def test_nearby_runs_without_a_raised_fraction(size: int, y: int, mark: str, expected: str) -> None:
+    stream = (
+        "BT /F1 12 Tf 1 0 0 1 72 700 Tm (10) Tj ET\n"
+        f"BT /F1 {size} Tf 1 0 0 1 85.35 {y} Tm ({mark}) Tj ET"
+    )
+    assert PdfReader(_page_with_helvetica(stream.encode())).pages[0].extract_text() == expected
+
+
+def test_raised_fraction_after_a_word_gap() -> None:
+    """The ordinary gap check already inserted a space."""
+    stream = (
+        b"BT /F1 12 Tf 1 0 0 1 72 700 Tm (10) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 92 704 Tm (1/2) Tj ET"
+    )
+    assert PdfReader(_page_with_helvetica(stream)).pages[0].extract_text() == "10 1/2"
+
+
+def test_raised_fraction_uses_decoded_text() -> None:
+    """The character codes themselves are not ASCII digits."""
+    stream = (
+        b"BT /F1 12 Tf 1 0 0 1 72 700 Tm <00010002> Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 96 704 Tm <000300040005> Tj ET"
+    )
+    assert PdfReader(_page_with_cid_font("301∕2", stream)).pages[0].extract_text() == "30 1∕2"
+
+
+@pytest.mark.parametrize(
+    ("numerator_y", "denominator_x", "denominator_y", "expected"),
+    [
+        (701, 109, 699, "1 1∕2"),
+        (700, 109, 699, "11∕2"),
+        (701, 109, 700, "11∕2"),
+        (701, 109, 701, "11∕2"),
+        (701, 20, 699, "11∕2"),  # The last digit is left of the whole number.
+        (701, 95, 699, "11∕2"),  # The last digit is left of the slash.
+    ],
+)
+def test_fraction_in_separate_text_objects(
+    numerator_y: int, denominator_x: int, denominator_y: int, expected: str
+) -> None:
+    """Reproduce the 13/11 pt staggered Type0 runs from the Upjohn contract, page 66."""
+    stream = (
+        "BT /F1 13 Tf 72 700 Td <0001> Tj ET\n"
+        f"BT /F1 11 Tf 85 {numerator_y} Td <0002> Tj ET\n"
+        "BT /F1 13 Tf 96 700 Td <0003> Tj ET\n"
+        f"BT /F1 11 Tf {denominator_x} {denominator_y} Td <0004> Tj ET"
+    )
+    page = PdfReader(_page_with_cid_font("11∕2", stream.encode())).pages[0]
+    assert page.extract_text() == expected
+
+
+@pytest.mark.parametrize("gap", [0, 10])
+def test_staggered_fraction_in_one_text_object(gap: int) -> None:
+    """A scaled text matrix can change glyph height without a font change or flush."""
+    stream = (
+        "BT /F1 1 Tf 13 0 0 13 72 700 Tm <0001> Tj "
+        f"11 0 0 11 {85 + gap} 701 Tm <0002> Tj "
+        f"13 0 0 13 {96 + gap} 700 Tm <0003> Tj "
+        f"11 0 0 11 {109 + gap} 699 Tm <0004> Tj ET"
+    )
+    page = PdfReader(_page_with_cid_font("11∕2", stream.encode())).pages[0]
+    assert page.extract_text() == "1 1∕2"
+
+
 def _page_with_cid_font(text: str, content_stream: bytes | None = None) -> BytesIO:
     """
     Build a single page showing `text` through a Type0/Identity-H font.
