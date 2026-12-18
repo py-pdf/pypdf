@@ -9,6 +9,7 @@ import sys
 import zlib
 from collections.abc import Callable
 from copy import deepcopy
+from functools import partial
 from io import BytesIO
 from itertools import product as cartesian_product
 from pathlib import Path
@@ -21,6 +22,7 @@ from PIL import Image, ImageOps
 from pypdf import PdfReader, PdfWriter, apply_configuration
 from pypdf._codecs._codecs import LzwCodec
 from pypdf._codecs._predictors import Predictor
+from pypdf._utils import WHITESPACES_AS_BYTES
 from pypdf.errors import DependencyError, DeprecationError, LimitReachedError, PdfReadError, PdfStreamError
 from pypdf.filters import (
     ASCII85Decode,
@@ -1357,6 +1359,7 @@ _LOW_BIT_DEPTH_PNG_PREDICTION = pytest.mark.xfail(
         ),
     ],
 )
+@pytest.mark.slow  # This is rather slow at the moment (about 22 seconds per parameter).
 def test_flatedecode__decode_png_prediction__matches_image_without_predictor(pdf_path, page_index, bytes_per_row):
     """
     An image using all PNG filter types is decoded like the same image without a predictor.
@@ -1672,7 +1675,7 @@ def test_decode_stream_data__data_limit() -> None:
 @pytest.mark.timeout(2)
 def test_asciihexdecode__memory() -> None:
     # "ModuleNotFoundError: No module named '_tracemalloc'" on PyPy.
-    tracemalloc = pytest.importorskip("tracemalloc", "Needs to measure memory usage")
+    tracemalloc = pytest.importorskip("tracemalloc", reason="Needs to measure memory usage")
 
     data = b"0123456789ABCDEF \n\t" * 99_999 + b">"
 
@@ -1686,3 +1689,105 @@ def test_asciihexdecode__memory() -> None:
     # Allow some overhead, but prevent excessive allocations.
     # The old implementation consumed 17_202_330, which is about `9 * len(data)`.
     assert peak < len(data) * 3
+
+
+@pytest.mark.parametrize(
+    "func",
+    [
+        pytest.param(partial(base64.a85decode, adobe=True, ignorechars=WHITESPACES_AS_BYTES), id="stdlib"),
+        pytest.param(partial(ASCII85Decode._decode_chunked, adobe=True, limit=10), id="chunked"),
+    ]
+)
+def test_ascii85decode__decode_chunked__matches_upstream(func: Callable[[bytes], bytes]) -> None:
+    data = b"TEST"
+    encoded = base64.a85encode(data, adobe=True, foldspaces=False)
+
+    # Original.
+    assert func(encoded) == data
+
+    # Without prefix.
+    assert func(encoded[2:]) == data
+
+    # Without suffix.
+    with pytest.raises(ValueError, match=r"^Ascii85 encoded byte sequences must end with b'~>'$"):
+        func(encoded[:-2])
+
+    # Without prefix and suffix.
+    with pytest.raises(ValueError, match=r"^Ascii85 encoded byte sequences must end with b'~>'$"):
+        func(encoded[2:-2])
+
+
+@pytest.mark.parametrize(
+    "func",
+    [
+        pytest.param(partial(ASCII85Decode.decode), id="regular"),
+        pytest.param(partial(ASCII85Decode._decode_chunked, adobe=True, limit=10), id="chunked"),
+    ]
+)
+def test_ascii85decode__limit_reached(func: Callable[[bytes], bytes]) -> None:
+    with apply_configuration(ascii85_maximum_output_length=10), \
+            pytest.raises(LimitReachedError, match=r"^Limit reached while decompressing\.$"):
+        func(b"<~abcdezzzzz~>")
+
+
+def test_ascii85decode__decode_chunked__multiple_chunks() -> None:
+    # No remainder.
+    data = b"TEST" * 100 + b"\x00" * 100
+    encoded = base64.a85encode(data, adobe=True, foldspaces=False)
+    with mock.patch.object(ASCII85Decode, "_CHUNK_SIZE", 10):
+        assert ASCII85Decode.decode(encoded) == data
+
+    # With remainder.
+    data = b"\x00" * 95
+    encoded = b"<~" + b"!" * 100 + b"z!!!!!!!!!!!!!!~>"
+    with mock.patch.object(ASCII85Decode, "_CHUNK_SIZE", 10):
+        assert ASCII85Decode.decode(encoded) == data
+        assert base64.a85decode(encoded, adobe=True) == data
+
+    # Without core.
+    encoded = b"<~12345~>"
+    with mock.patch.object(ASCII85Decode, "_CHUNK_SIZE", 4):
+        assert ASCII85Decode.decode(encoded) == b"2i\x9b2"
+        assert base64.a85decode(encoded, adobe=True) == b"2i\x9b2"
+
+
+def test_ascii85decode__memory() -> None:
+    # "ModuleNotFoundError: No module named '_tracemalloc'" on PyPy.
+    tracemalloc = pytest.importorskip("tracemalloc", reason="Needs to measure memory usage")
+
+    data = b"\x00" * 1_000_000
+    encoded = base64.a85encode(data, adobe=True, foldspaces=False)
+    compressed = zlib.compress(encoded, level=9)
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=10, height=10)
+    stream = DecodedStreamObject()
+    stream.set_data(compressed)
+
+    # PDF decoding order:
+    # FlateDecode -> ASCII85Decode
+    stream[NameObject("/Filter")] = ArrayObject([
+        NameObject("/FlateDecode"),
+        NameObject("/ASCII85Decode"),
+    ])
+    page[NameObject("/Contents")] = writer._add_object(stream)
+
+    output = BytesIO()
+    writer.write(output)
+
+    tracemalloc.start()
+    try:
+        reader = PdfReader(output)
+        page = reader.pages[0]
+        contents = page.get_contents()
+        assert contents is not None
+        assert contents.get_data() == data
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    # Allow some overhead, but prevent excessive allocations.
+    # The old implementation consumed 23_818_175 on Python 3.11 (now: 7_682_289),
+    # although since Python 3.15 there is a more efficient C implementation which has not been tested.
+    # https://github.com/python/cpython/commit/45d4a347205ede4568d912edf820e4de80213392
+    assert peak < 8_000_000

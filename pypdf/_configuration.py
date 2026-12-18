@@ -72,6 +72,8 @@ class Configuration:
     The maximum allowed number of uncompressed bytes during decompression when using the ``/BrotliDecode`` filter
     (Brotli compression).
     """
+    ascii85_maximum_output_length: int = 750_000_000
+    """The maximum allowed number of decoded bytes when using the ``/ASCII85Decode`` filter."""
 
     flate_maximum_columns: int = 250_000
     """The maximum allowed number of columns when using the ``/FlateDecode`` filter."""
