@@ -40,8 +40,6 @@ page3.mediabox.upper_right = (
 writer.write("out-all-in-one.pdf")
 ```
 
-```
-
 ```{note}
 Avoid modifying pages obtained from `PdfReader` when preparing output. Add the page
 to a `PdfWriter` first, then apply rotations, scaling, transformations, or page-box
