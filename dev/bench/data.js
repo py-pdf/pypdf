@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797597542337,
+  "lastUpdate": 1797597731648,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -189955,6 +189955,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.028272181010433634",
             "extra": "mean: 883.3970194000017 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "info@martin-thoma.de",
+            "name": "Martin Thoma",
+            "username": "MartinThoma"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b605fe1818a7336b06dc527951524efbd07dd13d",
+          "message": "MAINT: Split the operators ', \", TD and TJ in TextExtraction (#4666)\n\nThe second of five steps that separate the interpreter of content streams\nfrom the text assembly of plain mode (see the ideas collected in #3792). It\ndoes not depend on the first step, #4665.\n\nThe loop in PageObject._extract_text() split ', \", TD and TJ into the\noperators TextExtraction handles, and passed every other operator to\nTextExtraction.process_operation(). Each operator was therefore handled\nin one of two files.\n\nTextExtraction now has a handler for each of the four, which calls\nprocess_operation() with the same operators in the same order as the loop\ndid. The loop only handles Do itself.\n\nThe plain text and every visitor_text, visitor_operand_before and\nvisitor_operand_after call are the same as before, compared call by call\nwith the matrices on the first 5 pages of 434 PDFs of resources/,\nsample-files and the test cache, with all orientations, with\norientations=(0,) and without visitors.\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-18T13:37:25+01:00",
+          "tree_id": "8b5758dcd73c3a21674e18e791c3a83655ce240c",
+          "url": "https://github.com/py-pdf/pypdf/commit/b605fe1818a7336b06dc527951524efbd07dd13d"
+        },
+        "date": 1797597713395,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 34.01338088817924,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002898923601716107",
+            "extra": "mean: 29.400194096774793 msec\nrounds: 31"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 37.47462658614777,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005058714300804939",
+            "extra": "mean: 26.684722199997662 msec\nrounds: 30"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.2194419302830781,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0071704769773906114",
+            "extra": "mean: 820.0472488000003 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 47.40750642815272,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00043240923843560744",
+            "extra": "mean: 21.093705941178857 msec\nrounds: 51"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.27638519327744204,
+            "unit": "iter/sec",
+            "range": "stddev: 0.33001607721089465",
+            "extra": "mean: 3.618138830600003 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.4163750156230097,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0076824843027245605",
+            "extra": "mean: 706.0277037999981 msec\nrounds: 5"
           }
         ]
       }
