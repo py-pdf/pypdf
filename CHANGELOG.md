@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## Version 7.4.1, 2026-12-17
+
+### Security (SEC)
+- Limit memory for ASCII85 filter (#4661)
+- Avoid retaining decoded_self for XObject images and XMP streams (#4637)
+
+### Performance Improvements (PI)
+- Look up generation numbers once when cloning in incremental mode (#4624)s
+
+[Full Changelog](https://github.com/py-pdf/pypdf/compare/7.4.0...7.4.1)
+
 ## Version 7.4.0, 2026-12-14
 
 ### Security (SEC)
@@ -16,7 +27,7 @@
 
 ### Maintenance (MAINT)
 - Measure shown strings in one Font method for both modes (#4608)
-
+s
 [Full Changelog](https://github.com/py-pdf/pypdf/compare/7.3.1...7.4.0)
 
 ## Version 7.3.1, 2026-12-08
