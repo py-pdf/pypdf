@@ -25,6 +25,7 @@ from pypdf.generic import (
 )
 from pypdf.generic._appearance_stream import (
     HAS_RTL_SUPPORT,
+    TEXT_SPACE_TO_GLYPH_SPACE_FACTOR,
     BaseStreamAppearance,
     BaseStreamConfig,
     TextStreamAppearance,
@@ -747,3 +748,25 @@ def test_text_stream_appearance_highlights_selected_options() -> None:
         b"BT\n"
     )
     assert b" re\n" not in data.split(b"BT\n", 1)[1]
+
+
+def test_scale_text__multiline_descenders_stay_inside_field() -> None:
+    """
+    Auto-sized multiline text keeps the descenders of the last line inside the field.
+
+    Regression test for #4627.
+    """
+    height = 60
+    text = ("The quick brown fox jumps over the lazy dog, piggy. " * 5)[:250]
+    appearance_stream = TextStreamAppearance(
+        layout=BaseStreamConfig(rectangle=RectangleObject((0, 0, 295, height)), border_width=0),
+        text=text,
+        is_multiline=True,
+    )
+    stream_data = appearance_stream.get_data().decode("latin-1")
+    font_size = float(cast(re.Match[str], re.search(r"^/Helv\s+(\S+)\s+Tf\b", stream_data, re.MULTILINE)).group(1))
+    last_baseline = sum(float(y) for y in re.findall(r"^\d+\s+(\S+)\s+Td$", stream_data, re.MULTILINE))
+    # Bottom of the font bounding box (bbox[1]) of Helvetica in CORE_FONT_METRICS; Helvetica is the fallback font.
+    helvetica_bbox_bottom = -225
+    assert last_baseline + helvetica_bbox_bottom * font_size / TEXT_SPACE_TO_GLYPH_SPACE_FACTOR >= 0
+    assert font_size == pytest.approx(10.4)
