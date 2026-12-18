@@ -58,8 +58,8 @@ from ._utils import (
     logger_warning,
 )
 from .constants import (
+    _FILTER_ABBREVIATION_MAPPING,
     CcittFaxDecodeParameters,
-    FilterTypeAbbreviations,
     FilterTypes,
     ImageAttributes,
     StreamAttributes,
@@ -865,39 +865,11 @@ class JBIG2Decode:
         return Version(version) >= Version("0.19")
 
 
-def _deprecate_inline_image_filters(filter_name: str, old_name: str, new_name: str) -> None:
-    if filter_name != old_name:
-        return
-    deprecation(
-        f"The filter name {old_name} is deprecated and has been removed in pypdf 7.0.0. Use {new_name} instead."
-    )
-
-
-_FILTER_ABBREVIATIONS = {
-    FilterTypeAbbreviations.AHx: FilterTypes.ASCII_HEX_DECODE,
-    FilterTypeAbbreviations.A85: FilterTypes.ASCII_85_DECODE,
-    FilterTypeAbbreviations.LZW: FilterTypes.LZW_DECODE,
-    FilterTypeAbbreviations.FL: FilterTypes.FLATE_DECODE,
-    FilterTypeAbbreviations.RL: FilterTypes.RUN_LENGTH_DECODE,
-    FilterTypeAbbreviations.CCF: FilterTypes.CCITT_FAX_DECODE,
-    FilterTypeAbbreviations.DCT: FilterTypes.DCT_DECODE,
-}
-
-
-def _expand_filter_names(filters: Any) -> tuple[Any, list[str]]:
-    """Return the filter names with abbreviations replaced by the full names, and the abbreviations found."""
-    if isinstance(filters, ArrayObject):
-        abbreviations = [name for name in filters if isinstance(name, str) and name in _FILTER_ABBREVIATIONS]
-        if not abbreviations:
-            return filters, []
-        return ArrayObject(
-            NameObject(_FILTER_ABBREVIATIONS[name]) if isinstance(name, str) and name in _FILTER_ABBREVIATIONS
-            else name
-            for name in filters
-        ), abbreviations
-    if isinstance(filters, str) and filters in _FILTER_ABBREVIATIONS:
-        return NameObject(_FILTER_ABBREVIATIONS[filters]), [filters]
-    return filters, []
+def _expand_filter_name(filter_name: Any) -> Any:
+    """Return the full name of an abbreviated filter name, and any other value unchanged."""
+    if isinstance(filter_name, str) and filter_name in _FILTER_ABBREVIATION_MAPPING:
+        return NameObject(_FILTER_ABBREVIATION_MAPPING[filter_name])
+    return filter_name
 
 
 def decode_stream_data(stream: StreamObject) -> bytes:
@@ -956,14 +928,15 @@ def decode_stream_data(stream: StreamObject) -> bytes:
     for filter_name, params in zip(filters, decode_parms, strict=False):
         _check_decoding_work(amount=len(data))
 
-        if accept_abbreviations and isinstance(filter_name, str) and filter_name in _FILTER_ABBREVIATIONS:
+        full_name = _expand_filter_name(filter_name)
+        if accept_abbreviations and full_name is not filter_name:
             logger_warning(
                 "Filter abbreviation %(name)s is only allowed for inline images, using %(full_name)s.",
                 source=__name__,
                 name=filter_name,
-                full_name=_FILTER_ABBREVIATIONS[filter_name],
+                full_name=full_name,
             )
-            filter_name = _FILTER_ABBREVIATIONS[filter_name]
+            filter_name = full_name
 
         params = params.get_object()
         if is_null_or_none(params):
@@ -976,41 +949,25 @@ def decode_stream_data(stream: StreamObject) -> bytes:
                 source=__name__, value=params,
             )
             params = DictionaryObject()
-        if filter_name in (FilterTypes.ASCII_HEX_DECODE, FilterTypeAbbreviations.AHx):
-            _deprecate_inline_image_filters(
-                filter_name=filter_name, old_name=FilterTypeAbbreviations.AHx, new_name=FilterTypes.ASCII_HEX_DECODE
+        if full_name is not filter_name:
+            deprecation(
+                f"The filter name {filter_name} is deprecated and has been removed in pypdf 7.0.0. "
+                f"Use {full_name} instead."
             )
+        if filter_name == FilterTypes.ASCII_HEX_DECODE:
             data = ASCIIHexDecode.decode(data)
-        elif filter_name in (FilterTypes.ASCII_85_DECODE, FilterTypeAbbreviations.A85):
-            _deprecate_inline_image_filters(
-                filter_name=filter_name, old_name=FilterTypeAbbreviations.A85, new_name=FilterTypes.ASCII_85_DECODE
-            )
+        elif filter_name == FilterTypes.ASCII_85_DECODE:
             data = ASCII85Decode.decode(data)
-        elif filter_name in (FilterTypes.LZW_DECODE, FilterTypeAbbreviations.LZW):
-            _deprecate_inline_image_filters(
-                filter_name=filter_name, old_name=FilterTypeAbbreviations.LZW, new_name=FilterTypes.LZW_DECODE
-            )
+        elif filter_name == FilterTypes.LZW_DECODE:
             data = LZWDecode.decode(data, params)
-        elif filter_name in (FilterTypes.FLATE_DECODE, FilterTypeAbbreviations.FL):
-            _deprecate_inline_image_filters(
-                filter_name=filter_name, old_name=FilterTypeAbbreviations.FL, new_name=FilterTypes.FLATE_DECODE
-            )
+        elif filter_name == FilterTypes.FLATE_DECODE:
             data = FlateDecode.decode(data, params)
-        elif filter_name in (FilterTypes.RUN_LENGTH_DECODE, FilterTypeAbbreviations.RL):
-            _deprecate_inline_image_filters(
-                filter_name=filter_name, old_name=FilterTypeAbbreviations.RL, new_name=FilterTypes.RUN_LENGTH_DECODE
-            )
+        elif filter_name == FilterTypes.RUN_LENGTH_DECODE:
             data = RunLengthDecode.decode(data)
-        elif filter_name in (FilterTypes.CCITT_FAX_DECODE, FilterTypeAbbreviations.CCF):
-            _deprecate_inline_image_filters(
-                filter_name=filter_name, old_name=FilterTypeAbbreviations.CCF, new_name=FilterTypes.CCITT_FAX_DECODE
-            )
+        elif filter_name == FilterTypes.CCITT_FAX_DECODE:
             height = stream.get(ImageAttributes.HEIGHT, 0)
             data = CCITTFaxDecode.decode(data, params, height)
-        elif filter_name in (FilterTypes.DCT_DECODE, FilterTypeAbbreviations.DCT):
-            _deprecate_inline_image_filters(
-                filter_name=filter_name, old_name=FilterTypeAbbreviations.DCT, new_name=FilterTypes.DCT_DECODE
-            )
+        elif filter_name == FilterTypes.DCT_DECODE:
             data = DCTDecode.decode(data)
         elif filter_name == FilterTypes.JPX_DECODE:
             data = JPXDecode.decode(data)

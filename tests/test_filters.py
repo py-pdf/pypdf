@@ -1288,6 +1288,51 @@ def test_decode_stream_data__filter_abbreviation_in_file__malformed_entry(filter
         stream.get_data()
 
 
+@pytest.mark.parametrize("accept_abbreviations", [True, False])
+def test_decode_stream_data__filter_abbreviation__invalid_decode_parms(caplog, accept_abbreviations):
+    """The abbreviation is reported before an invalid /DecodeParms, and the deprecation error after it."""
+    stream = EncodedStreamObject()
+    stream[NameObject("/Filter")] = NameObject("/Fl")
+    stream[NameObject("/DecodeParms")] = NumberObject(123)
+    stream._data = zlib.compress(b"q Q")
+    stream._accept_filter_abbreviations = accept_abbreviations
+    if accept_abbreviations:
+        assert decode_stream_data(stream) == b"q Q"
+        assert caplog.messages == [
+            "Filter abbreviation /Fl is only allowed for inline images, using /FlateDecode.",
+            "Ignoring invalid DecodeParms: 123",
+        ]
+    else:
+        with pytest.raises(DeprecationError, match=r"^The filter name /Fl is deprecated"):
+            decode_stream_data(stream)
+        assert caplog.messages == ["Ignoring invalid DecodeParms: 123"]
+
+
+@pytest.mark.parametrize(
+    ("abbreviation", "full_name"),
+    [
+        ("/AHx", "/ASCIIHexDecode"),
+        ("/A85", "/ASCII85Decode"),
+        ("/LZW", "/LZWDecode"),
+        ("/Fl", "/FlateDecode"),
+        ("/RL", "/RunLengthDecode"),
+        ("/CCF", "/CCITTFaxDecode"),
+        ("/DCT", "/DCTDecode"),
+    ],
+)
+def test_decode_stream_data__filter_abbreviation__created_in_memory(abbreviation, full_name):
+    """Each filter abbreviation still raises the deprecation error for a stream created in memory."""
+    stream = EncodedStreamObject()
+    stream[NameObject("/Filter")] = NameObject(abbreviation)
+    stream._data = b"data"
+    with pytest.raises(
+            expected_exception=DeprecationError,
+            match=rf"^The filter name {abbreviation} is deprecated and has been removed in pypdf 7\.0\.0\. "
+                  rf"Use {full_name} instead\.$"
+    ):
+        decode_stream_data(stream)
+
+
 def test_decode_stream_data__default_parms_are_dictionary_objects():
     """A stream without /DecodeParms hands the decoders a DictionaryObject."""
     stream = DecodedStreamObject()
