@@ -1414,9 +1414,7 @@ class PdfWriter(PdfDocCommon):
         # string, a float or None (a dangling reference). The reader treats any
         # non-integer /Size as 0, so do the same here rather than comparing
         # against an object that cannot be ordered with int.
-        trailer_size = reader.trailer.get("/Size", 0)
-        if isinstance(trailer_size, IndirectObject):
-            trailer_size = trailer_size.get_object()
+        trailer_size = reader.trailer.get("/Size", NumberObject(0)).get_object()
         if not isinstance(trailer_size, int):
             trailer_size = 0
         if len(self._objects) > trailer_size:

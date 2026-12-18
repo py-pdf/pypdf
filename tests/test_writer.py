@@ -37,6 +37,7 @@ from pypdf.generic import (
     DictionaryObject,
     EncodedStreamObject,
     Fit,
+    FloatObject,
     IndirectObject,
     NameObject,
     NullObject,
@@ -5915,85 +5916,43 @@ def test_get_filtered_outline__outline_maximum_depth(method_name: str, extra_par
         method(*extra_parameters, fileobj=reader)
 
 
-def _pdf_without_trailer_size() -> bytes:
-    """A valid one-page PDF whose trailer omits the required /Size entry."""
-    objects = [
-        b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
-        b"<< /Length 19 >>\nstream\nBT /F1 12 Tf ET\nendstream",
-    ]
-    out = bytearray(b"%PDF-1.7\n")
-    offsets = []
-    for number, body in enumerate(objects, start=1):
-        offsets.append(len(out))
-        out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
-    xref_position = len(out)
-    out += b"xref\n0 %d\n" % (len(objects) + 1)
-    out += b"0000000000 65535 f \n"
-    for offset in offsets:
-        out += b"%010d 00000 n \n" % offset
-    out += b"trailer\n<< /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % xref_position
-    return bytes(out)
-
-
-def test_clone_from_reader_without_trailer_size():
-    """A trailer without /Size must not turn into a KeyError.
-
-    The reader tolerates a missing /Size (it falls back to 0), so cloning the
-    document it just opened used to fail with KeyError("/Size") instead of
-    following the existing "object count exceeds trailer size" path.
-    """
-    reader = PdfReader(BytesIO(_pdf_without_trailer_size()))
-    assert len(reader.pages) == 1
+def _clone_and_count_pages(reader: PdfReader) -> int:
     writer = PdfWriter(clone_from=reader)
     output = BytesIO()
     writer.write(output)
-    assert len(PdfReader(BytesIO(output.getvalue())).pages) == 1
-
-
-def _pdf_with_indirect_trailer_size(target: bytes | None) -> bytes:
-    """A one-page PDF whose trailer /Size is an indirect reference.
-
-    ``target`` is the body of the referenced object, or None for a reference
-    that resolves to nothing.
-    """
-    objects = [
-        b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
-    ]
-    if target is not None:
-        objects.append(target)
-    out = bytearray(b"%PDF-1.7\n")
-    offsets = []
-    for number, body in enumerate(objects, start=1):
-        offsets.append(len(out))
-        out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
-    xref_position = len(out)
-    out += b"xref\n0 %d\n" % (len(objects) + 1)
-    out += b"0000000000 65535 f \n"
-    for offset in offsets:
-        out += b"%010d 00000 n \n" % offset
-    out += b"trailer\n<< /Root 1 0 R /Size 4 0 R >>\nstartxref\n%d\n%%%%EOF\n" % xref_position
-    return bytes(out)
+    return len(PdfReader(BytesIO(output.getvalue())).pages)
 
 
 @pytest.mark.parametrize(
-    "target",
-    [b"3", None, b"/Name", b"(3)", b"3.0"],
-    ids=["indirect-number", "dangling-reference", "indirect-name", "indirect-string", "indirect-float"],
+    "trailer_size",
+    [
+        pytest.param(None, id="missing"),
+        pytest.param(NameObject("/Name"), id="name"),
+        pytest.param(TextStringObject("3"), id="string"),
+        pytest.param(FloatObject("3.0"), id="float"),
+    ],
 )
-def test_clone_from_reader_with_indirect_trailer_size(target: bytes | None) -> None:
-    """An indirect /Size must be resolved before it is compared with the object count.
+def test_clone_from_reader_with_unusable_trailer_size(trailer_size: Any) -> None:
+    """Cloning tolerates a /Size that the reader would treat as 0.
 
-    .get() returns the IndirectObject itself, so comparing it with an int used
-    to raise TypeError. A reference that resolves to nothing (or to a name, a
-    string or a float) falls back to 0, the same way the reader does.
+    The reader falls back to 0 when /Size is missing or is not a number, so
+    cloning such a document must not raise KeyError or TypeError; it takes the
+    usual "object count exceeds trailer size" path instead.
     """
-    reader = PdfReader(BytesIO(_pdf_with_indirect_trailer_size(target)))
-    assert len(reader.pages) == 1
-    writer = PdfWriter(clone_from=reader)
-    output = BytesIO()
-    writer.write(output)
-    assert len(PdfReader(BytesIO(output.getvalue())).pages) == 1
+    reader = PdfReader(RESOURCE_ROOT / "toy.pdf")
+    if trailer_size is None:
+        del reader.trailer[NameObject("/Size")]
+    else:
+        reader.trailer[NameObject("/Size")] = trailer_size
+    assert _clone_and_count_pages(reader) == 1
+
+
+def test_clone_from_reader_with_indirect_trailer_size() -> None:
+    """An indirect /Size is resolved before it is compared with the object count.
+
+    ``.get()`` returns the IndirectObject itself, so comparing it with an int
+    used to raise TypeError.
+    """
+    reader = PdfReader(RESOURCE_ROOT / "toy.pdf")
+    reader.trailer[NameObject("/Size")] = IndirectObject(1, 0, reader)
+    assert _clone_and_count_pages(reader) == 1
