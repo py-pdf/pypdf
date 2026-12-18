@@ -34,7 +34,7 @@ from typing import Any, NamedTuple
 from .._codecs import encoding_dict_from_named_encoding
 from ..generic import DictionaryObject, TextStringObject
 from ..generic._font import Font, FontDescriptor
-from . import OrientationNotFoundError, crlf_space_check, get_display_str, get_text_operands, mult
+from . import OrientationNotFoundError, crlf_space_check, get_display_str, measure_shown_string, mult, orient
 
 
 def _get_number_operand(operands: list[Any], index: int, default: float) -> float:
@@ -256,12 +256,13 @@ class TextExtraction:
         visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None,
         actual_str_size: dict[str, float],
     ) -> tuple[str, bool, dict[str, float]]:
-        text_operands, is_str_operands, advance = get_text_operands(
-            operands,
-            cm_matrix,
-            tm_matrix,
+        if orient(mult(tm_matrix, cm_matrix)) not in orientations:
+            # A string in an orientation that is not extracted adds no text and no width.
+            actual_str_size["str_height"] = font_size
+            return text, rtl_dir, actual_str_size
+        text_operands, is_str_operands, advance = measure_shown_string(
+            operands[0],
             font,
-            orientations,
             font_size,
             self.char_spacing,
             self.word_spacing,
