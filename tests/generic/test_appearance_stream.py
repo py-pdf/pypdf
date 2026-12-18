@@ -25,6 +25,7 @@ from pypdf.generic import (
 )
 from pypdf.generic._appearance_stream import (
     HAS_RTL_SUPPORT,
+    TEXT_SPACE_TO_GLYPH_SPACE_FACTOR,
     BaseStreamAppearance,
     BaseStreamConfig,
     TextStreamAppearance,
@@ -36,6 +37,16 @@ from .. import RESOURCE_ROOT, get_subprocess_environment
 
 
 def test_comb() -> None:
+    """
+    A comb field centers each character in its own cell, up to /MaxLen.
+
+    A comb field is divided into /MaxLen equally spaced cells, one per
+    character (ISO 32000-2:2020, 12.7.5.3, Table 231, flag Comb). The first
+    field is 197.285 points wide with 10 cells, so the characters are about
+    19.73 points apart. The second field has a single cell, so of "AA" only
+    the first A is drawn. Neither field has a border, so the text is clipped
+    to the whole field.
+    """
     layout=BaseStreamConfig(rectangle=RectangleObject((0.0, 0.0, 197.285, 18.455)))
     font_size = 10.0
     text = "01234567"
@@ -45,7 +56,7 @@ def test_comb() -> None:
         layout=layout, text=text, font_size=font_size, is_comb=is_comb, max_length=max_length
     )
     assert (
-        b"q\n/Tx BMC \nq\n2 0 191.285 18.455 re\nW\nBT\n/Helv 10.0 Tf 0 g\n"
+        b"q\n/Tx BMC \nq\n0 0 197.285 18.455 re\nW\nn\nBT\n/Helv 10.0 Tf 0 g\n"
         b"7.084 5.637 Td\n(0) Tj\n"
         b"19.729 0.0 Td\n(1) Tj\n19.729 0.0 Td\n(2) Tj\n"
         b"19.728 0.0 Td\n(3) Tj\n"
@@ -62,7 +73,7 @@ def test_comb() -> None:
         layout=layout, text=text, font_size=font_size, is_comb=is_comb, max_length=max_length
     )
     assert (
-        b"q\n/Tx BMC \nq\n2 0 14.852 20.84 re\nW\nBT\n/Helv 10.0 Tf 0 g\n7.091 6.83 Td\n(A) Tj\nET\nQ\nEMC\nQ\n"
+        b"q\n/Tx BMC \nq\n0 0 20.852 20.84 re\nW\nn\nBT\n/Helv 10.0 Tf 0 g\n7.091 6.83 Td\n(A) Tj\nET\nQ\nEMC\nQ\n"
     ) in appearance_stream.get_data()
 
 
@@ -131,6 +142,18 @@ Option D
         layout=layout, text=text, font_size=font_size, is_multiline=is_multiline
     )
     assert b"OneWord" in appearance_stream.get_data()
+
+    # Test that we use glyph widths in scale_text. The following fits on one line
+    # under that condition.
+    layout.rectangle = RectangleObject((0, 0, 100, 24))
+    font_size = 0.0
+    text = "أهلاً بكم في pypdf!"
+    is_multiline = True
+    appearance_stream = TextStreamAppearance(
+        layout=layout, text=text, font_size=font_size, is_multiline=is_multiline
+    )
+    assert appearance_stream.get_data().count(b" Tj") == 1
+
 
 @pytest.mark.skipif(
     not HAS_RTL_SUPPORT or not HAS_FONTTOOLS,
@@ -692,3 +715,58 @@ def test_text_annotation_font_name_is_escaped(font_name: str, escaped_font_name:
     content.set_data(appearance.get_data())
     tf_operands = [operands for operands, operator in content.operations if operator == b"Tf"]
     assert tf_operands == [[NameObject(font_name), 12]]
+
+
+def test_text_stream_appearance_clips_text_inside_border() -> None:
+    """
+    Generated text is clipped to the area inside the border.
+
+    W makes the current path the clipping path at the path-painting operator
+    that ends the path, which is n for a path that only clips
+    (ISO 32000-2:2020, 8.5.4).
+    """
+    layout = BaseStreamConfig(
+        rectangle=RectangleObject((0, 0, 200, 30)), border_width=3, border_color=DeviceRGB(1, 0, 0)
+    )
+    appearance = TextStreamAppearance(layout, "W" * 14, font_name="/Helv", font_size=20)
+    assert b"q\n3 3 194.0 24.0 re\nW\nn\nBT\n" in appearance.get_data()
+
+
+def test_text_stream_appearance_highlights_selected_options() -> None:
+    """
+    Selected list box options are highlighted by gray rectangles behind them.
+
+    A text object contains no path construction or path-painting operators
+    (ISO 32000-2:2020, 8.2, Figure 9), so the highlights are filled before it.
+    """
+    layout = BaseStreamConfig(rectangle=RectangleObject((0, 0, 200, 50)))
+    appearance = TextStreamAppearance(layout, "a\nb\nc", selection=["a", "c"], font_name="/Helv", font_size=12)
+    data = appearance.get_data()
+    assert data.startswith(
+        b"q\n/Tx BMC \nq\n0 0 200.0 50.0 re\nW\nn\n"
+        b"1 19.692 198.0 14 re\n1 -8.052 198.0 14 re\n0.5 0.5 0.5 rg\nf\n"
+        b"BT\n"
+    )
+    assert b" re\n" not in data.split(b"BT\n", 1)[1]
+
+
+def test_scale_text__multiline_descenders_stay_inside_field() -> None:
+    """
+    Auto-sized multiline text keeps the descenders of the last line inside the field.
+
+    Regression test for #4627.
+    """
+    height = 60
+    text = ("The quick brown fox jumps over the lazy dog, piggy. " * 5)[:250]
+    appearance_stream = TextStreamAppearance(
+        layout=BaseStreamConfig(rectangle=RectangleObject((0, 0, 295, height)), border_width=0),
+        text=text,
+        is_multiline=True,
+    )
+    stream_data = appearance_stream.get_data().decode("latin-1")
+    font_size = float(cast(re.Match[str], re.search(r"^/Helv\s+(\S+)\s+Tf\b", stream_data, re.MULTILINE)).group(1))
+    last_baseline = sum(float(y) for y in re.findall(r"^\d+\s+(\S+)\s+Td$", stream_data, re.MULTILINE))
+    # Bottom of the font bounding box (bbox[1]) of Helvetica in CORE_FONT_METRICS; Helvetica is the fallback font.
+    helvetica_bbox_bottom = -225
+    assert last_baseline + helvetica_bbox_bottom * font_size / TEXT_SPACE_TO_GLYPH_SPACE_FACTOR >= 0
+    assert font_size == pytest.approx(10.4)

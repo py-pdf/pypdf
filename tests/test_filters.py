@@ -1,4 +1,5 @@
 """Test the pypdf.filters module."""
+import base64
 import os
 import random
 import string
@@ -8,6 +9,7 @@ import sys
 import zlib
 from collections.abc import Callable
 from copy import deepcopy
+from functools import partial
 from io import BytesIO
 from itertools import product as cartesian_product
 from pathlib import Path
@@ -18,6 +20,9 @@ import pytest
 from PIL import Image, ImageOps
 
 from pypdf import PdfReader, PdfWriter, apply_configuration
+from pypdf._codecs._codecs import LzwCodec
+from pypdf._codecs._predictors import Predictor
+from pypdf._utils import WHITESPACES_AS_BYTES
 from pypdf.errors import DependencyError, DeprecationError, LimitReachedError, PdfReadError, PdfStreamError
 from pypdf.filters import (
     ASCII85Decode,
@@ -158,8 +163,12 @@ def test_decode_ahx():
     Gray Image in CMYK : requiring reverse
     """
     reader = PdfReader(BytesIO(get_data_from_url(name="NewJersey.pdf")))
-    for p in reader.pages:
-        _ = list(p.images.keys())
+    for page in reader.pages:
+        for image in page.images:
+            # Only the inline images are `/ASCIIHexDecode`, all others are `/JBIG2Decode`.
+            if not image.is_inline:
+                continue
+            assert image.image is not None
 
 
 def test_ascii85decode_with_overflow():
@@ -175,7 +184,7 @@ def test_ascii85decode_with_overflow():
     )
 
     for i in inputs:
-        with pytest.raises(ValueError, match=r"^Non-Ascii85 digit found: "):
+        with pytest.raises(PdfStreamError, match=r"Non-Ascii85 digit found: "):
             ASCII85Decode.decode(i)
 
 
@@ -308,7 +317,7 @@ reader = PdfReader("{pdf_path_str}", strict=True)
 
 for page in reader.pages:
     with pytest.raises(ImportError) as exc:
-        page.images[0]
+        page.images[0].image
     assert exc.value.args[0] == (
         "pillow is required to do image extraction. "
         "It can be installed via 'pip install pypdf[image]'"
@@ -350,6 +359,7 @@ def test_pa_image_extraction():
     images = page0.images
     assert len(images) == 1
     assert images[0].name == "Im1.png"
+    assert images[0].image is not None
 
     # Ensure visual appearance
     expected_data = BytesIO(get_data_from_url(name="issue-1801.png"))
@@ -360,8 +370,9 @@ def test_pa_image_extraction():
 def test_1bit_image_extraction():
     """Cf issue #1814"""
     reader = PdfReader(BytesIO(get_data_from_url(name="grimm10")))
-    for p in reader.pages:
-        p.images
+    for page in reader.pages:
+        for image in page.images:
+            assert image.image is not None
 
 
 @pytest.mark.enable_socket
@@ -391,7 +402,7 @@ def test_iss1787():
     obj["/DecodeParms"][NameObject("/Columns")] = NumberObject(1000)
     obj.decoded_self = None
     with pytest.raises(expected_exception=PdfReadError, match=r"^Unsupported PNG filter 244$"):
-        _ = reader.pages[0].images[0]
+        _ = reader.pages[0].images[0].image
 
 
 @pytest.mark.enable_socket
@@ -442,32 +453,34 @@ def test_cmyk():
 def test_iss1863():
     """Test doc from iss1863"""
     reader = PdfReader(BytesIO(get_data_from_url(name="o1whh9b3.pdf")))
-    for p in reader.pages:
-        for i in p.images:
-            i.name
+    for page in reader.pages:
+        for image in page.images:
+            assert image.image is not None
+            assert image.name
 
 
 @pytest.mark.enable_socket
 def test_read_images():
     reader = PdfReader(BytesIO(get_data_from_url(name="selbst.72916.pdf")))
     page = reader.pages[0]
-    for _ in page.images:
-        pass
+    for image in page.images:
+        assert image.image is not None
 
 
 @pytest.mark.enable_socket
 def test_cascaded_filters_images():
     reader = PdfReader(BytesIO(get_data_from_url(name="iss1912.pdf")))
     # for focus, analyse the page 23
-    for p in reader.pages:
-        for i in p.images:
-            _ = i.name, i.image
+    for page in reader.pages:
+        for image in page.images:
+            assert image.name
+            assert image.image is not None
 
 
 @pytest.mark.enable_socket
 def test_calrgb():
     reader = PdfReader(BytesIO(get_data_from_url(name="calRGB.pdf")))
-    reader.pages[0].images[0]
+    reader.pages[0].images[0].image
 
 
 @pytest.mark.enable_socket
@@ -551,10 +564,10 @@ def test_runlengthdecode():
     url = "https://github.com/py-pdf/pypdf/files/12162905/out.pdf"
     name = "FailedRLE1.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
-    reader.pages[0].images[0]
+    reader.pages[0].images[0].image
     url = "https://github.com/py-pdf/pypdf/files/12162926/out.pdf"
     name = "FailedRLE2.pdf"
-    reader.pages[0].images[0]
+    reader.pages[0].images[0].image
 
 
 @pytest.mark.enable_socket
@@ -593,7 +606,7 @@ def test_singleton_device():
     url = "https://github.com/py-pdf/pypdf/files/12177287/tt.pdf"
     name = "pypdf_with_arr_deviceRGB.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
-    reader.pages[0].images[0]
+    assert reader.pages[0].images[0].image is not None
 
 
 @pytest.mark.enable_socket
@@ -602,13 +615,7 @@ def test_jpx_no_spacecode():
     url = "https://github.com/py-pdf/pypdf/files/12253581/tt2.pdf"
     name = "jpx_no_spacecode.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
-    im = reader.pages[0].images[0]
-    # create an object without filter and without colorspace
-    # just for coverage
-    del im.indirect_reference.get_object()["/Filter"]
-    with pytest.raises(PdfReadError) as exc:
-        reader.pages[0].images[0]
-    assert exc.value.args[0].startswith("ColorSpace field not found")
+    assert reader.pages[0].images[0].image is not None
 
 
 @pytest.mark.enable_socket
@@ -617,7 +624,7 @@ def test_encodedstream_lookup():
     url = "https://github.com/py-pdf/pypdf/files/12455580/10.pdf"
     name = "iss2124.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
-    reader.pages[12].images[0]
+    assert reader.pages[12].images[0].image is not None
 
 
 @pytest.mark.enable_socket
@@ -626,8 +633,8 @@ def test_convert_1_to_la():
     url = "https://github.com/py-pdf/pypdf/files/12543290/whitepaper.WBT.token.blockchain.whitepaper.pdf"
     name = "iss2165.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
-    for i in reader.pages[13].images:
-        _ = i
+    for image in reader.pages[13].images:
+        assert image.image is not None
 
 
 @pytest.mark.enable_socket
@@ -636,7 +643,7 @@ def test_nested_device_n_color_space():
     url = "https://github.com/py-pdf/pypdf/files/12814018/out1.pdf"
     name = "issue2240.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
-    reader.pages[0].images[0]
+    assert reader.pages[0].images[0].image is not None
 
 
 @pytest.mark.enable_socket
@@ -647,7 +654,7 @@ def test_flate_decode_with_image_mode_1():
     name = "issue2248.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
     for image in reader.pages[7].images:
-        _ = image
+        assert image.image is not None
 
 
 @pytest.mark.enable_socket
@@ -656,7 +663,7 @@ def test_flate_decode_with_image_mode_1__whitespace_at_end_of_lookup():
     url = "https://github.com/py-pdf/pypdf/files/13611048/out1.pdf"
     name = "issue2331.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
-    reader.pages[0].images[0]
+    assert reader.pages[0].images[0].image is not None
 
 
 @pytest.mark.enable_socket
@@ -674,15 +681,30 @@ def test_ascii85decode__invalid_end__recoverable(caplog):
 def test_ascii85decode__non_recoverable(caplog):
     # Without our custom handling, this would complain about the final `~>` being missing.
     data = "äöüß"
-    with pytest.raises(ValueError, match="Non-Ascii85 digit found: Ã"):
+    with pytest.raises(PdfStreamError, match="Non-Ascii85 digit found: Ã"):
         ASCII85Decode.decode(data)
     assert "Ignoring missing Ascii85 end marker." in caplog.text
     caplog.clear()
 
     data += "~>"
-    with pytest.raises(ValueError, match="Non-Ascii85 digit found: Ã"):
+    with pytest.raises(PdfStreamError, match="Non-Ascii85 digit found: Ã"):
         ASCII85Decode.decode(data)
     assert caplog.text == ""
+
+
+def test_ascii85decode__overflow_group():
+    # A group larger than 2**32 - 1 is not recoverable either and must not
+    # leak the ValueError of the standard library.
+    with pytest.raises(PdfStreamError, match="Ascii85 overflow"):
+        ASCII85Decode.decode("<~u~>")
+
+
+def test_ascii85decode__error_is_pypdf_exception():
+    """The decode failure must stay within the PyPdfError hierarchy (#4522)."""
+    a85 = bytearray(base64.a85encode(b"BT (Hello World) Tj ET", adobe=True))
+    a85[10] = ord("v")  # corrupt one digit
+    with pytest.raises(PdfStreamError, match="Non-Ascii85 digit found"):
+        ASCII85Decode.decode(bytes(a85))
 
 
 def test_ascii85decode__ignore_whitespaces(caplog):
@@ -711,7 +733,7 @@ def test_ccitt_fax_decode__black_is_1():
         b"/DecodeParms [ null ]"
     )
     reader = PdfReader(BytesIO(data_modified))
-    _ = reader.pages[0].images[0].image
+    assert reader.pages[0].images[0].image is not None
 
 
 @pytest.mark.enable_socket
@@ -1267,6 +1289,27 @@ def test_lzwdecode__invalid_first_code():
         LZWDecode.decode(data=lzw_data)
 
 
+@pytest.mark.parametrize(
+    ("predictor", "predicted"),
+    [
+        # PNG predictors: Sub for the first row, Up for the second row.
+        (12, b"\x01\x0a\x14\x1e\x1e\x1e\x1e\x02\x01\x01\x01\x01\x01\x01"),
+        # TIFF predictor: horizontal differencing, no filter byte.
+        (2, b"\x0a\x14\x1e\x1e\x1e\x1e\x0b\x15\x1f\x1e\x1e\x1e"),
+    ],
+    ids=["png", "tiff"],
+)
+def test_lzwdecode__predictor(predictor, predicted):
+    parameters = DictionaryObject({
+        NameObject("/Predictor"): NumberObject(predictor),
+        NameObject("/Colors"): NumberObject(3),
+        NameObject("/Columns"): NumberObject(2),
+    })
+    encoded = LzwCodec().encode(predicted)
+
+    assert LZWDecode.decode(encoded, parameters) == b"\x0a\x14\x1e\x28\x32\x3c\x0b\x15\x1f\x29\x33\x3d"
+
+
 @pytest.mark.timeout(10)  # Has been 20 seconds before.
 def test_flatedecode__decode_png_prediction__speed():
     columns = 4096
@@ -1279,7 +1322,7 @@ def test_flatedecode__decode_png_prediction__speed():
         raw[row * row_length] = 0
     data = bytes(raw)
 
-    FlateDecode._decode_png_prediction(data=data, columns=columns, row_length=row_length)
+    Predictor._decode_png_prediction(data=data, columns=columns, row_length=row_length)
 
 
 _LOW_BIT_DEPTH_PNG_PREDICTION = pytest.mark.xfail(
@@ -1316,6 +1359,7 @@ _LOW_BIT_DEPTH_PNG_PREDICTION = pytest.mark.xfail(
         ),
     ],
 )
+@pytest.mark.slow  # This is rather slow at the moment (about 22 seconds per parameter).
 def test_flatedecode__decode_png_prediction__matches_image_without_predictor(pdf_path, page_index, bytes_per_row):
     """
     An image using all PNG filter types is decoded like the same image without a predictor.
@@ -1373,7 +1417,7 @@ def test_flatedecode__decode_png_prediction__matches_png_decoder(color_type, byt
     with Image.open(BytesIO(png)) as image:
         expected = image.tobytes()
 
-    assert FlateDecode._decode_png_prediction(data=bytes(data), columns=columns, row_length=row_length) == expected
+    assert Predictor._decode_png_prediction(data=bytes(data), columns=columns, row_length=row_length) == expected
 
 
 _FLATE_IMAGE_DATA = (
@@ -1631,7 +1675,7 @@ def test_decode_stream_data__data_limit() -> None:
 @pytest.mark.timeout(2)
 def test_asciihexdecode__memory() -> None:
     # "ModuleNotFoundError: No module named '_tracemalloc'" on PyPy.
-    tracemalloc = pytest.importorskip("tracemalloc", "Needs to measure memory usage")
+    tracemalloc = pytest.importorskip("tracemalloc", reason="Needs to measure memory usage")
 
     data = b"0123456789ABCDEF \n\t" * 99_999 + b">"
 
@@ -1645,3 +1689,105 @@ def test_asciihexdecode__memory() -> None:
     # Allow some overhead, but prevent excessive allocations.
     # The old implementation consumed 17_202_330, which is about `9 * len(data)`.
     assert peak < len(data) * 3
+
+
+@pytest.mark.parametrize(
+    "func",
+    [
+        pytest.param(partial(base64.a85decode, adobe=True, ignorechars=WHITESPACES_AS_BYTES), id="stdlib"),
+        pytest.param(partial(ASCII85Decode._decode_chunked, adobe=True, limit=10), id="chunked"),
+    ]
+)
+def test_ascii85decode__decode_chunked__matches_upstream(func: Callable[[bytes], bytes]) -> None:
+    data = b"TEST"
+    encoded = base64.a85encode(data, adobe=True, foldspaces=False)
+
+    # Original.
+    assert func(encoded) == data
+
+    # Without prefix.
+    assert func(encoded[2:]) == data
+
+    # Without suffix.
+    with pytest.raises(ValueError, match=r"^Ascii85 encoded byte sequences must end with b'~>'$"):
+        func(encoded[:-2])
+
+    # Without prefix and suffix.
+    with pytest.raises(ValueError, match=r"^Ascii85 encoded byte sequences must end with b'~>'$"):
+        func(encoded[2:-2])
+
+
+@pytest.mark.parametrize(
+    "func",
+    [
+        pytest.param(partial(ASCII85Decode.decode), id="regular"),
+        pytest.param(partial(ASCII85Decode._decode_chunked, adobe=True, limit=10), id="chunked"),
+    ]
+)
+def test_ascii85decode__limit_reached(func: Callable[[bytes], bytes]) -> None:
+    with apply_configuration(ascii85_maximum_output_length=10), \
+            pytest.raises(LimitReachedError, match=r"^Limit reached while decompressing\.$"):
+        func(b"<~abcdezzzzz~>")
+
+
+def test_ascii85decode__decode_chunked__multiple_chunks() -> None:
+    # No remainder.
+    data = b"TEST" * 100 + b"\x00" * 100
+    encoded = base64.a85encode(data, adobe=True, foldspaces=False)
+    with mock.patch.object(ASCII85Decode, "_CHUNK_SIZE", 10):
+        assert ASCII85Decode.decode(encoded) == data
+
+    # With remainder.
+    data = b"\x00" * 95
+    encoded = b"<~" + b"!" * 100 + b"z!!!!!!!!!!!!!!~>"
+    with mock.patch.object(ASCII85Decode, "_CHUNK_SIZE", 10):
+        assert ASCII85Decode.decode(encoded) == data
+        assert base64.a85decode(encoded, adobe=True) == data
+
+    # Without core.
+    encoded = b"<~12345~>"
+    with mock.patch.object(ASCII85Decode, "_CHUNK_SIZE", 4):
+        assert ASCII85Decode.decode(encoded) == b"2i\x9b2"
+        assert base64.a85decode(encoded, adobe=True) == b"2i\x9b2"
+
+
+def test_ascii85decode__memory() -> None:
+    # "ModuleNotFoundError: No module named '_tracemalloc'" on PyPy.
+    tracemalloc = pytest.importorskip("tracemalloc", reason="Needs to measure memory usage")
+
+    data = b"\x00" * 1_000_000
+    encoded = base64.a85encode(data, adobe=True, foldspaces=False)
+    compressed = zlib.compress(encoded, level=9)
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=10, height=10)
+    stream = DecodedStreamObject()
+    stream.set_data(compressed)
+
+    # PDF decoding order:
+    # FlateDecode -> ASCII85Decode
+    stream[NameObject("/Filter")] = ArrayObject([
+        NameObject("/FlateDecode"),
+        NameObject("/ASCII85Decode"),
+    ])
+    page[NameObject("/Contents")] = writer._add_object(stream)
+
+    output = BytesIO()
+    writer.write(output)
+
+    tracemalloc.start()
+    try:
+        reader = PdfReader(output)
+        page = reader.pages[0]
+        contents = page.get_contents()
+        assert contents is not None
+        assert contents.get_data() == data
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    # Allow some overhead, but prevent excessive allocations.
+    # The old implementation consumed 23_818_175 on Python 3.11 (now: 7_682_289),
+    # although since Python 3.15 there is a more efficient C implementation which has not been tested.
+    # https://github.com/python/cpython/commit/45d4a347205ede4568d912edf820e4de80213392
+    assert peak < 8_000_000

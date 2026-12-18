@@ -32,9 +32,9 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from .._codecs import encoding_dict_from_named_encoding
-from ..generic import DictionaryObject, TextStringObject
+from ..generic import ArrayObject, DictionaryObject, FloatObject, NameObject, NumberObject, TextStringObject
 from ..generic._font import Font, FontDescriptor
-from . import OrientationNotFoundError, crlf_space_check, get_display_str, get_text_operands, mult
+from . import OrientationNotFoundError, crlf_space_check, get_display_str, measure_shown_string, mult, orient
 
 
 def _get_number_operand(operands: list[Any], index: int, default: float) -> float:
@@ -49,7 +49,7 @@ class _FontState(NamedTuple):
 
     font_resource: DictionaryObject | None
     font_size: float
-    space_width: float
+    synthetic_space_threshold: float
     str_height: float
 
 
@@ -98,9 +98,11 @@ class TextExtraction:
         self.char_scale = 1.0
         self.char_spacing = 0.0
         self.word_spacing = 0.0
-        self._space_width: float = 500.0  # will be set correctly at first Tf
-        # Right after a Tf, a word gap is a gap in either the previous or the new font.
-        self._previous_font_space: float | None = None
+        # The threshold between kerning and a synthetic space, set to 0.475 * space_width.
+        # Will be set correctly at first Tf.
+        self._synthetic_space_threshold: float = 119
+        # The synthetic space threshold from before the last Tf operation
+        self._previous_synthetic_space_threshold: float | None = None
         self._actual_str_size: dict[str, float] = {
             "str_widths": 0.0,
             "str_height": 0.0,
@@ -140,9 +142,13 @@ class TextExtraction:
             b"TL": self._handle_tl,
             b"Tf": self._handle_tf,
             b"Td": self._handle_td,
+            b"TD": self._handle_td_with_leading,
             b"Tm": self._handle_tm,
             b"T*": self._handle_t_star,
             b"Tj": self._handle_tj_operation,
+            b"TJ": self._handle_tj_array,
+            b"'": self._handle_move_and_show,
+            b'"': self._handle_move_and_show_with_spacing,
         }
 
     def initialize_extraction(
@@ -191,7 +197,7 @@ class TextExtraction:
             elif operator == b"Tj":
                 self._post_process_text_operation(str_widths or 0.0)
 
-    def process_tj_offset(self, offset: float, space_width: float) -> None:
+    def process_tj_offset(self, offset: float) -> None:
         """Add a space for a word gap in a TJ array and count the offset in the text width."""
         # The offset moved the pen, so it counts towards the width and the added space does not.
         # Like the glyph widths, it is scaled horizontally.
@@ -199,16 +205,19 @@ class TextExtraction:
         # A Tf just before this TJ has already moved the text to the output.
         previous = self.text or self.output
         # A positive offset moves the next glyph back (kerning), so only a negative one can be a gap.
-        if -offset >= space_width and previous and previous[-1] not in " \n":
+        if -offset >= self._synthetic_space_threshold and previous and previous[-1] not in " \n":
             self.process_operation(b"Tj", [" "])
         self._actual_str_size["str_widths"] = str_widths
 
     def _font_state(self) -> _FontState:
         """Return the font values the line and word-gap checks use for the current text."""
-        space_width = self.font_size * self._space_width
-        if self._previous_font_space is not None:
-            space_width = min(space_width, self._previous_font_space)
-        return _FontState(self.font_resource, self.font_size, space_width, self._actual_str_size["str_height"])
+        if self._previous_synthetic_space_threshold is not None:
+            synthetic_space_threshold = min(self._synthetic_space_threshold, self._previous_synthetic_space_threshold)
+        else:
+            synthetic_space_threshold = self._synthetic_space_threshold
+        return _FontState(
+            self.font_resource, self.font_size, synthetic_space_threshold, self._actual_str_size["str_height"]
+        )
 
     def _post_process_text_operation(self, str_widths: float, font_state: _FontState | None = None) -> None:
         """Handle common post-processing for text positioning operations."""
@@ -227,7 +236,7 @@ class TextExtraction:
                 font_state.font_size,
                 self.visitor_text,
                 str_widths,
-                self.compute_str_widths(font_state.space_width),
+                self.compute_str_widths(font_state.synthetic_space_threshold * font_state.font_size),
                 font_state.str_height,
                 self._line_span,
             )
@@ -251,8 +260,17 @@ class TextExtraction:
         visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None,
         actual_str_size: dict[str, float],
     ) -> tuple[str, bool, dict[str, float]]:
-        text_operands, is_str_operands, font_widths, glyph_count, space_count = get_text_operands(
-            operands, cm_matrix, tm_matrix, font, orientations
+        if orient(mult(tm_matrix, cm_matrix)) not in orientations:
+            # A string in an orientation that is not extracted adds no text and no width.
+            actual_str_size["str_height"] = font_size
+            return text, rtl_dir, actual_str_size
+        text_operands, is_str_operands, advance = measure_shown_string(
+            operands[0],
+            font,
+            font_size,
+            self.char_spacing,
+            self.word_spacing,
+            self.char_scale,
         )
         if is_str_operands:
             text += text_operands
@@ -269,11 +287,7 @@ class TextExtraction:
                 visitor_text,
             )
             self.output += completed
-        # Character and word spacing are given in unscaled text space units,
-        # while the widths are kept in thousandths of them. Horizontal scaling
-        # applies to the whole advance (Section 9.4.4 of the PDF 2.0 specification).
-        spacing = self.char_spacing * glyph_count + self.word_spacing * space_count
-        actual_str_size["str_widths"] += (font_widths * font_size + spacing * 1000) * self.char_scale
+        actual_str_size["str_widths"] += advance
         actual_str_size["str_height"] = font_size
         return text, rtl_dir, actual_str_size
 
@@ -366,7 +380,7 @@ class TextExtraction:
     def _handle_tf(self, operands: list[Any]) -> None:
         """Handle Tf (Set font size) operation - Table 5.2 page 398."""
         if self.text != "":
-            self._previous_font_space = self.font_size * self._space_width
+            self._previous_synthetic_space_threshold = self._synthetic_space_threshold
             self.output += self.text  # .translate(cmap)
             if self.visitor_text is not None:
                 self.visitor_text(self.text, self.memo_cm, self.memo_tm, self.font_resource, self.font_size)
@@ -386,8 +400,7 @@ class TextExtraction:
                 font_descriptor=font_descriptor,
                 character_map={},
             )
-
-        self._space_width = self.font.space_width / 2  # Actually the width of _half_ a space...
+        self._synthetic_space_threshold = .475 * self.font.space_width
         try:
             self.font_size = float(operands[1])
         except MemoryError:  # pragma: no cover  # TODO: BLE001
@@ -407,6 +420,15 @@ class TextExtraction:
         str_widths = self.compute_str_widths(self._actual_str_size["str_widths"])
         self._actual_str_size["str_widths"] = 0.0
         return str_widths
+
+    def _handle_td_with_leading(self, operands: list[Any]) -> None:
+        """Handle TD: move the text position and set the leading (9.4.2)."""
+        if len(operands) < 2:
+            return
+        # A non-numeric ty leaves the leading unchanged, like a non-numeric TL
+        if isinstance(operands[1], (int, float)):
+            self.process_operation(b"TL", [-operands[1]])
+        self.process_operation(b"Td", operands)
 
     def _handle_tm(self, operands: list[Any]) -> float:
         """Handle Tm (Set text matrix) operation - Table 5.5 page 406."""
@@ -434,7 +456,7 @@ class TextExtraction:
         """Handle Tj (Show text) operation - Table 5.5 page 406."""
         if not operands or not isinstance(operands[0], (str, bytes)):
             return 0.0
-        self._previous_font_space = None
+        self._previous_synthetic_space_threshold = None
         self.text, self.rtl_dir, self._actual_str_size = self._handle_tj(
             self.text,
             operands,
@@ -449,3 +471,28 @@ class TextExtraction:
             self._actual_str_size,
         )
         return 0.0  # str_widths will be handled in post-processing
+
+    def _handle_tj_array(self, operands: list[Any]) -> None:
+        """Handle TJ: show strings and the gaps between them (9.4.3)."""
+        if not operands or not isinstance(operands[0], ArrayObject):
+            return
+        for element in operands[0]:
+            # A name is a str too, but not text to show
+            if isinstance(element, (str, bytes)) and not isinstance(element, NameObject):
+                self.process_operation(b"Tj", [element])
+            if isinstance(element, (int, float, NumberObject, FloatObject)):
+                self.process_tj_offset(float(element))
+
+    def _handle_move_and_show(self, operands: list[Any]) -> None:
+        """Handle ': move to the next line and show text (9.4.3)."""
+        self.process_operation(b"T*", [])
+        self.process_operation(b"Tj", operands)
+
+    def _handle_move_and_show_with_spacing(self, operands: list[Any]) -> None:
+        """Handle ": set Tw and Tc, move to the next line, show text (9.4.3)."""
+        if len(operands) < 3:
+            return
+        self.process_operation(b"Tw", [operands[0]])
+        self.process_operation(b"Tc", [operands[1]])
+        self.process_operation(b"T*", [])
+        self.process_operation(b"Tj", operands[2:])

@@ -1219,6 +1219,12 @@ def test_get_pages_showing_field__cyclic() -> None:
 
 @pytest.mark.timeout(5)
 def test_get_named_destinations__cyclic(caplog) -> None:
+    """
+    A destination name tree whose /Kids form a cycle is read once with a warning.
+
+    ISO 32000-2:2020, 7.9.6: the /Kids of a name tree node are its children,
+    so a node that is its own descendant is malformed.
+    """
     writer = PdfWriter()
 
     tree1 = TreeObject()
@@ -1227,9 +1233,54 @@ def test_get_named_destinations__cyclic(caplog) -> None:
     reference2 = writer._add_object(tree2)
     tree1[NameObject("/Kids")] = ArrayObject([reference2.indirect_reference])
     tree2[NameObject("/Kids")] = ArrayObject([reference1.indirect_reference])
+    writer.root_object[NameObject("/Names")] = DictionaryObject({NameObject("/Dests"): reference1})
 
-    assert writer._get_named_destinations(tree=tree1) == {}
+    assert writer._get_named_destinations() == {}
     assert caplog.messages == ["Detected cycle in destination tree."]
+
+
+def test_get_named_destinations__shared_kids(caplog) -> None:
+    """
+    Destination tree nodes that share a /Kids array are read without a warning.
+
+    ISO 32000-2:2020, 7.9.6: a name tree node lists its children in /Kids.
+    Several nodes referencing the same /Kids array is not a cycle.
+    """
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    destination = ArrayObject([writer.pages[0].indirect_reference, NameObject("/Fit")])
+    leaf = DictionaryObject({NameObject("/Names"): ArrayObject([TextStringObject("a"), destination])})
+    shared_kids = writer._add_object(ArrayObject([writer._add_object(leaf)]))
+    nodes = [DictionaryObject({NameObject("/Kids"): shared_kids}) for _ in range(3)]
+    root = DictionaryObject({NameObject("/Kids"): ArrayObject(nodes)})
+    writer.root_object[NameObject("/Names")] = DictionaryObject(
+        {NameObject("/Dests"): writer._add_object(root)}
+    )
+
+    assert list(writer.named_destinations) == ["a"]
+    assert caplog.messages == []
+
+
+def test_get_named_destinations__shared_names() -> None:
+    """
+    Destination tree leaves that share a /Names array are read once.
+
+    ISO 32000-2:2020, 7.9.6: a leaf lists its keys and values in /Names. Here
+    ten leaves reference the same /Names array, so only one of them counts
+    against named_destinations_maximum_entries.
+    """
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    destination = ArrayObject([writer.pages[0].indirect_reference, NameObject("/Fit")])
+    shared_names = writer._add_object(ArrayObject([TextStringObject("a"), destination]))
+    leaves = [DictionaryObject({NameObject("/Names"): shared_names}) for _ in range(10)]
+    root = DictionaryObject({NameObject("/Kids"): ArrayObject(leaves)})
+    writer.root_object[NameObject("/Names")] = DictionaryObject(
+        {NameObject("/Dests"): writer._add_object(root)}
+    )
+
+    with apply_configuration(named_destinations_maximum_entries=3):
+        assert list(writer.named_destinations) == ["a"]
 
 
 @pytest.mark.timeout(5)
@@ -1659,6 +1710,72 @@ def test_get_named_destinations__node_entry_is_not_an_array(caplog, key, value, 
 
     assert PdfReader(stream).named_destinations == {}
     assert expected in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("kid", "expected"),
+    [
+        pytest.param(NumberObject(5), "Destination tree kid is not a dictionary: 5", id="number"),
+        pytest.param(TextStringObject("x"), "Destination tree kid is not a dictionary: x", id="string"),
+    ],
+)
+def test_get_named_destinations__kid_is_not_a_dictionary(caplog, kid, expected):
+    """
+    A /Kids entry that is not a dictionary is skipped and the other kids are read.
+
+    ISO 32000-2:2020, 7.9.6: the /Kids array of a name tree node holds indirect
+    references to its kids, which are name tree nodes, so dictionaries.
+    """
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    leaf = DictionaryObject(
+        {
+            NameObject("/Names"): ArrayObject(
+                [TextStringObject("dest1"), ArrayObject([writer.pages[0].indirect_reference, NameObject("/Fit")])]
+            )
+        }
+    )
+    writer.root_object[NameObject("/Names")] = DictionaryObject(
+        {NameObject("/Dests"): DictionaryObject({NameObject("/Kids"): ArrayObject([kid, writer._add_object(leaf)])})}
+    )
+    stream = BytesIO()
+    writer.write(stream)
+    stream.seek(0)
+
+    assert list(PdfReader(stream).named_destinations) == ["dest1"]
+    assert expected in caplog.text
+
+
+def test_get_named_destinations__repeated_null_kid(caplog):
+    """
+    A /Kids array that references the same null object twice is read without a warning.
+
+    ISO 32000-2:2020, 7.3.9: a reference to the null object is equivalent to an
+    omitted entry, so reaching it again is no cycle.
+    """
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    null_reference = writer._add_object(NullObject())
+    leaf = DictionaryObject(
+        {
+            NameObject("/Names"): ArrayObject(
+                [TextStringObject("dest1"), ArrayObject([writer.pages[0].indirect_reference, NameObject("/Fit")])]
+            )
+        }
+    )
+    writer.root_object[NameObject("/Names")] = DictionaryObject(
+        {
+            NameObject("/Dests"): DictionaryObject(
+                {NameObject("/Kids"): ArrayObject([null_reference, null_reference, writer._add_object(leaf)])}
+            )
+        }
+    )
+    stream = BytesIO()
+    writer.write(stream)
+    stream.seek(0)
+
+    assert list(PdfReader(stream).named_destinations) == ["dest1"]
+    assert caplog.messages == []
 
 
 def test_get_named_destinations__names_is_not_a_dictionary():
@@ -2358,3 +2475,35 @@ def test_get_destination_page_number__page_given_as_object(create_document, get_
     destination = Destination("Destination", get_page(document), Fit.fit())
 
     assert document.get_destination_page_number(destination) == expected
+
+
+@pytest.mark.timeout(5)
+@pytest.mark.parametrize(
+    "key",
+    [
+        "/Names",
+        "/Dests"
+    ]
+)
+def test_named_destinations__names_limit(key: str) -> None:
+    writer = PdfWriter()
+
+    names = [TextStringObject(f"name{i}") for i in range(3)]
+    if key == "/Names":
+        tree = TreeObject()
+        tree[NameObject(key)] = ArrayObject(
+            item
+            for name in names
+            for item in (name, NullObject())
+        )
+    else:
+        tree = DictionaryObject({
+            name: NullObject() for name in names
+        })
+    writer.root_object[NameObject("/Names")] = DictionaryObject({NameObject("/Dests"): writer._add_object(tree)})
+
+    with apply_configuration(named_destinations_maximum_entries=2), pytest.raises(
+            expected_exception=LimitReachedError,
+            match=r"^Maximum named destination entry limit exceeded: 4 > 2\.$",
+    ):
+        _ = writer.named_destinations
