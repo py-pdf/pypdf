@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797703021523,
+  "lastUpdate": 1797703116741,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -190879,6 +190879,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.02200993673909029",
             "extra": "mean: 865.464344399993 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "jerkovic677@gmail.com",
+            "name": "Davor Jerkovic",
+            "username": "downoff"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "2550097432a05e044155ddc3be1266c6b3e181a3",
+          "message": "SEC: Avoid retaining decoded data for object streams, /ToUnicode CMaps and Type1 font files (#4676)\n\nFollow-up to #4635 and #4637. Object streams, /ToUnicode streams and\nembedded Type1 font programs were still read with get_data(), which keeps\nthe decoded data in decoded_self for as long as the reader lives. They are\nnow read with _get_data_without_caching(). An existing cache is kept.\n\nCo-authored-by: Davor Jerković <206693885+downoff@users.noreply.github.com>\nCo-authored-by: Claude Mythos 5.2 <noreply@anthropic.com>",
+          "timestamp": "2026-12-19T18:54:40+01:00",
+          "tree_id": "cccd7f04200c73954deb459c22cd02dc6d760c32",
+          "url": "https://github.com/py-pdf/pypdf/commit/2550097432a05e044155ddc3be1266c6b3e181a3"
+        },
+        "date": 1797703102957,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 54.80989913413405,
+            "unit": "iter/sec",
+            "range": "stddev: 0.009869233571091257",
+            "extra": "mean: 18.244879406779063 msec\nrounds: 59"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 39.48021195188392,
+            "unit": "iter/sec",
+            "range": "stddev: 0.011051245906680838",
+            "extra": "mean: 25.32914466666843 msec\nrounds: 36"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.3976766730389216,
+            "unit": "iter/sec",
+            "range": "stddev: 0.027741200432427483",
+            "extra": "mean: 715.4730556000004 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 42.7605863790605,
+            "unit": "iter/sec",
+            "range": "stddev: 0.015936805592938398",
+            "extra": "mean: 23.386021677422356 msec\nrounds: 62"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.2819973197310945,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01644045476243122",
+            "extra": "mean: 3.546132995000005 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.5540501553202526,
+            "unit": "iter/sec",
+            "range": "stddev: 0.027253932457216884",
+            "extra": "mean: 643.4798751999892 msec\nrounds: 5"
           }
         ]
       }
