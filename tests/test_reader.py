@@ -4248,15 +4248,35 @@ def test_rebuild_xref_table__unsized_streams_linear() -> None:
     call_count = 0
 
     @classmethod  # type: ignore[misc]
-    def _counting_wrapper(cls, position_before, position_end, generations, pdf):  # type: ignore[no-untyped-def]
+    def _counting_wrapper(cls, position_before, position_end, generations, pdf) -> int:  # type: ignore[no-untyped-def]
         nonlocal call_count
         call_count += 1
-        return original_method.__func__(cls, position_before, position_end, generations, pdf)  # type: ignore[union-attr]
+        result = original_method.__func__(cls, position_before, position_end, generations, pdf)  # type: ignore[union-attr]
+        assert "_sorted_xref_positions" in pdf.__dict__
+        return result
 
     reader = PdfReader(BytesIO(valid.getvalue()))
     with mock.patch.object(DictionaryObject, "_get_next_object_position", _counting_wrapper):
         reader._rebuild_xref_table(BytesIO(large))
     assert call_count > 0, "_get_next_object_position was never called"
+    assert "_sorted_xref_positions" not in reader.__dict__
+    assert not reader._rebuilding_xref
+
+    # Later mutations must use the live xref and leave the cache unpopulated.
+    reader.xref = {0: {1: 50, 2: 100}}
+    assert DictionaryObject._get_next_object_position(0, 200, [0], reader) == 50
+    assert "_sorted_xref_positions" not in reader.__dict__
+
+    # Failed rebuilds must also discard a cache populated during parsing.
+    @classmethod  # type: ignore[misc]
+    def _failing_wrapper(cls, position_before, position_end, generations, pdf) -> int:  # type: ignore[no-untyped-def]
+        _counting_wrapper.__func__(cls, position_before, position_end, generations, pdf)  # type: ignore[attr-defined]
+        raise MemoryError
+
+    with mock.patch.object(DictionaryObject, "_get_next_object_position", _failing_wrapper), pytest.raises(MemoryError):
+        reader._rebuild_xref_table(BytesIO(small))
+    assert not reader._rebuilding_xref
+    assert "_sorted_xref_positions" not in reader.__dict__
 
     # Timing check: compare N vs 2N to detect quadratic scaling.
     reader = PdfReader(BytesIO(valid.getvalue()))
