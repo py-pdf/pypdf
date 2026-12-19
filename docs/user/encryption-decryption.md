@@ -63,3 +63,26 @@ writer = PdfWriter(clone_from=reader)
 # Save the new PDF to a file
 writer.write("out-decrypt.pdf")
 ```
+
+## FIPS mode
+
+The standard security handler up to revision 4 (`RC4-40`, `RC4-128` and `AES-128`) derives its keys with `MD5`.
+Systems running in FIPS mode usually block `MD5`, which makes reading and writing such files fail with a
+`ValueError`. If you need to work with these files anyway, you can allow `MD5` for these key derivations:
+
+```python
+from pypdf import PdfReader, apply_configuration
+
+with apply_configuration(allow_md5_for_encryption_in_fips_mode=True):
+    reader = PdfReader("encrypted-file.pdf")
+    reader.decrypt("test")
+```
+
+This requests `MD5` with `usedforsecurity=False`. The default is `False`, it does not make the files
+FIPS-compliant, and it has no effect on systems which do not block `MD5`. `AES-256` does not need `MD5` and
+should be preferred for new files.
+
+`RC4` is usually unavailable in FIPS mode as well. With [`pyca/cryptography`](https://cryptography.io/en/latest/),
+working with `RC4` encrypted files still fails there, so we recommend installing
+[`pycryptodome`](https://pypi.org/project/pycryptodome/) in that case.
+The option is described at {py:class}`~pypdf._configuration.Configuration`.

@@ -12,7 +12,7 @@ import pytest
 
 import pypdf
 import pypdf._crypt_providers._fallback
-from pypdf import PasswordType, PdfReader, PdfWriter, Transformation
+from pypdf import PasswordType, PdfReader, PdfWriter, Transformation, apply_configuration
 from pypdf._crypt_providers import aes_cbc_encrypt, crypt_provider
 from pypdf._crypt_providers._fallback import _DEPENDENCY_ERROR_STR
 from pypdf._encryption import AlgV5, CryptAES, CryptRC4, EncryptAlgorithm, Encryption, _saslprep
@@ -1029,3 +1029,78 @@ def test_encrypt__empty_owner_password_uses_user_password():
     reader = PdfReader(output)
     assert reader.decrypt("userpwd") == PasswordType.OWNER_PASSWORD
     assert len(reader.pages) == 1
+
+
+@pytest.fixture
+def fips_md5(monkeypatch):
+    """Make hashlib.md5 behave like on a system which blocks MD5 unless usedforsecurity is False."""
+    real_md5 = hashlib.md5
+    calls = []
+
+    def md5(data: bytes = b"", *, usedforsecurity: bool = True) -> "hashlib._Hash":
+        calls.append(usedforsecurity)
+        if usedforsecurity:
+            raise ValueError("[digital envelope routines] unsupported")
+        return real_md5(data, usedforsecurity=False)
+
+    monkeypatch.setattr(hashlib, "md5", md5)
+    return calls
+
+
+@pytest.mark.parametrize(
+    "algorithm",
+    [
+        "RC4-40",
+        "RC4-128",
+        pytest.param("AES-128", marks=pytest.mark.skipif(not HAS_AES, reason="No AES implementation")),
+    ],
+)
+def test_encrypt_with_md5_blocked(fips_md5, algorithm):
+    writer = PdfWriter(clone_from=RESOURCE_ROOT / "encryption" / "unencrypted.pdf")
+
+    # Default: MD5 stays blocked, with a clear message.
+    with pytest.raises(ValueError, match="MD5 is required") as exception_info:
+        writer.encrypt("user", "owner", algorithm=algorithm)
+    assert str(exception_info.value) == (
+        "MD5 is required for RC4 and AES-128 encrypted PDF files, but is blocked on this system "
+        "(for example in FIPS mode)."
+    )
+    assert fips_md5
+    assert all(usedforsecurity for usedforsecurity in fips_md5)
+
+    fips_md5.clear()
+    with apply_configuration(allow_md5_for_encryption_in_fips_mode=True):
+        writer.encrypt("user", "owner", algorithm=algorithm)
+        output = BytesIO()
+        writer.write(output)
+        reader = PdfReader(output)
+        assert reader.decrypt("owner") == PasswordType.OWNER_PASSWORD
+        assert reader.decrypt("user") == PasswordType.USER_PASSWORD
+        assert reader.pages[0].extract_text()
+    assert fips_md5
+    assert all(usedforsecurity is False for usedforsecurity in fips_md5)
+
+
+@pytest.mark.parametrize(
+    ("name", "password"),
+    [
+        ("r2-empty-password.pdf", ""),
+        ("r3-user-password.pdf", "asdfzxcv"),
+        pytest.param(
+            "r4-aes-user-password.pdf", "asdfzxcv",
+            marks=pytest.mark.skipif(not HAS_AES, reason="No AES implementation"),
+        ),
+    ],
+)
+def test_decrypt_with_md5_blocked(fips_md5, name, password):
+    path = RESOURCE_ROOT / "encryption" / name
+    expected_text = PdfReader(RESOURCE_ROOT / "encryption" / "unencrypted.pdf").pages[0].extract_text()
+    fips_md5.clear()
+
+    with pytest.raises(ValueError, match="MD5 is required") as exception_info:
+        PdfReader(path, password=password)
+    assert "allow_md5_for_encryption_in_fips_mode" not in str(exception_info.value)
+
+    with apply_configuration(allow_md5_for_encryption_in_fips_mode=True):
+        reader = PdfReader(path, password=password)
+        assert reader.pages[0].extract_text() == expected_text
