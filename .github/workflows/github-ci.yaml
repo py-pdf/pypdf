@@ -13,9 +13,6 @@ on:
   pull_request:
     branches:
       - main
-    paths-ignore:
-      - '**/*.md'
-      - '**/*.rst'
   workflow_dispatch:
 
 concurrency:
@@ -25,9 +22,33 @@ concurrency:
 permissions: {}
 
 jobs:
+  changes:
+    name: Check for changes beyond the documentation
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.check.outputs.code }}
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        fetch-depth: 2
+        persist-credentials: false
+    - name: Check whether only Markdown and reStructuredText files changed
+      id: check
+      # A pull request runs on its merge commit into the base branch, so HEAD^1 is the base.
+      # Pushes and manual runs always run the tests.
+      run: |
+        if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && ! git diff --name-only HEAD^1 HEAD | grep -qvE '\.(md|rst)$'; then
+          echo "code=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "code=true" >> "$GITHUB_OUTPUT"
+        fi
+
   test_windows:
     name: pytest on windows
     runs-on: windows-latest
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     steps:
     - name: Checkout Code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -82,6 +103,8 @@ jobs:
   test_macos:
     name: pytest on macOS
     runs-on: macos-latest
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     steps:
     - name: Checkout Code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -137,6 +160,8 @@ jobs:
   tests:
     name: "pytest on ${{ matrix.python-version }} (crypto-lib: ${{ matrix.use-crypto-lib }})"
     runs-on: 'ubuntu-26.04'
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       matrix:
         python-version: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15', 'pypy3.12-v8.0.1']

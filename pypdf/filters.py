@@ -415,19 +415,95 @@ class ASCII85Decode:
         data = data.strip(WHITESPACES_AS_BYTES)
         if len(data) > 2 and data.endswith(b">"):
             data = data[:-1].rstrip(WHITESPACES_AS_BYTES) + data[-1:]
+
+        limit = get_configuration().ascii85_maximum_output_length
+        # Pre-count the `z` shorthand (one byte expands to four zero bytes) before decoding anything.
+        if data.count(b"z") * 4 > limit:
+            raise LimitReachedError("Limit reached while decompressing.")
+
         try:
-            return a85decode(data, adobe=True, ignorechars=WHITESPACES_AS_BYTES)
+            return ASCII85Decode._decode_chunked(data, adobe=True, limit=limit)
         except ValueError as error:
             if error.args[0] == "Ascii85 encoded byte sequences must end with b'~>'":
                 logger_warning("Ignoring missing Ascii85 end marker.", source=__name__)
                 try:
-                    return a85decode(data, adobe=False, ignorechars=WHITESPACES_AS_BYTES)
+                    return ASCII85Decode._decode_chunked(data, adobe=False, limit=limit)
                 except ValueError as retry_error:
                     raise PdfStreamError(f"Invalid Ascii85 encoded data: {retry_error}") from retry_error
             # Invalid digits or a group overflowing the 32-bit limit:
             # Surface a pypdf exception instead of the one from the standard
             # library, consistent with the other stream filters.
             raise PdfStreamError(f"Invalid Ascii85 encoded data: {error}") from error
+
+    _CHUNK_SIZE = 65_535  # Multiple of five.
+
+    @staticmethod
+    def _decode_chunked(data: bytes, *, adobe: bool, limit: int) -> bytes:
+        if adobe:
+            # Align with the original implementation.
+            if not data.endswith(b"~>"):
+                raise ValueError("Ascii85 encoded byte sequences must end with b'~>'")
+            if data.startswith(b"<~"):
+                data = data[2:-2]  # Strip off start/end markers
+            else:
+                data = data[:-2]
+
+        # Strip ignored whitespace up front (an input-sized copy) so
+        # chunk boundaries only have to respect ``z`` tokens and
+        # five-character groups.
+        data = data.translate(None, WHITESPACES_AS_BYTES)
+        data_length = len(data)
+        output = bytearray()
+        chunk_size = ASCII85Decode._CHUNK_SIZE
+        offset = 0
+        output_length = 0
+        pending = b""
+
+        while offset < data_length or pending:
+            # Prepend any incomplete group retained from the previous
+            # iteration to the next input chunk.
+            chunk = pending + data[offset:offset + chunk_size]
+            offset += min(chunk_size, data_length - offset)
+
+            # The final chunk can be decoded as-is, since a partial
+            # five-character group is valid at the end of ASCII85 data.
+            if offset < data_length:
+                # Find the largest prefix ending at a complete ASCII85
+                # group boundary. `z` represents a complete token and
+                # does not participate in five-character groups.
+                remainder = (len(chunk) - chunk.count(b"z")) % 5
+
+                core = chunk
+                while remainder:
+                    # Remove trailing `z` tokens first, since they are
+                    # complete tokens and do not need to be kept with
+                    # the following partial group. Then remove one
+                    # character from the incomplete five-character
+                    # group.
+                    core = core.rstrip(b"z")[:-1]
+                    remainder -= 1
+
+                if core:
+                    # A complete group remains, so decode only that
+                    # portion. The unconsumed suffix will be processed
+                    # by the next iteration.
+                    pending = chunk[len(core):]
+                    chunk = core
+                else:
+                    # No complete group is available yet. Retain the
+                    # current data and fetch another input chunk.
+                    pending = chunk
+                    continue
+            else:
+                pending = b""
+
+            decoded = a85decode(chunk, adobe=False)
+            output_length += len(decoded)
+            if output_length > limit:
+                raise LimitReachedError("Limit reached while decompressing.")
+            output.extend(decoded)
+
+        return bytes(output)
 
 
 class DCTDecode:
