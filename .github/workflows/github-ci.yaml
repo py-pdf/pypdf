@@ -7,16 +7,15 @@ on:
   push:
     branches:
       - main
-    paths-ignore:
-      - '**/*.md'
-      - '**/*.rst'
   pull_request:
     branches:
       - main
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Each push gets its own group: a newer push must not cancel the run of an older one,
+  # because the newer run skips the tests if it changes only documentation.
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions: {}
@@ -36,9 +35,18 @@ jobs:
     - name: Check whether only Markdown and reStructuredText files changed
       id: check
       # A pull request runs on its merge commit into the base branch, so HEAD^1 is the base.
-      # Pushes and manual runs always run the tests.
+      # A push is compared with the commit the branch pointed to before it.
+      # Manual runs, and pushes whose previous commit cannot be fetched, always run the tests.
+      env:
+        BEFORE: ${{ github.event.before }}
       run: |
-        if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && ! git diff --name-only HEAD^1 HEAD | grep -qvE '\.(md|rst)$'; then
+        base=
+        if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+          base=HEAD^1
+        elif [ "$GITHUB_EVENT_NAME" = "push" ] && git fetch --quiet --depth=1 origin "$BEFORE"; then
+          base="$BEFORE"
+        fi
+        if [ -n "$base" ] && files=$(git diff --name-only "$base" HEAD) && ! printf '%s\n' "$files" | grep -qvE '\.(md|rst)$'; then
           echo "code=false" >> "$GITHUB_OUTPUT"
         else
           echo "code=true" >> "$GITHUB_OUTPUT"
