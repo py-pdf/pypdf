@@ -34,7 +34,7 @@ import re
 import secrets
 import struct
 import sys
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from io import BytesIO, FileIO, IOBase
 from itertools import pairwise
 from pathlib import Path
@@ -2401,6 +2401,55 @@ class PdfWriter(PdfDocCommon):
                 i += 1
         content.get_data()  # this ensures ._data is rebuilt from the .operations
 
+    def _as_content_stream(self, stream: StreamObject) -> ContentStream:
+        """Wrap a stream in a ContentStream so that its operations can be cleaned."""
+        if isinstance(stream, ContentStream):
+            return stream
+        content = ContentStream(stream, self)
+        content.update(
+            {
+                key: value
+                for key, value in stream.items()
+                if key not in ["/Length", "/Filter", "/DecodeParms"]
+            }
+        )
+        with contextlib.suppress(AttributeError):
+            content.indirect_reference = stream.indirect_reference
+        return content
+
+    @staticmethod
+    def _nested_content_streams(
+        resources: DictionaryObject,
+    ) -> Iterator[tuple[DictionaryObject, NameObject, Any]]:
+        """
+        Yield the content streams a resource dictionary holds besides its form XObjects.
+
+        A tiling pattern (ISO 32000-2, 8.7.3.1) and the group of a soft mask
+        (11.6.5.2) are content streams with their own resources, just like a form
+        XObject, so what they draw has to be cleaned in the same way. Each item is
+        the dictionary holding the stream, its key there and the raw value, so that
+        the caller can put the cleaned stream back.
+        """
+        patterns = resources.get("/Pattern", NullObject()).get_object()
+        if isinstance(patterns, DictionaryObject):
+            for key in list(patterns.keys()):
+                reference = patterns.raw_get(key)
+                if isinstance(reference.get_object(), StreamObject):
+                    yield patterns, key, reference
+        graphics_states = resources.get("/ExtGState", NullObject()).get_object()
+        if not isinstance(graphics_states, DictionaryObject):
+            return
+        for state in list(graphics_states.values()):
+            state = state.get_object()
+            if not isinstance(state, DictionaryObject):
+                continue
+            soft_mask = state.get("/SMask", NullObject()).get_object()
+            if not isinstance(soft_mask, DictionaryObject) or "/G" not in soft_mask:
+                continue
+            reference = soft_mask.raw_get("/G")
+            if isinstance(reference.get_object(), StreamObject):
+                yield soft_mask, NameObject("/G"), reference
+
     def _remove_objects_from_page__clean_forms(
             self,
             elt: DictionaryObject,
@@ -2450,19 +2499,7 @@ class PdfWriter(PdfDocCommon):
                     images.append(k)
                 if o["/Subtype"] == "/Form":
                     forms.append(k)
-                    if isinstance(o, ContentStream):
-                        content = o
-                    else:
-                        content = ContentStream(o, self)
-                        content.update(
-                            {
-                                k1: v1
-                                for k1, v1 in o.items()
-                                if k1 not in ["/Length", "/Filter", "/DecodeParms"]
-                            }
-                        )
-                        with contextlib.suppress(AttributeError):
-                            content.indirect_reference = o.indirect_reference
+                    content = self._as_content_stream(o)
                     stack.append(elt)
 
                     # clean subforms
@@ -2481,6 +2518,19 @@ class PdfWriter(PdfDocCommon):
                 pass
         for im in images:
             del d[im]  # for clean-up
+        for container, key, reference in self._nested_content_streams(resources):
+            content = self._as_content_stream(reference.get_object())
+            stack.append(elt)
+            self._remove_objects_from_page__clean_forms(
+                elt=content, stack=stack, jump_operators=jump_operators, to_delete=to_delete,
+                text_filters=text_filters,
+            )
+            if isinstance(reference, IndirectObject):
+                self._objects[reference.idnum - 1] = content
+            else:
+                # should only occur in a PDF not respecting PDF spec
+                # where streams must be indirected.
+                container[key] = self._add_object(content)  # pragma: no cover
         if isinstance(elt, StreamObject):  # for /Form
             if not isinstance(elt, ContentStream):  # pragma: no cover
                 e = ContentStream(elt, self)
