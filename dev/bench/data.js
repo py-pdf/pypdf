@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797689369040,
+  "lastUpdate": 1797689456416,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -190483,6 +190483,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.02307512564342798",
             "extra": "mean: 513.0472663999853 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "info@martin-thoma.de",
+            "name": "Martin Thoma",
+            "username": "MartinThoma"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "1b4a0cf450357a3e142f6c295b7aefa96e22c551",
+          "message": "DEV: Run code style and packaging checks for docs-only changes (#4673)\n\nCloses #4669.\n\nThe CI workflow ignored pull requests that only change Markdown or\nreStructuredText files, so the code style job never ran for them. That\njob builds the docs with --nitpicky --fail-on-warning, so a broken docs\nchange was only found after it was merged.\n\nThe pull_request trigger no longer ignores these files. A new job checks\nwhether the pull request changes anything else, and the three test jobs\nrun only if it does; the coverage job needs the tests and is skipped with\nthem. The code style and package jobs always run. Pushes to main keep\ntheir paths-ignore.\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-19T15:07:23+01:00",
+          "tree_id": "14936170de6a0443b984a70e84e2d1fa2b970b06",
+          "url": "https://github.com/py-pdf/pypdf/commit/1b4a0cf450357a3e142f6c295b7aefa96e22c551"
+        },
+        "date": 1797689445970,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 65.70090630031433,
+            "unit": "iter/sec",
+            "range": "stddev: 0.011387016410381093",
+            "extra": "mean: 15.220490192769468 msec\nrounds: 83"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 57.25386704736743,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006368700819104153",
+            "extra": "mean: 17.466069133333423 msec\nrounds: 45"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.862284758007584,
+            "unit": "iter/sec",
+            "range": "stddev: 0.029946702181393666",
+            "extra": "mean: 536.9748078000043 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 54.392064793072535,
+            "unit": "iter/sec",
+            "range": "stddev: 0.015884037124976526",
+            "extra": "mean: 18.38503472527415 msec\nrounds: 91"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.32406541681049256,
+            "unit": "iter/sec",
+            "range": "stddev: 0.041080458077634316",
+            "extra": "mean: 3.0857967192000046 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.9339182613256094,
+            "unit": "iter/sec",
+            "range": "stddev: 0.026617131254612385",
+            "extra": "mean: 517.0849357999998 msec\nrounds: 5"
           }
         ]
       }
