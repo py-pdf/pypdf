@@ -715,27 +715,40 @@ class PdfDocCommon(ABC):
             self,
             *,
             parent: DictionaryObject,
-            visited: set[int] | None = None
     ) -> str:
-        if visited is None:
-            visited = set()
-        parent_id = id(parent)
-        if parent_id in visited:
-            raise LimitReachedError("Detected cycle in /Parent hierarchy when retrieving qualified field name.")
-        visited.add(parent_id)
+        configuration = get_configuration()
+        visited: set[int] = set()
 
-        if "/TM" in parent:
-            return cast(str, parent["/TM"])
-        if "/Parent" in parent:
-            return (
-                self._get_qualified_field_name(
-                    parent=cast(DictionaryObject, parent["/Parent"]),
-                    visited=visited,
-                )
-                + "."
-                + cast(str, parent.get("/T", ""))
-            )
-        return cast(str, parent.get("/T", ""))
+        parts: list[str] = []
+        current: DictionaryObject = parent
+        depth = 0
+
+        while True:
+            if depth >= configuration.form_fields_maximum_depth:
+                raise LimitReachedError("Reached maximum allowed form field depth.")
+            parent_id = id(current)
+            if parent_id in visited:
+                raise LimitReachedError("Detected cycle in /Parent hierarchy when retrieving qualified field name.")
+            visited.add(parent_id)
+
+            if "/TM" in current:
+                tm_val = current["/TM"]
+                parts.append(tm_val if isinstance(tm_val, str) else "")
+                break
+
+            t_obj = current.get("/T")
+            t_val = t_obj.get_object() if isinstance(t_obj, PdfObject) else t_obj
+            parts.append(t_val if isinstance(t_val, str) else "")
+            if "/Parent" not in current:
+                break
+
+            next_parent = current["/Parent"].get_object()
+            if not isinstance(next_parent, DictionaryObject):
+                break
+            current = next_parent
+            depth += 1
+
+        return ".".join(reversed(parts))
 
     @staticmethod
     def _normal_appearance(appearance: Any) -> DictionaryObject:
