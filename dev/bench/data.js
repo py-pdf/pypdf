@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797689456416,
+  "lastUpdate": 1797690086722,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -137681,6 +137681,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0009667913302821958",
             "extra": "mean: 576.9498244000005 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "2573438329@qq.com",
+            "name": "Nor.na",
+            "username": "Master-Norna"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "f7f7e678a050b64a6cb725fab21fc90d19338208",
+          "message": "DOC: Document the fonts extra and keep dependencies up to date (#4643)\n\nThe optional `fonts` extra (fontTools) is used for embedded fonts, for\nexample during text extraction and form filling, but was not mentioned in\nthe installation docs. Add it. Also add a general note to the security\ndocs that users are expected to keep their dependencies up to date, as\ndependency declarations using lower bounds only mark the minimum version\nof the dependency which is required at the moment as far as we know.\n\nCo-authored-by: Agent-Yan <352840372+Agent-Yan@users.noreply.github.com>",
+          "timestamp": "2026-12-19T15:19:31+01:00",
+          "tree_id": "f70c74e761cfb346b04225f2c77bdfba7b293860",
+          "url": "https://github.com/py-pdf/pypdf/commit/f7f7e678a050b64a6cb725fab21fc90d19338208"
+        },
+        "date": 1797690074569,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 15.027859009168806,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004985633695460254",
+            "extra": "mean: 66.54307838461084 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 41.11722963749794,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0051798080313047515",
+            "extra": "mean: 24.320704697673104 msec\nrounds: 43"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.6655614994008985,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0021526953669461927",
+            "extra": "mean: 1.5024907553999811 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 35.9568739007528,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0020645316264310764",
+            "extra": "mean: 27.81109400000048 msec\nrounds: 28"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.2205161613055241,
+            "unit": "iter/sec",
+            "range": "stddev: 0.008697571330761666",
+            "extra": "mean: 4.534815017999994 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 2.174260785295006,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0021497841561898454",
+            "extra": "mean: 459.92642959998875 msec\nrounds: 5"
           }
         ]
       }
