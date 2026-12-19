@@ -28,6 +28,7 @@
 __author__ = "Mathieu Fenniak"
 __author_email__ = "biziqe@mathieu.fenniak.net"
 
+import bisect
 import contextlib
 import inspect
 import logging
@@ -664,6 +665,15 @@ class DictionaryObject(dict[Any, Any], PdfObject):
     def _get_next_object_position(
             cls, position_before: int, position_end: int, generations: list[int], pdf: PdfReaderProtocol
     ) -> int:
+        sorted_positions: list[int] | None = (
+            getattr(pdf, "_sorted_xref_positions", None)
+            if getattr(pdf, "_rebuilding_xref", False) else None
+        )
+        if isinstance(sorted_positions, list):
+            idx = bisect.bisect_right(sorted_positions, position_before)
+            if idx < len(sorted_positions) and sorted_positions[idx] <= position_end:
+                return int(sorted_positions[idx])
+            return position_end
         out = position_end
         for generation in generations:
             for x in pdf.xref[generation].values():

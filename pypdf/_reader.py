@@ -31,6 +31,7 @@ import os
 import re
 import sys
 from collections.abc import Callable, Iterable
+from functools import cached_property
 from io import BytesIO, UnsupportedOperation
 from operator import itemgetter
 from pathlib import Path
@@ -141,6 +142,7 @@ class PdfReader(PdfDocCommon):
         self.resolved_objects: dict[tuple[Any, Any], PdfObject | None] = {}
 
         self._startxref: int = 0
+        self._rebuilding_xref = False
         self.xref_index = 0
         self.xref = {}
         self.xref_free_entry: dict[int, dict[Any, Any]] = {}
@@ -1699,6 +1701,13 @@ class PdfReader(PdfDocCommon):
                 f"{entry_count} > {self._xref_rebuild_maximum_entries}."
             )
 
+    @cached_property
+    def _sorted_xref_positions(self) -> list[int]:
+        """Sort positions on the first fallback lookup during xref rebuilding."""
+        return sorted(
+            pos for gen_dict in self.xref.values() for pos in gen_dict.values()
+        )
+
     def _rebuild_xref_table(self, stream: StreamType) -> None:
         self.xref = {}
         # Rebuild loads the whole file into memory; reuse the shared stream
@@ -1726,68 +1735,74 @@ class PdfReader(PdfDocCommon):
         # stream instead of behind a `trailer` keyword. Collect them here,
         # keyed by their offset, to merge them below in file order.
         xref_stream_trailers: list[tuple[int, DictionaryObject]] = []
-        for generation_number in self.xref:
-            for object_number in self.xref[generation_number]:
-                # get_object in manual
-                object_start = self.xref[generation_number][object_number]
-                stream.seek(object_start, 0)
-                try:
-                    _ = self.read_object_header(stream)
-                    obj = cast(StreamObject, read_object(stream, self))
-                    object_type = obj.get("/Type", "")
-                    if object_type == "/XRef":
-                        trailer = DictionaryObject()
-                        for key in self._XREF_STREAM_TRAILER_KEYS:
-                            if key in obj:
-                                trailer[NameObject(key)] = obj.raw_get(key)
-                        xref_stream_trailers.append((object_start, trailer))
-                        continue
-                    if object_type != "/ObjStm":
-                        continue
-                    object_stream = BytesIO(obj.get_data())
-                    actual_count = 0
-                    while True:
-                        current = read_until_whitespace(
-                            object_stream, max_bytes=IndirectObject._MAXIMUM_PART_LENGTH, strict=self.strict
-                        )
-                        if not current.isdigit():
-                            break
-                        inner_object_number = int(current)
-                        skip_over_whitespace(object_stream)
-                        object_stream.seek(-1, 1)
-                        current = read_until_whitespace(
-                            object_stream, max_bytes=IndirectObject._MAXIMUM_PART_LENGTH, strict=self.strict
-                        )
-                        if not current.isdigit():  # pragma: no cover
-                            break  # pragma: no cover
-                        inner_offset = int(current)
-                        self.xref_objStm[inner_object_number] = (object_number, inner_offset)
-                        actual_count += 1
-                        # Compressed members also consume the rebuild entry budget.
-                        entry_count += 1
-                        self._ensure_xref_rebuild_entry_limit(entry_count)
-                    expected_count = cast(int, obj["/N"])
-                    if actual_count != expected_count:  # pragma: no cover
-                        logger_warning(  # pragma: no cover
-                            (
-                                "found %(actual_count)d objects within "
-                                "Object(%(object_number)d,%(generation_number)d) "
-                                "whereas %(expected)d expected"
-                            ),
-                            source=__name__,
-                            actual_count=actual_count,
-                            object_number=object_number,
-                            generation_number=generation_number,
-                            expected=expected_count,
-                        )
-                except LimitReachedError:
-                    # Do not let the broad recovery below bypass the token-length limit
-                    # when strict parsing is enabled.
-                    raise
-                except MemoryError:  # pragma: no cover  # TODO: BLE001
-                    raise
-                except Exception:  # could be multiple causes
-                    pass
+        self._rebuilding_xref = True
+        try:
+            for generation_number in self.xref:
+                for object_number in self.xref[generation_number]:
+                    # get_object in manual
+                    object_start = self.xref[generation_number][object_number]
+                    stream.seek(object_start, 0)
+                    try:
+                        _ = self.read_object_header(stream)
+                        obj = cast(StreamObject, read_object(stream, self))
+                        object_type = obj.get("/Type", "")
+                        if object_type == "/XRef":
+                            trailer = DictionaryObject()
+                            for key in self._XREF_STREAM_TRAILER_KEYS:
+                                if key in obj:
+                                    trailer[NameObject(key)] = obj.raw_get(key)
+                            xref_stream_trailers.append((object_start, trailer))
+                            continue
+                        if object_type != "/ObjStm":
+                            continue
+                        object_stream = BytesIO(obj.get_data())
+                        actual_count = 0
+                        while True:
+                            current = read_until_whitespace(
+                                object_stream, max_bytes=IndirectObject._MAXIMUM_PART_LENGTH, strict=self.strict
+                            )
+                            if not current.isdigit():
+                                break
+                            inner_object_number = int(current)
+                            skip_over_whitespace(object_stream)
+                            object_stream.seek(-1, 1)
+                            current = read_until_whitespace(
+                                object_stream, max_bytes=IndirectObject._MAXIMUM_PART_LENGTH, strict=self.strict
+                            )
+                            if not current.isdigit():  # pragma: no cover
+                                break  # pragma: no cover
+                            inner_offset = int(current)
+                            self.xref_objStm[inner_object_number] = (object_number, inner_offset)
+                            actual_count += 1
+                            # Compressed members also consume the rebuild entry budget.
+                            entry_count += 1
+                            self._ensure_xref_rebuild_entry_limit(entry_count)
+                        expected_count = cast(int, obj["/N"])
+                        if actual_count != expected_count:  # pragma: no cover
+                            logger_warning(  # pragma: no cover
+                                (
+                                    "found %(actual_count)d objects within "
+                                    "Object(%(object_number)d,%(generation_number)d) "
+                                    "whereas %(expected)d expected"
+                                ),
+                                source=__name__,
+                                actual_count=actual_count,
+                                object_number=object_number,
+                                generation_number=generation_number,
+                                expected=expected_count,
+                            )
+                    except LimitReachedError:
+                        # Do not let the broad recovery below bypass the token-length limit
+                        # when strict parsing is enabled.
+                        raise
+                    except MemoryError:  # pragma: no cover  # TODO: BLE001
+                        raise
+                    except Exception:  # could be multiple causes
+                        pass
+
+        finally:
+            self._rebuilding_xref = False
+            self.__dict__.pop("_sorted_xref_positions", None)
 
         stream.seek(0, 0)
         trailers: list[tuple[int, dict[Any, Any]]] = list(xref_stream_trailers)
