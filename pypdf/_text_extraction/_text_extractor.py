@@ -419,6 +419,10 @@ class TextExtraction:
         self.tm_matrix[5] += tx * self.tm_matrix[1] + ty * self.tm_matrix[3]
         str_widths = self.compute_str_widths(self._actual_str_size["str_widths"])
         self._actual_str_size["str_widths"] = 0.0
+        if self.font.sub_type == "Type3" and ty == 0 and tx.is_integer() and 0 < str_widths < tx < str_widths + 1:
+            # Type3 text can use rounded glyph positions with fractional advances.
+            # This move is consistent with rounding up the width, so it is not a word gap.
+            return tx
         return str_widths
 
     def _handle_td_with_leading(self, operands: list[Any]) -> None:

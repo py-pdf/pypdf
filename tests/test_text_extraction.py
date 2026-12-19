@@ -30,6 +30,7 @@ from pypdf.generic import (
     ContentStream,
     DecodedStreamObject,
     DictionaryObject,
+    FloatObject,
     NameObject,
     NullObject,
     NumberObject,
@@ -1753,6 +1754,38 @@ def test_type3_font_widths_keep_words_whole(url: str | None, name: str, page_num
     """The glyph widths of a Type3 font are scaled by its /FontMatrix, so no space is added inside words."""
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
     assert expected in reader.pages[page_number].extract_text()
+
+
+def test_type3_rounded_td_preserves_word_spacing() -> None:
+    """A rounded glyph advance should not be extracted as a word gap (#4663)."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    glyph = DecodedStreamObject()
+    glyph.set_data(b"500 0 d0 0 0 450 700 re f")
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type3"),
+        NameObject("/FontBBox"): RectangleObject((0, 0, 450, 700)),
+        NameObject("/FontMatrix"): ArrayObject(FloatObject(value) for value in (0.0005, 0, 0, 0.0005, 0, 0)),
+        NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+        NameObject("/FirstChar"): NumberObject(65),
+        NameObject("/LastChar"): NumberObject(65),
+        NameObject("/Widths"): ArrayObject([NumberObject(500)]),
+        NameObject("/CharProcs"): DictionaryObject({NameObject("/A"): writer._add_object(glyph)}),
+        NameObject("/Resources"): DictionaryObject(),
+    })
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)}),
+    })
+    content = DecodedStreamObject()
+    # The glyph is 1.25 text-space units wide. A move of 2 can be due to
+    # rounding, while the move of 3 leaves enough room for a word gap.
+    content.set_data(b"BT /F1 5 Tf 72 700 Td (A) Tj 2 0 Td (A) Tj 3 0 Td (A) Tj 1 0 Td (A) Tj ET")
+    page[NameObject("/Contents")] = writer._add_object(content)
+    buffer = BytesIO()
+    writer.write(buffer)
+
+    assert PdfReader(buffer).pages[0].extract_text() == "AA AA"
 
 
 def test_wrapped_table_cell_line_is_not_split():
