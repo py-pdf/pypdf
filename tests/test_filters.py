@@ -429,7 +429,13 @@ def test_tiff_predictor():
     ],
 )
 def test_flatedecode__tiff_predictor__add_16_bit_samples(colors, encoded, expected):
-    """TIFF predictor 2 adds 16-bit samples as a whole, keeping the carry between their bytes."""
+    """
+    The TIFF predictor decodes rows of 16-bit samples.
+
+    ISO 32000-2:2020, Table 8: /Predictor 2 is TIFF Predictor 2, which adds
+    each sample to the one of the previous pixel. With /BitsPerComponent 16 the
+    samples are added as a whole, keeping the carry between their two bytes.
+    """
     parameters = DictionaryObject(
         {
             NameObject("/Predictor"): NumberObject(2),

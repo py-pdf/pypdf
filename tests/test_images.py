@@ -700,7 +700,14 @@ def test_low_bit_devicergb_image_without_filter():
 )
 @pytest.mark.parametrize("compressed", [False, True], ids=["no-filter", "flate"])
 def test_images__keep_high_byte_of_16_bit_samples(compressed, color_space, data, mode, expected):
-    """16-bit samples are reduced to their high byte instead of being read as pairs of 8-bit samples."""
+    """
+    Images with 16 bits per component are extracted with their high bytes.
+
+    ISO 32000-2:2020, 8.9.3: samples are packed most significant bit first, so
+    a sample of 16 bits is two bytes, high byte first. Pillow has no mode for
+    16-bit RGB or CMYK, so every sample is reduced to its high byte instead of
+    being read as two samples of 8 bits.
+    """
     writer = PdfWriter()
     image = DecodedStreamObject()
     image.set_data(data)
@@ -1143,10 +1150,15 @@ def test_xobj_to_image__lzw_ascii85_image_format(filter_name, container_format, 
         assert saved.tobytes() == samples
 
 
-@pytest.mark.parametrize("filter_name", ["/LZWDecode", "/ASCII85Decode"])
-@pytest.mark.parametrize("container_format", [None, "TIFF", "PNG"])
+@pytest.mark.parametrize("filter_name", ["/LZWDecode", "/ASCII85Decode"], ids=["lzw", "ascii85"])
+@pytest.mark.parametrize("container_format", [None, "TIFF", "PNG"], ids=["raw", "tiff", "png"])
 def test_xobj_to_image__lzw_ascii85_16_bit_samples(filter_name, container_format):
-    """16-bit samples are only reduced to 8 bits when they are raw; a TIFF or PNG container keeps its depth."""
+    """
+    Only raw 16-bit samples of LZW and ASCII85 images are reduced to 8 bits.
+
+    The data of these filters can also be a TIFF or PNG file, which Pillow
+    decodes with its own sample depth, so that is kept.
+    """
     samples = [0, 0x4000, 0x8000, 0xFFFF]
     if container_format is None:
         data = b"".join(sample.to_bytes(2, "big") for sample in samples)

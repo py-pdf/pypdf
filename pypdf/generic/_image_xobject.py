@@ -923,7 +923,7 @@ def _xobj_to_image(
     if not isinstance(decode_parms, dict):
         decode_parms = {}
 
-    bits_per_component = x_object.get("/BitsPerComponent", 8)
+    bits_per_component = x_object.get(ImageAttributes.BITS_PER_COMPONENT, 8)
 
     extension = None
     if last_filter in (FilterTypes.FLATE_DECODE, FilterTypes.RUN_LENGTH_DECODE):

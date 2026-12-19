@@ -135,7 +135,7 @@ class Predictor:
             row_high_mask = high_mask >> shift
             current = int.from_bytes(row_data[:length], "big")
             # The running sums are built up in ceil(log2(columns)) steps: adding the
-            # samples of neighbouring pixels gives the sums of two, adding those of
+            # samples of neighboring pixels gives the sums of two, adding those of
             # pixels two apart the sums of four, and so on.
             distance = stride
             while distance < length * 8:
