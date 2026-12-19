@@ -1632,6 +1632,64 @@ def test_outline__goto_action_without_d_strict():
         _ = reader.outline
 
 
+def _generate_reader_with_outline_count(count, *, indirect=False) -> PdfReader:
+    """A reader whose single outline item carries the given /Count."""
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+
+    item = DictionaryObject()
+    item[NameObject("/Title")] = TextStringObject("Item")
+    item[NameObject("/Dest")] = ArrayObject([NumberObject(0), NameObject("/Fit")])
+    item[NameObject("/Count")] = writer._add_object(count) if indirect else count
+    item_ref = writer._add_object(item)
+
+    outlines = DictionaryObject()
+    outlines[NameObject("/Type")] = NameObject("/Outlines")
+    outlines[NameObject("/First")] = item_ref
+    outlines[NameObject("/Last")] = item_ref
+    outlines[NameObject("/Count")] = NumberObject(1)
+    writer.root_object[NameObject("/Outlines")] = writer._add_object(outlines)
+
+    stream = BytesIO()
+    writer.write(stream)
+    stream.seek(0)
+    return PdfReader(stream)
+
+
+@pytest.mark.parametrize(
+    "count",
+    [
+        pytest.param(TextStringObject("text"), id="text"),
+        pytest.param(NameObject("/Name"), id="name"),
+        pytest.param(NullObject(), id="null"),
+        pytest.param(ArrayObject([NumberObject(1)]), id="array"),
+    ],
+)
+def test_outline__non_numeric_count(count, caplog):
+    """A non-numeric outline /Count must not abort reading the outline."""
+    outline = _generate_reader_with_outline_count(count).outline
+
+    assert [item.title for item in outline] == ["Item"]
+    assert "/Count" not in outline[0]
+    assert outline[0]["/%is_open%"] == True  # noqa: E712
+    assert "Ignoring non-numeric outline count" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("count", "expected_count", "expected_is_open"),
+    [
+        pytest.param(NumberObject(-2), -2, False, id="negative"),
+        pytest.param(NumberObject(2), 2, True, id="positive"),
+    ],
+)
+def test_outline__indirect_count(count, expected_count, expected_is_open):
+    """An indirect outline /Count must be resolved before it is compared."""
+    outline = _generate_reader_with_outline_count(count, indirect=True).outline
+
+    assert outline[0]["/Count"] == expected_count
+    assert outline[0]["/%is_open%"] == expected_is_open
+
+
 @pytest.mark.parametrize(
     ("key", "value", "expected"),
     [

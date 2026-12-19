@@ -1297,14 +1297,24 @@ class PdfDocCommon(ABC):
                 # specifies style characteristics bold and/or italic
                 # with 1=italic, 2=bold, 3=both
                 outline_item[NameObject("/F")] = node["/F"]
-            if "/Count" in node:
-                # absolute value = num. visible children
-                # with positive = open/unfolded, negative = closed/folded
-                outline_item[NameObject("/Count")] = node["/Count"]
-            #  if count is 0 we will consider it as open (to have available is_open)
-            outline_item[NameObject("/%is_open%")] = BooleanObject(
-                node.get("/Count", 0) >= 0
-            )
+            count = node.get("/Count", 0)
+            if isinstance(count, IndirectObject):
+                count = count.get_object()
+            if isinstance(count, (int, float)) and not isinstance(count, bool):
+                if "/Count" in node:
+                    # absolute value = num. visible children
+                    # with positive = open/unfolded, negative = closed/folded
+                    outline_item[NameObject("/Count")] = count
+                #  if count is 0 we will consider it as open (to have available is_open)
+                is_open = count >= 0
+            else:
+                logger_warning(
+                    "Ignoring non-numeric outline count %(count)r",
+                    source=__name__,
+                    count=count,
+                )
+                is_open = True
+            outline_item[NameObject("/%is_open%")] = BooleanObject(is_open)
         outline_item.node = node
         with contextlib.suppress(AttributeError):
             outline_item.indirect_reference = node.indirect_reference
