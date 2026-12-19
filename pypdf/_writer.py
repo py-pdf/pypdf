@@ -3413,9 +3413,7 @@ class PdfWriter(PdfDocCommon):
             if not isinstance(ano, DictionaryObject):
                 # For example a reference to an object which does not exist.
                 continue
-            action = ano.get("/A")
-            if isinstance(action, IndirectObject):
-                action = action.get_object()
+            action = ano.get("/A", NullObject()).get_object()
             if (
                 ano.get("/Subtype") != "/Link"
                 or not isinstance(action, DictionaryObject)
