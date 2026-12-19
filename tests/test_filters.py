@@ -43,6 +43,7 @@ from pypdf.generic import (
     ContentStream,
     DecodedStreamObject,
     DictionaryObject,
+    EncodedStreamObject,
     IndirectObject,
     NameObject,
     NullObject,
@@ -1181,6 +1182,153 @@ def test_deprecate_inline_image_filters():
     with pytest.raises(
             expected_exception=DeprecationError,
             match=r"^The filter name /CCF is deprecated and has been removed in pypdf 7\.0\.0\. Use /CCITTFaxDecode instead\.$"  # noqa: E501
+    ):
+        decode_stream_data(stream)
+
+
+def test_decode_stream_data__filter_abbreviation_in_file(caplog):
+    """
+    A filter abbreviation in a stream read from a file is decoded with a warning in non-strict mode.
+
+    This test is a regression test for issue #4371
+    """
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=72, height=72)
+    content = DecodedStreamObject()
+    content.set_data(b"0 0 m 72 72 l S")
+    page.replace_contents(content)
+    page.compress_content_streams()
+    output = BytesIO()
+    writer.write(output)
+    # Padding keeps the xref offsets valid.
+    data = output.getvalue().replace(b"/Filter /FlateDecode", b"/Filter /Fl" + b" " * 9)
+
+    reader = PdfReader(BytesIO(data))
+    assert reader.pages[0].get_contents().get_data() == b"0 0 m 72 72 l S"
+    assert caplog.messages == ["Filter abbreviation /Fl is only allowed for inline images, using /FlateDecode."]
+
+    incremental_writer = PdfWriter(BytesIO(data), incremental=True)
+    assert incremental_writer.pages[0].get_contents().get_data() == b"0 0 m 72 72 l S"
+
+    reader = PdfReader(BytesIO(data), strict=True)
+    with pytest.raises(
+            expected_exception=DeprecationError,
+            match=r"^The filter name /Fl is deprecated and has been removed in pypdf 7\.0\.0\. Use /FlateDecode instead\.$"  # noqa: E501
+    ):
+        reader.pages[0].get_contents().get_data()
+
+
+def test_decode_stream_data__filter_abbreviation_in_file__limits_checked_first(caplog):
+    """The filter count limit and an empty stream are handled before the abbreviations are expanded."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=72, height=72)
+    content = DecodedStreamObject()
+    content.set_data(b"0 0 m 72 72 l S")
+    page.replace_contents(content)
+    page.compress_content_streams()
+    output = BytesIO()
+    writer.write(output)
+    # Padding keeps the xref offsets valid.
+    data = output.getvalue().replace(b"/Filter /FlateDecode", b"/Filter [/A85 /Fl]  ")
+
+    reader = PdfReader(BytesIO(data))
+    with apply_configuration(stream_filters_maximum_length=1), pytest.raises(
+            expected_exception=LimitReachedError, match=r"^Maximum filter count 1 exceeded: 2$"
+    ):
+        reader.pages[0].get_contents().get_data()
+    assert caplog.messages == []
+
+    data = output.getvalue().replace(b"/Filter /FlateDecode", b"/Filter /Fl" + b" " * 9)
+    reader = PdfReader(BytesIO(data))
+    with apply_configuration(stream_filters_maximum_length=0), pytest.raises(
+            expected_exception=LimitReachedError, match=r"^Maximum filter count 0 exceeded: 1$"
+    ):
+        reader.pages[0].get_contents().get_data()
+    assert caplog.messages == []
+
+    stream = EncodedStreamObject()
+    stream[NameObject("/Filter")] = NameObject("/Fl")
+    stream._data = b""
+    stream._accept_filter_abbreviations = True
+    assert stream.get_data() == b""
+    assert caplog.messages == []
+
+
+def test_decode_stream_data__filter_abbreviation_in_file__array_and_indirect(caplog):
+    """Abbreviations in a filter array and behind an indirect /Filter are mapped as well."""
+    data = b"0 0 m 72 72 l S"
+
+    stream = EncodedStreamObject()
+    stream[NameObject("/Filter")] = ArrayObject([NameObject("/A85"), NameObject("/FlateDecode")])
+    stream._data = base64.a85encode(zlib.compress(data), adobe=True)
+    stream._accept_filter_abbreviations = True
+    assert stream.get_data() == data
+    assert caplog.messages == ["Filter abbreviation /A85 is only allowed for inline images, using /ASCII85Decode."]
+    assert stream["/Filter"] == ["/A85", "/FlateDecode"]
+    caplog.clear()
+
+    writer = PdfWriter()
+    stream = EncodedStreamObject()
+    stream[NameObject("/Filter")] = writer._add_object(NameObject("/Fl"))
+    stream._data = zlib.compress(data)
+    stream._accept_filter_abbreviations = True
+    assert stream.get_data() == data
+    assert caplog.messages == ["Filter abbreviation /Fl is only allowed for inline images, using /FlateDecode."]
+    assert isinstance(stream.raw_get("/Filter"), IndirectObject)
+
+
+@pytest.mark.parametrize("filter_entry", [ArrayObject(), DictionaryObject()])
+def test_decode_stream_data__filter_abbreviation_in_file__malformed_entry(filter_entry):
+    """A filter entry that is not a name still gives the unsupported filter error."""
+    stream = EncodedStreamObject()
+    stream[NameObject("/Filter")] = ArrayObject([filter_entry])
+    stream._data = b"data"
+    stream._accept_filter_abbreviations = True
+    with pytest.raises(NotImplementedError, match=r"^Unsupported filter "):
+        stream.get_data()
+
+
+@pytest.mark.parametrize("accept_abbreviations", [True, False])
+def test_decode_stream_data__filter_abbreviation__invalid_decode_parms(caplog, accept_abbreviations):
+    """The abbreviation is reported before an invalid /DecodeParms, and the deprecation error after it."""
+    stream = EncodedStreamObject()
+    stream[NameObject("/Filter")] = NameObject("/Fl")
+    stream[NameObject("/DecodeParms")] = NumberObject(123)
+    stream._data = zlib.compress(b"q Q")
+    stream._accept_filter_abbreviations = accept_abbreviations
+    if accept_abbreviations:
+        assert decode_stream_data(stream) == b"q Q"
+        assert caplog.messages == [
+            "Filter abbreviation /Fl is only allowed for inline images, using /FlateDecode.",
+            "Ignoring invalid DecodeParms: 123",
+        ]
+    else:
+        with pytest.raises(DeprecationError, match=r"^The filter name /Fl is deprecated"):
+            decode_stream_data(stream)
+        assert caplog.messages == ["Ignoring invalid DecodeParms: 123"]
+
+
+@pytest.mark.parametrize(
+    ("abbreviation", "full_name"),
+    [
+        ("/AHx", "/ASCIIHexDecode"),
+        ("/A85", "/ASCII85Decode"),
+        ("/LZW", "/LZWDecode"),
+        ("/Fl", "/FlateDecode"),
+        ("/RL", "/RunLengthDecode"),
+        ("/CCF", "/CCITTFaxDecode"),
+        ("/DCT", "/DCTDecode"),
+    ],
+)
+def test_decode_stream_data__filter_abbreviation__created_in_memory(abbreviation, full_name):
+    """Each filter abbreviation still raises the deprecation error for a stream created in memory."""
+    stream = EncodedStreamObject()
+    stream[NameObject("/Filter")] = NameObject(abbreviation)
+    stream._data = b"data"
+    with pytest.raises(
+            expected_exception=DeprecationError,
+            match=rf"^The filter name {abbreviation} is deprecated and has been removed in pypdf 7\.0\.0\. "
+                  rf"Use {full_name} instead\.$"
     ):
         decode_stream_data(stream)
 
