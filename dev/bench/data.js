@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797702484286,
+  "lastUpdate": 1797702637433,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -190747,6 +190747,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.014873594965791772",
             "extra": "mean: 549.5250945999942 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "info@martin-thoma.de",
+            "name": "Martin Thoma",
+            "username": "MartinThoma"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "8de63b743b38ec83b84f5b3e79b9db91c04dd15e",
+          "message": "DEV: Run code style and packaging checks for docs-only pushes to main (#4677)\n\nFollows up on #4673, which made the code style and package jobs run for\npull requests that only change Markdown or reStructuredText files\n(#4669). The push trigger kept its paths-ignore, so merging such a pull\nrequest into main started no CI run at all, for example f7f7e678 (#4643).\n\nThe push trigger no longer ignores these files. The changes job now also\ncompares a push with the commit main pointed to before it\n(github.event.before), so a docs-only push runs the code style and\npackage jobs and skips pytest and coverage, like a docs-only pull\nrequest. If that commit cannot be fetched, the tests run. Manual runs\nalways run the tests.\n\nEach push to main now gets its own concurrency group. Before, a newer\npush cancelled the CI run of an older one. With docs-only pushes\ntriggering CI, a docs merge right after a code merge would cancel the\ncode merge's run and then skip the tests itself, so the code merge\nwould never be tested on main. The cost is that every push to main runs\nits full CI, even if another push follows quickly.\n\nChecks that run (before #4673 → before this change → after this change;\none mark means all three are the same). ruff, mypy and the docs build\nare steps of the same code style job:\n\n| Case                                       | pytest | coverage | ruff      | mypy      | docs build | package   |\n|--------------------------------------------|--------|----------|-----------|-----------|------------|-----------|\n| PR, docs only (like #4643)                 | ✗      | ✗        | ✗ → ✓ → ✓ | ✗ → ✓ → ✓ | ✗ → ✓ → ✓  | ✗ → ✓ → ✓ |\n| PR, code                                   | ✓      | ✓        | ✓         | ✓         | ✓          | ✓         |\n| PR, code and docs                          | ✓      | ✓        | ✓         | ✓         | ✓          | ✓         |\n| Push to main, docs only (like f7f7e678)    | ✗      | ✗        | ✗ → ✗ → ✓ | ✗ → ✗ → ✓ | ✗ → ✗ → ✓  | ✗ → ✗ → ✓ |\n| Push to main, code                         | ✓      | ✓        | ✓         | ✓         | ✓          | ✓         |\n| Push to main, a code and a docs commit     | ✓      | ✓        | ✓         | ✓         | ✓          | ✓         |\n| Manual run                                 | ✓      | ✓        | ✓         | ✓         | ✓          | ✓         |\n\nWithout the concurrency change, this commit would have caused a gap\n(without → with the concurrency change):\n\n| Case                                       | pytest | coverage | ruff      | mypy      | docs build | package   |\n|--------------------------------------------|--------|----------|-----------|-----------|------------|-----------|\n| Code merge, then docs merge while CI runs  | ✗ → ✓  | ✗ → ✓    | ✓         | ✓         | ✓          | ✓         |\n\nThe tables come from a script that runs the changes job's shell step on\nshallow clones shaped like the actions/checkout checkouts and models\npaths-ignore, needs, if and concurrency. Its result for the state\nbefore this change matches the real runs for #4643 and f7f7e678.\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-19T18:45:42+01:00",
+          "tree_id": "65917b238dc7d2840e4f713a02d7d566fda7b951",
+          "url": "https://github.com/py-pdf/pypdf/commit/8de63b743b38ec83b84f5b3e79b9db91c04dd15e"
+        },
+        "date": 1797702620276,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 39.81288785066393,
+            "unit": "iter/sec",
+            "range": "stddev: 0.010236453099905592",
+            "extra": "mean: 25.11749471053062 msec\nrounds: 38"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 32.543400474411285,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004634600840451641",
+            "extra": "mean: 30.728196360005313 msec\nrounds: 25"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.2786345789888678,
+            "unit": "iter/sec",
+            "range": "stddev: 0.02766393278639045",
+            "extra": "mean: 782.0842768000148 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 36.27261226123802,
+            "unit": "iter/sec",
+            "range": "stddev: 0.015613715597313855",
+            "extra": "mean: 27.569009720003805 msec\nrounds: 50"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.24082925241261374,
+            "unit": "iter/sec",
+            "range": "stddev: 0.030683084443104552",
+            "extra": "mean: 4.152319495999995 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.155449102519963,
+            "unit": "iter/sec",
+            "range": "stddev: 0.02200993673909029",
+            "extra": "mean: 865.464344399993 msec\nrounds: 5"
           }
         ]
       }
