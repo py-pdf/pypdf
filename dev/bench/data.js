@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797672025107,
+  "lastUpdate": 1797688780421,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -137549,6 +137549,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0020564745858716706",
             "extra": "mean: 341.97708360000547 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "metsw24@gmail.com",
+            "name": "metsw24-max",
+            "username": "metsw24-max"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "2ca1a5e027cdc4f871f22a2f257be8b2b9ead2e2",
+          "message": "BUG: Decode image samples with 16 bits per component (#4435)\n\n* BUG: Decode image samples with 16 bits per component\n\n* Decode the 16-bit TIFF predictor a row at a time in _decode_tiff_prediction_16_bit\n\n* Reduce 16-bit samples only in the raw-sample branches of _xobj_to_image\n\n* MAINT: Address review comments on 16-bit image samples\n\nRead /BitsPerComponent with ImageAttributes.BITS_PER_COMPONENT, use\nAmerican spelling in the comment of _decode_tiff_prediction_16_bit, give\nthe cases of test_xobj_to_image__lzw_ascii85_16_bit_samples readable ids,\nand split the docstrings of the new tests into a summary and an\nexplanation that cites ISO 32000-2:2020.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n\n---------\n\nCo-authored-by: Martin Thoma <info@martin-thoma.de>\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-19T14:57:49+01:00",
+          "tree_id": "402eb7207683b69d236f3b69b7ec3f00bb183645",
+          "url": "https://github.com/py-pdf/pypdf/commit/2ca1a5e027cdc4f871f22a2f257be8b2b9ead2e2"
+        },
+        "date": 1797688767621,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 14.897250187522106,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005199027841758775",
+            "extra": "mean: 67.12648223076748 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 41.016552246839396,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005715722914811265",
+            "extra": "mean: 24.3804012092961 msec\nrounds: 43"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.6549076630930782,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005989702288122999",
+            "extra": "mean: 1.526932812599989 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 33.7189548318432,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0009497746685054664",
+            "extra": "mean: 29.656909740738143 msec\nrounds: 27"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.2206807930213822,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01771871720222648",
+            "extra": "mean: 4.531431966999992 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 2.1664572017410486,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002103825131331013",
+            "extra": "mean: 461.5830856000116 msec\nrounds: 5"
           }
         ]
       }
