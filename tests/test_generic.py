@@ -1144,15 +1144,13 @@ def test_issue_997(pdf_file_path):
 
     merger = PdfWriter()
     merger.append(BytesIO(get_data_from_url(url=url, name=name)))  # here the error raises
-    with Path(pdf_file_path).open("wb") as f:
-        merger.write(f)
+    merger.write(pdf_file_path)
     merger.close()
 
     # Strict
     merger = PdfWriter()
     merger.append(BytesIO(get_data_from_url(url=url, name=name)))  # here the error raises
-    with Path(pdf_file_path).open("wb") as f:
-        merger.write(f)
+    merger.write(pdf_file_path)
     merger.close()
 
 

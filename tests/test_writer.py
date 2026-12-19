@@ -763,15 +763,13 @@ def test_remove_images(pdf_file_path, input_path):
     assert len(page_contents_stream.strip())
 
     # finally, write "output" to pypdf-output.pdf
-    with Path(pdf_file_path).open("wb") as output_stream:
-        writer.write(output_stream)
+    writer.write(pdf_file_path)
 
-    with Path(pdf_file_path).open("rb") as input_stream:
-        reader = PdfReader(input_stream)
-        if input_path == "side-by-side-subfig.pdf":
-            extracted_text = reader.pages[0].extract_text()
-            assert extracted_text
-            assert "Lorem ipsum dolor sit amet" in extracted_text
+    reader = PdfReader(pdf_file_path)
+    if input_path == "side-by-side-subfig.pdf":
+        extracted_text = reader.pages[0].extract_text()
+        assert extracted_text
+        assert "Lorem ipsum dolor sit amet" in extracted_text
 
 
 @pytest.mark.enable_socket
@@ -1890,8 +1888,7 @@ def test_io_streams():
     This is the example "Streaming data" of the docs.
     """
     filepath = RESOURCE_ROOT / "pdflatex-outline.pdf"
-    with Path(filepath).open("rb") as fh:
-        bytes_stream = BytesIO(fh.read())
+    bytes_stream = BytesIO(filepath.read_bytes())
 
     # Read from bytes stream
     reader = PdfReader(bytes_stream)

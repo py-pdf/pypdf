@@ -114,7 +114,7 @@ def write_commit_msg_file(new_version: str, commit_changes: str) -> None:
 
         git commit -eF RELEASE_COMMIT_MSG.md && git push
     """
-    with Path("RELEASE_COMMIT_MSG.md").open("w") as fp:
+    with Path("RELEASE_COMMIT_MSG.md").open("w", encoding="utf-8") as fp:
         fp.write(f"REL: {new_version}\n\n")
         fp.write("## What's new\n")
         fp.write(commit_changes)
@@ -130,7 +130,7 @@ def write_release_msg_file(
 
         git tag -eF RELEASE_TAG_MSG.md && git push
     """
-    with Path("RELEASE_TAG_MSG.md").open("w") as fp:
+    with Path("RELEASE_TAG_MSG.md").open("w", encoding="utf-8") as fp:
         fp.write(f"Version {new_version}, {today:%Y-%m-%d}\n\n")
         fp.write("## What's new\n")
         fp.write(commit_changes)

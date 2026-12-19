@@ -35,8 +35,7 @@ def is_pdfa1b_compliant(src: BytesIO):
     ],
 )
 def test_pdfa(src: Path, diagnostic_write_name: str | None):
-    with Path(src).open("rb") as fp:
-        data = BytesIO(fp.read())
+    data = BytesIO(Path(src).read_bytes())
     reader = PdfReader(src)
     assert is_pdfa1b_compliant(data)
     writer = PdfWriter()

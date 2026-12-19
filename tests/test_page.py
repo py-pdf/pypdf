@@ -45,9 +45,7 @@ def get_all_sample_files():
     meta_file = SAMPLE_ROOT / "files.json"
     if not Path(meta_file).is_file():
         return {"data": []}
-    with Path(meta_file).open() as fp:
-        data = fp.read()
-    return json.loads(data)
+    return json.loads(meta_file.read_text())
 
 
 all_files_meta = get_all_sample_files()
