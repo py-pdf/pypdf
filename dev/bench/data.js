@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797671821584,
+  "lastUpdate": 1797672025107,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -190219,6 +190219,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.00573267222903568",
             "extra": "mean: 797.4675853999997 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "96178532+stefan6419846@users.noreply.github.com",
+            "name": "stefan6419846",
+            "username": "stefan6419846"
+          },
+          "committer": {
+            "email": "96178532+stefan6419846@users.noreply.github.com",
+            "name": "stefan6419846",
+            "username": "stefan6419846"
+          },
+          "distinct": true,
+          "id": "ae69d622c51237f0cc75dd35ae28b7c0552bc5b2",
+          "message": "REL: 7.4.2\n\n## What's new\n\n### Security (SEC)\n- Fix typo in upper limit for ASCII85 filter (#4675) by @stefan6419846\n\n### Bug Fixes (BUG)\n- Include font descent when auto-sizing multi-line form fields (#4630) by @mccalpink\n- Find the fonts of a page in layout mode as in plain mode (#4620) by @MartinThoma\n\n[Full Changelog](https://github.com/py-pdf/pypdf/compare/7.4.1...7.4.2)",
+          "timestamp": "2026-12-19T10:15:18+01:00",
+          "tree_id": "e2d4fe61200c801eef58d834c065fb50e0727f39",
+          "url": "https://github.com/py-pdf/pypdf/commit/ae69d622c51237f0cc75dd35ae28b7c0552bc5b2"
+        },
+        "date": 1797672007534,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 41.0675108903985,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00997771209593742",
+            "extra": "mean: 24.350148774996683 msec\nrounds: 40"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 29.725923839741878,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004684073889530674",
+            "extra": "mean: 33.640670190477195 msec\nrounds: 21"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.3144113217149593,
+            "unit": "iter/sec",
+            "range": "stddev: 0.028212654295169007",
+            "extra": "mean: 760.7968551999875 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 35.94503682951226,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0159213279489023",
+            "extra": "mean: 27.820252480001955 msec\nrounds: 50"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.24434888462816762,
+            "unit": "iter/sec",
+            "range": "stddev: 0.05300193332097356",
+            "extra": "mean: 4.0925089611999965 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.1513632466215262,
+            "unit": "iter/sec",
+            "range": "stddev: 0.027472505046100014",
+            "extra": "mean: 868.5356275999993 msec\nrounds: 5"
           }
         ]
       }
