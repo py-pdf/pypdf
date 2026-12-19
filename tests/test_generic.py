@@ -1279,6 +1279,18 @@ def test_float_object_decimal_to_string(value, expected):
     assert repr(FloatObject(value)) == expected
 
 
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_float_object_non_finite_repr_raises(value):
+    with pytest.raises(TypeError, match="FloatObject must be finite"):
+        repr(FloatObject(value))
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_float_object_non_finite_write_to_stream_raises(value):
+    with pytest.raises(TypeError, match="FloatObject must be finite"):
+        FloatObject(value).write_to_stream(BytesIO())
+
+
 def test_cloning(caplog):
     writer = PdfWriter()
     with pytest.raises(Exception, match=r"^PdfObject does not implement \.clone so far$") as exc:
