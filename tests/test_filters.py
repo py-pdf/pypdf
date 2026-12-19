@@ -7,7 +7,7 @@ import struct
 import subprocess
 import sys
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 from functools import partial
 from io import BytesIO
@@ -1001,6 +1001,136 @@ def test_brotli_decode_stream_data():
     stream[NameObject("/Filter")] = NameObject("/BrotliDecode")
     stream._data = compressed  # type: ignore[attr-defined]
     assert decode_stream_data(stream) == original
+
+
+def _encode_tiff_prediction(data: bytes, columns: int, colors: int, bits_per_component: int) -> bytes:
+    """Apply the TIFF predictor of §7.4.5 to a raw image."""
+    row_length = columns * colors * bits_per_component // 8
+    bpp = row_length // columns
+    encoded = bytearray(data)
+    for i in range(len(encoded)):
+        if i % row_length >= bpp:
+            encoded[i] = (data[i] - data[i - bpp]) % 256
+    return bytes(encoded)
+
+
+def _encode_png_prediction(
+    data: bytes,
+    columns: int,
+    colors: int,
+    bits_per_component: int,
+    filter_byte: int | Sequence[int],
+) -> bytes:
+    """Split a raw image into rows, apply the PNG filter and prefix each row with its type."""
+    row_length = columns * colors * bits_per_component // 8
+    filters = [filter_byte] if isinstance(filter_byte, int) else list(filter_byte)
+    encoded = bytearray()
+    for index, row in enumerate(range(0, len(data), row_length)):
+        filter_type = filters[index % len(filters)]
+        row_data = bytearray(data[row : row + row_length])
+        if filter_type == 1:
+            bpp = row_length // columns
+            for i in range(row_length - 1, bpp - 1, -1):
+                row_data[i] = (row_data[i] - row_data[i - bpp]) % 256
+        elif filter_type == 2 and row:
+            previous = data[row - row_length : row]
+            for i in range(row_length):
+                row_data[i] = (row_data[i] - previous[i]) % 256
+        encoded += bytearray([filter_type])
+        encoded += row_data
+    return bytes(encoded)
+
+
+@pytest.mark.parametrize(
+    ("predictor", "filter_byte"),
+    [
+        pytest.param(2, None, id="tiff"),
+        pytest.param(15, 0, id="png-none"),
+        pytest.param(15, 1, id="png-sub"),
+        pytest.param(15, 2, id="png-up"),
+    ],
+)
+def test_brotli_decode_applies_predictor(predictor, filter_byte):
+    """BrotliDecode applies the /Predictor transform, as the Brotli extension requires."""
+    pytest.importorskip("brotli", reason="Requires brotli")
+
+    data = b"".join(struct.pack("<BBB", *pixel) for pixel in zip(*[iter(range(72))] * 3, strict=False)) * 4
+    columns, colors, bits_per_component = 8, 3, 8
+    if filter_byte is None:
+        predicted = _encode_tiff_prediction(data, columns, colors, bits_per_component)
+    else:
+        predicted = _encode_png_prediction(data, columns, colors, bits_per_component, filter_byte)
+
+    decode_parms = DictionaryObject(
+        {
+            NameObject("/Predictor"): NumberObject(predictor),
+            NameObject("/Columns"): NumberObject(columns),
+            NameObject("/Colors"): NumberObject(colors),
+            NameObject("/BitsPerComponent"): NumberObject(bits_per_component),
+        }
+    )
+    assert BrotliDecode.decode(BrotliDecode.encode(predicted), decode_parms) == data
+
+
+def test_brotli_decode_rejects_unsupported_predictor():
+    """BrotliDecode raises PdfReadError for a predictor it cannot undo."""
+    pytest.importorskip("brotli", reason="Requires brotli")
+
+    compressed = BrotliDecode.encode(b"0123456789")
+    with pytest.raises(PdfReadError, match=r"^Unsupported predictor 3$"):
+        BrotliDecode.decode(compressed, DictionaryObject({NameObject("/Predictor"): NumberObject(3)}))
+
+
+def test_brotli_decode_stream_data_applies_predictor():
+    """decode_stream_data forwards /DecodeParms to BrotliDecode."""
+    pytest.importorskip("brotli", reason="Requires brotli")
+
+    columns, colors, bits_per_component = 4, 1, 8
+    data = bytes(range(32))
+    predicted = _encode_png_prediction(data, columns, colors, bits_per_component, filter_byte=1)
+
+    stream = DictionaryObject()
+    stream[NameObject("/Filter")] = NameObject("/BrotliDecode")
+    stream[NameObject("/DecodeParms")] = DictionaryObject(
+        {
+            NameObject("/Predictor"): NumberObject(15),
+            NameObject("/Columns"): NumberObject(columns),
+            NameObject("/Colors"): NumberObject(colors),
+            NameObject("/BitsPerComponent"): NumberObject(bits_per_component),
+        }
+    )
+    stream._data = BrotliDecode.encode(predicted)  # type: ignore[attr-defined]
+    assert decode_stream_data(stream) == data
+
+
+@pytest.mark.enable_socket
+def test_brotli_decode_image_predictor_matches_flate():
+    """
+    Regression test for issue #4384 using ``033-brotli-predictors/brotli-predictors.pdf``
+    from ``py-pdf/sample-files``.
+
+    The PDF embeds the same 256x250 RGB test image (five 50-row bands covering PNG
+    predictors None, Sub, Up, Average, and Paeth) twice on page 0: ``/Reference``
+    with /FlateDecode and ``/Candidate`` with /BrotliDecode, both using /Predictor 15.
+    Both images must yield identical decoded bytes.
+    """
+    pytest.importorskip("brotli", reason="Requires brotli")
+
+    url = "https://raw.githubusercontent.com/py-pdf/sample-files/main/033-brotli-predictors/brotli-predictors.pdf"
+    name = "brotli-predictors.pdf"
+    reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
+    xobjects = reader.pages[0]["/Resources"]["/XObject"]
+    reference = xobjects["/Reference"].get_object()
+    candidate = xobjects["/Candidate"].get_object()
+
+    assert reference["/Filter"] == "/FlateDecode"
+    assert candidate["/Filter"] == "/BrotliDecode"
+    assert candidate["/DecodeParms"]["/Predictor"] == 15
+    assert candidate.get_data() == reference.get_data()
+
+    images = reader.pages[0].images
+    assert len(images) == 2
+    assert images[1].image.tobytes() == images[0].image.tobytes()
 
 
 def test_brotli_pdf_roundtrip():
