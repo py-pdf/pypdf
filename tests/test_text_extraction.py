@@ -1101,7 +1101,8 @@ def test_fixed_width_page__excessive_needed_spaces(caplog):
     assert caplog.messages == ["Limiting excessive whitespace from 13000 to 10000 characters."]
 
 
-def test_page__extract_text__xform__self_references(caplog):
+@pytest.mark.parametrize("extraction_mode", [pytest.param("plain", id="plain"), pytest.param("layout", id="layout")])
+def test_page__extract_text__xform__self_references(caplog, extraction_mode: str):
     writer = PdfWriter()
     page = writer.add_blank_page(width=10, height=10)
 
@@ -1120,8 +1121,11 @@ def test_page__extract_text__xform__self_references(caplog):
     content = ContentStream(stream=None, pdf=writer)
     content.set_data(b"q /X1 Do Q")
     page.replace_contents(content)
+    buffer = BytesIO()
+    writer.write(buffer)
+    buffer.seek(0)
 
-    assert page.extract_text() == ""
+    assert PdfReader(buffer).pages[0].extract_text(extraction_mode=extraction_mode) == ""
     assert caplog.messages == ["Detected cyclic form XObject reference, skipping /X1."]
 
 
@@ -1435,14 +1439,20 @@ def _generate_dag_with_forms(depth: int) -> bytes:
 
 
 @pytest.mark.timeout(5)
-def test_extract_text__form_xobject__limit(caplog) -> None:
+@pytest.mark.parametrize(
+    ("extraction_mode", "expected"),
+    [
+        pytest.param("plain", ".\n" * 46, id="plain"),
+        pytest.param("layout", "." * 46, id="layout"),
+    ],
+)
+def test_extract_text__form_xobject__limit(caplog, extraction_mode: str, expected: str) -> None:
     # Takes about 15 seconds without fix.
     reader = PdfReader(BytesIO(_generate_dag_with_forms(12)))
     page = reader.pages[0]
     with apply_configuration(xform_maximum_invocations_per_extraction=100):
-        text = page.extract_text()
-    assert len(text) == 92
-    assert text == ".\n" * 46
+        text = page.extract_text(extraction_mode=extraction_mode)
+    assert text == expected
     assert caplog.messages == [
         "Exceeded 100 form XObject invocations while extracting text; further form content is skipped."
     ]
@@ -1812,10 +1822,13 @@ def test_visitor_text_uses_current_text_matrix():
     assert text_matrices[0] == pytest.approx((1.0, 0.0, 0.0, 1.0, 100.0, 20.0))
 
 
-def _page_with_form_xobject(
-    page_content: bytes, form_matrix: list[int], form_content: bytes
-) -> BytesIO:
-    """Build a page painting form XObject /Fx (using Helvetica /F1 inside)."""
+def _writer_with_form_xobject(form_content: bytes) -> tuple[PdfWriter, DictionaryObject]:
+    """
+    Build a page painting the form XObject /Fx, returning its writer and the page.
+
+    The form uses Helvetica /F1 and has no /Matrix; the caller adds either one
+    and serializes the writer once the page is final.
+    """
     writer = PdfWriter()
     page = writer.add_blank_page(width=612, height=792)
 
@@ -1831,7 +1844,6 @@ def _page_with_form_xobject(
         NameObject("/Subtype"): NameObject("/Form"),
         NameObject("/FormType"): NumberObject(1),
         NameObject("/BBox"): RectangleObject([0, 0, 595, 842]),
-        NameObject("/Matrix"): ArrayObject(list(map(NumberObject, form_matrix))),
         NameObject("/Resources"): DictionaryObject({
             NameObject("/Font"): DictionaryObject({
                 NameObject("/F1"): font_ref,
@@ -1839,18 +1851,20 @@ def _page_with_form_xobject(
         }),
     })
     form.set_data(form_content)
-    form_ref = writer._add_object(form)
 
-    resources = DictionaryObject({
+    page[NameObject("/Resources")] = DictionaryObject({
         NameObject("/Font"): DictionaryObject({
             NameObject("/F1"): font_ref,
         }),
         NameObject("/XObject"): DictionaryObject({
-            NameObject("/Fx"): form_ref,
+            NameObject("/Fx"): writer._add_object(form),
         }),
     })
-    page[NameObject("/Resources")] = resources
+    return writer, page
 
+
+def _set_page_contents(writer: PdfWriter, page: DictionaryObject, page_content: bytes) -> BytesIO:
+    """Paint page_content on page, serialize the writer and return the PDF."""
     content = DecodedStreamObject()
     content.set_data(page_content)
     page[NameObject("/Contents")] = writer._add_object(content)
@@ -1859,6 +1873,16 @@ def _page_with_form_xobject(
     writer.write(buffer)
     buffer.seek(0)
     return buffer
+
+
+def _page_with_form_xobject(
+    page_content: bytes, form_matrix: list[int], form_content: bytes
+) -> BytesIO:
+    """Build a page painting form XObject /Fx (using Helvetica /F1 inside)."""
+    writer, page = _writer_with_form_xobject(form_content)
+    form = page[NameObject("/Resources")][NameObject("/XObject")][NameObject("/Fx")].get_object()
+    form[NameObject("/Matrix")] = ArrayObject(list(map(NumberObject, form_matrix)))
+    return _set_page_contents(writer, page, page_content)
 
 
 def test_visitor_text_reports_form_xobject_text_once() -> None:
@@ -1911,6 +1935,185 @@ def test_visitor_text_reports_form_xobject_text_once() -> None:
         )
     )
     assert reports_b == [(0, "1111"), (1, "2222")]
+
+
+def _extract_from_form_page(
+    writer: PdfWriter, page: DictionaryObject, page_content: bytes, extraction_mode: str
+) -> str:
+    """Paint page_content on page and extract its text in the given mode."""
+    buffer = _set_page_contents(writer, page, page_content)
+    return PdfReader(buffer).pages[0].extract_text(extraction_mode=extraction_mode)
+
+
+@pytest.mark.parametrize("extraction_mode", [pytest.param("plain", id="plain"), pytest.param("layout", id="layout")])
+@pytest.mark.parametrize(
+    ("resources_kind", "operand", "text", "reason"),
+    [
+        pytest.param("image", "/Im", "F", None, id="image"),
+        pytest.param("entry-not-a-stream", "/Dict", "F", "the XObject is not a stream", id="entry-not-a-stream"),
+        pytest.param("missing-entry", "/Missing", "F", "no such entry in /XObject", id="missing-entry"),
+        pytest.param("no-xobject", "/Fx", "", "no /XObject in the resources", id="no-xobject"),
+        pytest.param(
+            "xobject-not-a-dictionary", "/Fx", "", "/XObject is not a dictionary", id="xobject-not-a-dictionary"
+        ),
+    ],
+)
+def test_extract_text__form_xobject__ignores_non_form_operands(
+    extraction_mode: str, resources_kind: str, operand: str, text: str, reason: str | None, caplog
+) -> None:
+    """
+    A Do operand that names no form paints no text, and plain mode says why.
+
+    Only a form XObject can add text (ISO 32000-2:2020, 8.8.1, Table 86). An
+    image is a valid Do target, so neither mode reports it; every other operand
+    names no usable XObject, which plain mode has always reported and layout
+    mode has always ignored.
+    """
+    writer, page = _writer_with_form_xobject(b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (F) Tj ET")
+    resources = page[NameObject("/Resources")]
+    xobjects = resources[NameObject("/XObject")]
+    image = DecodedStreamObject()
+    image.update({
+        NameObject("/Type"): NameObject("/XObject"),
+        NameObject("/Subtype"): NameObject("/Image"),
+        NameObject("/Width"): NumberObject(1),
+        NameObject("/Height"): NumberObject(1),
+    })
+    image.set_data(b"\x00")
+    xobjects[NameObject("/Im")] = writer._add_object(image)
+    xobjects[NameObject("/Dict")] = DictionaryObject()
+    if resources_kind == "no-xobject":
+        del resources[NameObject("/XObject")]
+    elif resources_kind == "xobject-not-a-dictionary":
+        resources[NameObject("/XObject")] = ArrayObject()
+
+    paint_form = " q /Fx Do Q" if resources_kind not in {"no-xobject", "xobject-not-a-dictionary"} else ""
+    extracted = _extract_from_form_page(writer, page, f"q {operand} Do Q{paint_form}".encode(), extraction_mode)
+
+    assert extracted.strip() == text
+    reports_reason = reason is not None and extraction_mode == "plain"
+    expected = [f"Impossible to decode XFormObject {operand}: {reason}"] if reports_reason else []
+    assert caplog.messages == expected
+
+
+@pytest.mark.parametrize("extraction_mode", [pytest.param("plain", id="plain"), pytest.param("layout", id="layout")])
+def test_extract_text__form_xobject__operand_is_not_a_name(extraction_mode: str, caplog) -> None:
+    """A Do operand that is not a name selects no XObject, so it paints no text."""
+    writer, page = _writer_with_form_xobject(b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (F) Tj ET")
+
+    assert _extract_from_form_page(writer, page, b"q 5 Do Q q /Fx Do Q", extraction_mode).strip() == "F"
+    expected = ["Impossible to decode XFormObject 5: the operand is not a name"] if extraction_mode == "plain" else []
+    assert caplog.messages == expected
+
+
+@pytest.mark.parametrize("extraction_mode", [pytest.param("plain", id="plain"), pytest.param("layout", id="layout")])
+@pytest.mark.parametrize(
+    "resources_kind", [pytest.param("missing", id="missing"), pytest.param("not-a-dictionary", id="not-a-dictionary")]
+)
+def test_extract_text__form_xobject__without_usable_resources(extraction_mode: str, resources_kind: str) -> None:
+    """A form without a usable /Resources cannot select a font, so it paints no text."""
+    writer, page = _writer_with_form_xobject(b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (F) Tj ET")
+    form = page["/Resources"]["/XObject"]["/Fx"].get_object()
+    if resources_kind == "missing":
+        del form["/Resources"]
+    else:
+        form[NameObject("/Resources")] = ArrayObject()
+
+    assert _extract_from_form_page(writer, page, b"q /Fx Do Q", extraction_mode) == ""
+
+
+@pytest.mark.parametrize("extraction_mode", [pytest.param("plain", id="plain"), pytest.param("layout", id="layout")])
+def test_extract_text__form_xobject__without_a_subtype(extraction_mode: str, caplog) -> None:
+    """A form without /Subtype still paints its text in both modes.
+
+    /Subtype is required for an XObject (ISO 32000-1, Table 8), but layout mode
+    has always treated a missing one as a form, so plain mode does the same
+    instead of dropping the text the form paints.
+    """
+    writer, page = _writer_with_form_xobject(b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (NO_SUBTYPE) Tj ET")
+    form = page[NameObject("/Resources")][NameObject("/XObject")][NameObject("/Fx")].get_object()
+    del form[NameObject("/Subtype")]
+
+    assert _extract_from_form_page(writer, page, b"q /Fx Do Q", extraction_mode).strip() == "NO_SUBTYPE"
+    assert caplog.messages == []
+
+
+def test_extract_text__form_xobject__resolves_an_indirect_subtype() -> None:
+    """An image whose /Subtype is an indirect object is still no text source.
+
+    The subtype is resolved before it is compared, so a file that stores it
+    indirectly does not have the image painted as a form.
+    """
+    writer, page = _writer_with_form_xobject(b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (F) Tj ET")
+    image = DecodedStreamObject()
+    image.update({
+        NameObject("/Type"): NameObject("/XObject"),
+        NameObject("/Width"): NumberObject(1),
+        NameObject("/Height"): NumberObject(1),
+    })
+    image[NameObject("/Subtype")] = writer._add_object(NameObject("/Image"))
+    image[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): page[NameObject("/Resources")][NameObject("/Font")],
+    })
+    image.set_data(b"BT /F1 12 Tf 1 0 0 1 0 0 Tm (IMAGE) Tj ET")
+    page[NameObject("/Resources")][NameObject("/XObject")][NameObject("/Im")] = writer._add_object(image)
+
+    assert _extract_from_form_page(writer, page, b"q /Im Do Q q /Fx Do Q", "plain").strip() == "F"
+
+
+def test_layout_mode_without_page_resources() -> None:
+    """text_show_operations() resolves no Do operand when it is given no resources."""
+    page = PdfReader(_page_with_helvetica(b"q /Fx Do Q")).pages[0]
+    ops = iter(ContentStream(page["/Contents"].get_object(), page.pdf, "bytes").operations)
+
+    assert text_show_operations(ops, {}, resources=None, pdf=page.pdf) == []
+
+
+def test_layout_mode_keeps_rotated_text_when_not_stripped() -> None:
+    """Rotated text is kept, and reported as degraded, when it is not stripped."""
+    page = PdfReader(_page_with_helvetica(b"BT /F1 12 Tf 0 1 -1 0 72 700 Tm (Rotated) Tj ET")).pages[0]
+    resources = _get_page_resources(page)
+    ops = iter(ContentStream(page["/Contents"].get_object(), page.pdf, "bytes").operations)
+
+    groups = text_show_operations(
+        ops,
+        _create_fonts(_get_font_resources(resources)),
+        strip_rotated=False,
+        resources=resources,
+        pdf=page.pdf,
+    )
+
+    assert [group["text"] for group in groups] == ["Rotated"]
+
+
+@pytest.mark.parametrize("extraction_mode", [pytest.param("plain", id="plain"), pytest.param("layout", id="layout")])
+def test_extract_text__form_xobject__unbalanced_graphics_state(extraction_mode: str) -> None:
+    """A form that leaves a q open does not leak its graphics state into the page."""
+    writer, page = _writer_with_form_xobject(b"q BT /F1 12 Tf 1 0 0 1 0 0 Tm (u) Tj ET")
+
+    assert _extract_from_form_page(writer, page, b"q /Fx Do Q", extraction_mode) == "u"
+
+
+def test_layout_mode_places_form_text_with_the_form_matrix() -> None:
+    """Layout mode paints a form with its /Matrix, so its text moves with the form.
+
+    GeoBase page 9 paints the /Meta84 form, whose /Matrix scales its content by
+    about 0.10 in x and 0.07 in y. The form text is placed at the scaled
+    coordinates rather than the unscaled ones.
+    """
+    page = PdfReader(RESOURCE_ROOT / "GeoBase_NHNC1_Data_Model_UML_EN.pdf").pages[9]
+    resources = _get_page_resources(page)
+    ops = iter(ContentStream(page["/Contents"].get_object(), page.pdf, "bytes").operations)
+    groups = text_show_operations(
+        ops,
+        _create_fonts(_get_font_resources(resources)),
+        resources=resources,
+        pdf=page.pdf,
+    )
+    group = next(group for group in groups if group["text"] == "cd Hydro Network")
+
+    assert group["tx"] == pytest.approx(58.18, abs=0.05)
+    assert group["ty"] == pytest.approx(648.90, abs=0.05)
 
 
 def test_simple_font_character_widths_with_differences_encoding() -> None:
@@ -2053,14 +2256,18 @@ def test_extract_text__content_without_text_operators_is_parsed_for_visitors(vis
         ),
     ],
 )
-def test_extract_text__each_text_operator(build_page: Callable[[bytes], BytesIO], content: bytes) -> None:
+@pytest.mark.parametrize("extraction_mode", [pytest.param("plain", id="plain"), pytest.param("layout", id="layout")])
+def test_extract_text__each_text_operator(
+    build_page: Callable[[bytes], BytesIO], content: bytes, extraction_mode: str
+) -> None:
     """
     extract_text() extracts the text of each operator that can add text.
 
     These are the text-showing operators (ISO 32000-2:2020, 9.4.3, Table 107)
     and Do with a form XObject (8.8.1, Table 86).
     """
-    assert PdfReader(build_page(content)).pages[0].extract_text() == "Hello"
+    page = PdfReader(build_page(content)).pages[0]
+    assert page.extract_text(extraction_mode=extraction_mode) == "Hello"
 
 
 @pytest.mark.enable_socket
