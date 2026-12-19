@@ -26,8 +26,9 @@ writer = PdfWriter()
 # Add page 1 from reader to output document, unchanged.
 writer.add_page(reader.pages[0])
 
-# Add page 2 from reader, but rotated clockwise 90 degrees.
-writer.add_page(reader.pages[1].rotate(90))
+# Add page 2 from reader, then rotate the copy in the writer.
+writer_page = writer.add_page(reader.pages[1])
+writer_page.rotate(90)
 
 # Add page 3 from reader, but crop it to half size.
 page3 = writer.add_page(reader.pages[2])
@@ -37,6 +38,13 @@ page3.mediabox.upper_right = (
 )
 
 writer.write("out-all-in-one.pdf")
+```
+
+```{note}
+Avoid modifying pages obtained from `PdfReader` when preparing output. Add the page
+to a `PdfWriter` first, then apply rotations, scaling, transformations, or page-box
+changes to the writer's page. This keeps the source reader's page objects unchanged
+and avoids relying on mutation behavior that may be deprecated.
 ```
 
 ## Page rotation
