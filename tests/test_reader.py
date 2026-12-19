@@ -127,6 +127,39 @@ def test_read_metadata_title_is_utf8():
         assert title == "Microsoft Word - トランスバース社買収電話会議英語Final.docx"
 
 
+def test_read_metadata_empty_title():
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    writer.add_metadata({"/Title": ""})
+    buffer = BytesIO()
+    writer.write(buffer)
+    buffer.seek(0)
+    metadata = PdfReader(buffer).metadata
+    assert metadata is not None
+    assert metadata["/Title"] == ""
+    assert metadata.title == ""
+
+    writer_missing = PdfWriter()
+    writer_missing.add_blank_page(width=100, height=100)
+    writer_missing.add_metadata({"/Author": "Example"})
+    buffer_missing = BytesIO()
+    writer_missing.write(buffer_missing)
+    buffer_missing.seek(0)
+    metadata_missing = PdfReader(buffer_missing).metadata
+    assert metadata_missing is not None
+    assert metadata_missing.title is None
+
+    writer_indirect = PdfWriter()
+    writer_indirect.add_blank_page(width=100, height=100)
+    writer_indirect._info[NameObject("/Title")] = writer_indirect._add_object(TextStringObject(""))
+    buffer_indirect = BytesIO()
+    writer_indirect.write(buffer_indirect)
+    buffer_indirect.seek(0)
+    metadata_indirect = PdfReader(buffer_indirect).metadata
+    assert metadata_indirect is not None
+    assert metadata_indirect.title == ""
+
+
 @pytest.mark.enable_socket
 def test_read_utf8_text_strings():
     """UTF-8 text strings with a byte order mark, see ISO 32000-2:2020, 7.9.2.2.1."""
