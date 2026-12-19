@@ -400,7 +400,7 @@ class PdfWriter(PdfDocCommon):
 
         if self.incremental:
             if isinstance(fileobj, (str, Path)):
-                with open(fileobj, "rb") as f:
+                with open(fileobj, "rb") as f:  # noqa: PTH123 - reuse the low-level stream reader
                     fileobj = BytesIO(f.read(-1))
             if isinstance(fileobj, BytesIO):
                 fileobj = PdfReader(fileobj)

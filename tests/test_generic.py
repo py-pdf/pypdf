@@ -8,6 +8,7 @@ import weakref
 from base64 import a85encode
 from copy import deepcopy
 from io import BytesIO
+from pathlib import Path
 from types import CodeType
 
 import pytest
@@ -1120,11 +1121,11 @@ def test_bool_repr(tmp_path):
 
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
     write_path = tmp_path / "tmp-fields-report.txt"
-    with open(write_path, "w") as fp:
+    with Path(write_path).open("w") as fp:
         fields = reader.get_fields(fileobj=fp)
     assert fields
     assert list(fields.keys()) == ["USGPOSignature"]
-    with open(write_path) as fp:
+    with Path(write_path).open() as fp:
         data = fp.read()
     assert data.startswith(
         "Field Name: USGPOSignature\nField Type: Signature\nField Flags: 1\n"
@@ -1143,15 +1144,13 @@ def test_issue_997(pdf_file_path):
 
     merger = PdfWriter()
     merger.append(BytesIO(get_data_from_url(url=url, name=name)))  # here the error raises
-    with open(pdf_file_path, "wb") as f:
-        merger.write(f)
+    merger.write(pdf_file_path)
     merger.close()
 
     # Strict
     merger = PdfWriter()
     merger.append(BytesIO(get_data_from_url(url=url, name=name)))  # here the error raises
-    with open(pdf_file_path, "wb") as f:
-        merger.write(f)
+    merger.write(pdf_file_path)
     merger.close()
 
 

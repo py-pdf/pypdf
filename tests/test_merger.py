@@ -25,8 +25,7 @@ def merger_operate(merger):
     merger.append(pdf_forms)
     merger.merge(0, pdf_path, import_outline=False)
     with pytest.raises(NotImplementedError) as exc:
-        with open(pdf_path, "rb") as fp:
-            data = fp.read()
+        data = pdf_path.read_bytes()
         merger.append(data)
     assert exc.value.args[0].startswith(
         "Merging requires an object that PdfReader can parse. "
@@ -43,7 +42,7 @@ def merger_operate(merger):
     merger.append(r, outline_item="foo", pages=list(range(len(r.pages))))
 
     # File handle
-    with open(pdf_path, "rb") as fh:
+    with pdf_path.open("rb") as fh:
         merger.append(fh)
 
     # to force to build outlines and ensure the add_outline_item is

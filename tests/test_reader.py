@@ -92,7 +92,7 @@ def test_get_num_pages(src, num_pages):
     ids=["crazyones", "metadata"],
 )
 def test_read_metadata(pdf_path, expected):
-    with open(pdf_path, "rb") as inputfile:
+    with Path(pdf_path).open("rb") as inputfile:
         reader = PdfReader(inputfile)
         docinfo = reader.metadata
         assert docinfo is not None
@@ -120,7 +120,7 @@ def test_read_metadata(pdf_path, expected):
 
 
 def test_read_metadata_title_is_utf8():
-    with open(RESOURCE_ROOT / "bytes.pdf", "rb") as inputfile:
+    with Path(RESOURCE_ROOT / "bytes.pdf").open("rb") as inputfile:
         reader = PdfReader(inputfile)
         title = reader.metadata.title
         # Should be a str.
@@ -173,11 +173,11 @@ def test_iss1943():
     "pdf_path", [SAMPLE_ROOT / "017-unreadable-meta-data/unreadablemetadata.pdf"]
 )
 def test_broken_meta_data(pdf_path):
-    with open(pdf_path, "rb") as f:
+    with Path(pdf_path).open("rb") as f:
         reader = PdfReader(f)
         assert reader.metadata is None
 
-    with open(RESOURCE_ROOT / "crazyones.pdf", "rb") as f:
+    with Path(RESOURCE_ROOT / "crazyones.pdf").open("rb") as f:
         b = f.read(-1)
     reader = PdfReader(BytesIO(b.replace(b"/Info 2 0 R", b"/Info 2    ")))
     with pytest.raises(PdfReadError) as exc:
@@ -728,7 +728,7 @@ def test_get_form(src, expected, expected_get_fields, txt_file_path):
     fields = reader.get_form_text_fields()
     assert fields == expected
 
-    with open(txt_file_path, "w") as f:
+    with Path(txt_file_path).open("w") as f:
         fields = reader.get_fields(fileobj=f)
     assert fields == expected_get_fields
     if fields:
@@ -1191,7 +1191,7 @@ def test_decrypt_when_no_id():
 
     https://github.com/py-pdf/pypdf/issues/608
     """
-    with open(RESOURCE_ROOT / "encrypted_doc_no_id.pdf", "rb") as inputfile:
+    with Path(RESOURCE_ROOT / "encrypted_doc_no_id.pdf").open("rb") as inputfile:
         ipdf = PdfReader(inputfile)
         ipdf.decrypt("")
         assert ipdf.metadata == {"/Producer": "European Patent Office"}
@@ -1212,7 +1212,7 @@ def test_reader_properties():
 )
 def test_issue604(caplog, strict):
     """Test with invalid destinations."""
-    with open(RESOURCE_ROOT / "issue-604.pdf", "rb") as f:
+    with Path(RESOURCE_ROOT / "issue-604.pdf").open("rb") as f:
         pdf = None
         outline = None
         if strict:
@@ -1362,7 +1362,7 @@ def test_read_path():
 
 
 def test_read_not_binary_mode(caplog):
-    with open(RESOURCE_ROOT / "crazyones.pdf") as f:
+    with Path(RESOURCE_ROOT / "crazyones.pdf").open() as f:
         msg = (
             "PdfReader stream/file object is not in binary mode. "
             "It may not be read correctly."
@@ -1677,7 +1677,7 @@ def test_get_fields_read_write_report(txt_file_path):
     url = "https://github.com/user-attachments/files/18381683/tika-909655.pdf"
     name = "tika-909655.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
-    with open(txt_file_path, "w") as fp:
+    with Path(txt_file_path).open("w") as fp:
         fields = reader.get_fields(fileobj=fp)
     assert fields
 

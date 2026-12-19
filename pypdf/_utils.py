@@ -467,7 +467,7 @@ def mark_location(stream: StreamType) -> None:
     # Mainly for debugging
     radius = 5000
     stream.seek(-radius, 1)
-    with open("pypdf_pdfLocation.txt", "wb") as output_fh:
+    with open("pypdf_pdfLocation.txt", "wb") as output_fh:  # noqa: PTH123 - debug-only raw byte dump
         output_fh.write(stream.read(radius))
         output_fh.write(b"HERE")
         output_fh.write(stream.read(radius))
