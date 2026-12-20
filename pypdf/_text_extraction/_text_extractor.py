@@ -414,10 +414,13 @@ class TextExtraction:
         self.tm_matrix[5] += tx * self.tm_matrix[1] + ty * self.tm_matrix[3]
         str_widths = self.compute_str_widths(self._actual_str_size["str_widths"])
         self._actual_str_size["str_widths"] = 0.0
-        if self.font.sub_type == "Type3" and ty == 0 and tx.is_integer() and 0 < str_widths < tx < str_widths + 1:
-            # Type3 text can use rounded glyph positions with fractional advances.
-            # This move is consistent with rounding up the width, so it is not a word gap.
-            return tx
+        if self.font.sub_type == "Type3" and ty == 0 and tx.is_integer() and 0 < str_widths < tx:
+            gap = tx - str_widths
+            space_width = self.compute_str_widths(self.font.space_width * self.font_size * self.char_scale)
+            # Allow nearest-integer rounding, but keep gaps wide enough for a space
+            # at the current font size, even when they are at most half a text-space unit.
+            if gap <= 0.5 and gap < space_width:
+                return tx
         return str_widths
 
     def _handle_tm(self, operands: list[Any]) -> float:

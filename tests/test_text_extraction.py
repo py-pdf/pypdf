@@ -1758,21 +1758,46 @@ def test_type3_font_widths_keep_words_whole(url: str | None, name: str, page_num
     assert expected in reader.pages[page_number].extract_text()
 
 
-def test_type3_rounded_td_preserves_word_spacing() -> None:
-    """A rounded glyph advance should not be extracted as a word gap (#4663)."""
+@pytest.mark.parametrize(
+    ("glyph_width", "font_matrix_scale", "content_stream", "expected"),
+    [
+        # A 1.5-unit glyph advance can round to 2. A move of 3 leaves a word gap.
+        pytest.param(
+            600,
+            0.0005,
+            b"BT /F1 5 Tf 72 700 Td (A) Tj 2 0 Td (A) Tj 3 0 Td (A) Tj 1 0 Td (A) Tj ET",
+            "AA AA",
+            id="rounded-advance-and-word-gap",
+        ),
+        # At font size 1, a half-unit gap is a real half-em space, even with a scaled text matrix.
+        pytest.param(
+            500,
+            0.001,
+            b"BT /F1 1 Tf 12 0 0 12 72 700 Tm (A) Tj 1 0 Td (A) Tj ET",
+            "A A",
+            id="small-font-half-em-gap",
+        ),
+    ],
+)
+def test_type3_rounded_td_preserves_word_spacing(
+    glyph_width: int, font_matrix_scale: float, content_stream: bytes, expected: str
+) -> None:
+    """Keep rounded glyph advances and real word gaps distinct (#4663)."""
     writer = PdfWriter()
     page = writer.add_blank_page(width=612, height=792)
     glyph = DecodedStreamObject()
-    glyph.set_data(b"500 0 d0 0 0 450 700 re f")
+    glyph.set_data(f"{glyph_width} 0 d0 0 0 450 700 re f".encode())
     font = DictionaryObject({
         NameObject("/Type"): NameObject("/Font"),
         NameObject("/Subtype"): NameObject("/Type3"),
         NameObject("/FontBBox"): RectangleObject((0, 0, 450, 700)),
-        NameObject("/FontMatrix"): ArrayObject(FloatObject(value) for value in (0.0005, 0, 0, 0.0005, 0, 0)),
+        NameObject("/FontMatrix"): ArrayObject(
+            FloatObject(value) for value in (font_matrix_scale, 0, 0, font_matrix_scale, 0, 0)
+        ),
         NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
         NameObject("/FirstChar"): NumberObject(65),
         NameObject("/LastChar"): NumberObject(65),
-        NameObject("/Widths"): ArrayObject([NumberObject(500)]),
+        NameObject("/Widths"): ArrayObject([NumberObject(glyph_width)]),
         NameObject("/CharProcs"): DictionaryObject({NameObject("/A"): writer._add_object(glyph)}),
         NameObject("/Resources"): DictionaryObject(),
     })
@@ -1780,14 +1805,12 @@ def test_type3_rounded_td_preserves_word_spacing() -> None:
         NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)}),
     })
     content = DecodedStreamObject()
-    # The glyph is 1.25 text-space units wide. A move of 2 can be due to
-    # rounding, while the move of 3 leaves enough room for a word gap.
-    content.set_data(b"BT /F1 5 Tf 72 700 Td (A) Tj 2 0 Td (A) Tj 3 0 Td (A) Tj 1 0 Td (A) Tj ET")
+    content.set_data(content_stream)
     page[NameObject("/Contents")] = writer._add_object(content)
     buffer = BytesIO()
     writer.write(buffer)
 
-    assert PdfReader(buffer).pages[0].extract_text() == "AA AA"
+    assert PdfReader(buffer).pages[0].extract_text() == expected
 
 
 def test_wrapped_table_cell_line_is_not_split():
