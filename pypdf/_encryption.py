@@ -65,7 +65,7 @@ from .generic import (
 )
 
 
-def _md5(data: bytes = b"") -> "hashlib._Hash":
+def _create_md5(data: bytes = b"") -> "hashlib._Hash":
     """
     MD5 as required by the standard security handler up to revision 4.
 
@@ -235,7 +235,7 @@ class AlgV4:
 
         """
         a = _padding(password)
-        u_hash = _md5(a)
+        u_hash = _create_md5(a)
         u_hash.update(owner_password_entry)
         u_hash.update(struct.pack("<I", permissions))
         u_hash.update(id1_entry)
@@ -245,7 +245,7 @@ class AlgV4:
         length = key_size // 8
         if revision >= 3:
             for _ in range(50):
-                u_hash_digest = _md5(u_hash_digest[:length]).digest()
+                u_hash_digest = _create_md5(u_hash_digest[:length]).digest()
         return u_hash_digest[:length]
 
     @staticmethod
@@ -291,11 +291,11 @@ class AlgV4:
 
         """
         a = _padding(owner_password)
-        o_hash_digest = _md5(a).digest()
+        o_hash_digest = _create_md5(a).digest()
 
         if revision >= 3:
             for _ in range(50):
-                o_hash_digest = _md5(o_hash_digest).digest()
+                o_hash_digest = _create_md5(o_hash_digest).digest()
 
         return o_hash_digest[: key_size // 8]
 
@@ -373,7 +373,7 @@ class AlgV4:
            invocation of the RC4 function and store the 32-byte result as the
            value of the U entry in the encryption dictionary.
         """
-        u_hash = _md5(_PADDING)
+        u_hash = _create_md5(_PADDING)
         u_hash.update(id1_entry)
         rc4_enc = rc4_encrypt(key, u_hash.digest())
         for i in range(1, 20):
@@ -1070,7 +1070,7 @@ class Encryption:
         if self.version <= 4:
             n = 5 if self.version == 1 else self.key_size // 8
             key_data = key[:n] + pack1 + pack2
-            key_hash = _md5(key_data)
+            key_hash = _create_md5(key_data)
             rc4_key = key_hash.digest()[: min(n + 5, 16)]
 
             # for AES-128

@@ -160,11 +160,8 @@ class Configuration:
 
     The PDF standard security handler up to revision 4 derives its keys with MD5. Systems running in FIPS mode
     usually block MD5, which makes reading and writing such files fail. Setting this value to ``True`` requests
-    MD5 with ``usedforsecurity=False``. This does not make these files FIPS-compliant. AES-256 does not need MD5
-    and should be preferred for new files. This value has no effect on systems which do not block MD5.
-
-    RC4 itself is usually unavailable in FIPS mode as well. When using ``cryptography``, RC4 still fails
-    in that case, so installing ``pycryptodome`` is recommended for working with RC4 encrypted files there.
+    MD5 with ``usedforsecurity=False``. This does not make these files FIPS-compliant. This value has no effect
+    on systems which do not block MD5.
     """
 
     disable_legacy_handling: bool = False
