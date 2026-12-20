@@ -276,6 +276,63 @@ def _reader_with_button_field(field: DictionaryObject) -> PdfReader:
     return PdfReader(stream)
 
 
+def _reader_with_stream_text_field(payload: bytes) -> PdfReader:
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    stream = DecodedStreamObject()
+    stream.set_data(payload)
+    field = DictionaryObject(
+        {
+            NameObject("/T"): TextStringObject("field0"),
+            NameObject("/FT"): NameObject("/Tx"),
+            NameObject("/V"): writer._add_object(stream.flate_encode()),
+        }
+    )
+    reference = writer._add_object(field)
+    acroform = DictionaryObject()
+    acroform[NameObject("/Fields")] = ArrayObject([reference])
+    writer.root_object[NameObject("/AcroForm")] = writer._add_object(acroform)
+    output = BytesIO()
+    writer.write(output)
+    return PdfReader(output)
+
+
+def _resolved_field_value_stream(reader: PdfReader) -> EncodedStreamObject:
+    field = reader.root_object["/AcroForm"]["/Fields"][0].get_object()
+    value_stream = field["/V"].get_object()
+    assert isinstance(value_stream, EncodedStreamObject)
+    return value_stream
+
+
+def test_get_fields__stream_value_does_not_retain_decoded_cache() -> None:
+    """Reading form fields does not retain the decoded /V stream cache."""
+    reader = _reader_with_stream_text_field(b"field value")
+
+    fields = reader.get_fields()
+
+    assert fields is not None
+    assert fields["field0"]["/V"] == TextStringObject("field value")
+    assert _resolved_field_value_stream(reader).decoded_self is None
+
+    assert reader.get_form_text_fields() == {"field0": "field value"}
+    assert _resolved_field_value_stream(reader).decoded_self is None
+
+
+def test_get_fields__stream_value_preserves_existing_decoded_cache() -> None:
+    """A decoded /V stream cache created before is kept."""
+    reader = _reader_with_stream_text_field(b"field value")
+    value_stream = _resolved_field_value_stream(reader)
+    assert value_stream.get_data() == b"field value"
+    cache = value_stream.decoded_self
+    assert cache is not None
+
+    fields = reader.get_fields()
+
+    assert fields is not None
+    assert fields["field0"]["/V"] == TextStringObject("field value")
+    assert value_stream.decoded_self is cache
+
+
 def test_build_field__checkbox_missing_normal_appearance():
     # A checkbox whose /AP is not a dictionary raises a clean PdfReadError
     # instead of an uncaught KeyError.

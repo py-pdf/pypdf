@@ -1272,6 +1272,37 @@ def test_field__stream_value_without_data() -> None:
     assert _create_field_with_stream_value(b"")["/V"] == TextStringObject("")
 
 
+def test_field__stream_value_does_not_retain_decoded_cache() -> None:
+    """Creating a text field does not retain the decoded /V stream cache."""
+    stream = DecodedStreamObject()
+    stream.set_data(b"text")
+    encoded = stream.flate_encode()
+    field = DictionaryObject({NameObject("/FT"): NameObject("/Tx"), NameObject("/V"): encoded})
+    field.indirect_reference = None
+
+    result = Field(field)
+
+    assert result["/V"] == TextStringObject("text")
+    assert encoded.decoded_self is None
+
+
+def test_field__stream_value_preserves_existing_decoded_cache() -> None:
+    """A decoded /V stream cache created before is kept."""
+    stream = DecodedStreamObject()
+    stream.set_data(b"text")
+    encoded = stream.flate_encode()
+    assert encoded.get_data() == b"text"
+    cache = encoded.decoded_self
+    assert cache is not None
+    field = DictionaryObject({NameObject("/FT"): NameObject("/Tx"), NameObject("/V"): encoded})
+    field.indirect_reference = None
+
+    result = Field(field)
+
+    assert result["/V"] == TextStringObject("text")
+    assert encoded.decoded_self is cache
+
+
 @pytest.mark.parametrize(
     ("fit", "expected"),
     [
