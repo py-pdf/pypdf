@@ -798,7 +798,7 @@ class TextStreamAppearance(BaseStreamAppearance):
 
         # Retrieve field text and selected values
         field_flags = annotation.get_inherited(FieldDictionaryAttributes.Ff, 0)
-        field_type = annotation.get_inherited(FieldDictionaryAttributes.FT, "/Tx")
+        field_type = field.get_inherited(FieldDictionaryAttributes.FT, "/Tx")
         if (
                 field_type == "/Ch" and
                 field_flags & FieldDictionaryAttributes.FfBits.Combo == 0
@@ -868,7 +868,7 @@ class TextStreamAppearance(BaseStreamAppearance):
         is_multiline = False
         if field_flags & FieldDictionaryAttributes.FfBits.Multiline:
             is_multiline = True
-        alignment = annotation.get_inherited("/Q", acro_form.get("/Q", TextAlignment.LEFT))
+        alignment = field.get_inherited("/Q", acro_form.get("/Q", TextAlignment.LEFT))
         border_width = 1
         border_style = BorderStyles.SOLID
         if "/BS" in field:

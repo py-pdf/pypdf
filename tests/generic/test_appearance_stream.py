@@ -807,6 +807,23 @@ def test_text_field_inherits_quadding_from_parent_and_acro_form() -> None:
     assert b"94.336 5.692 Td\n(Hi) Tj" in data_parent
 
 
+def test_split_widget_quadding_and_type_do_not_override_field() -> None:
+    writer, widget = _build_field_hierarchy(
+        parent_entries={
+            NameObject("/FT"): NameObject("/Tx"),
+            NameObject("/T"): TextStringObject("aligned"),
+            NameObject("/Q"): NumberObject(2),
+        },
+        widget_entries={
+            NameObject("/Q"): NumberObject(0),
+            NameObject("/FT"): NameObject("/Ch"),
+        },
+    )
+    writer.update_page_form_field_values(writer.pages[0], {"aligned": "Hi"}, auto_regenerate=False)
+    data = cast(DecodedStreamObject, cast(DictionaryObject, widget["/AP"])["/N"].get_object()).get_data()
+    assert b"186.672 5.692 Td\n(Hi) Tj" in data
+
+
 def test_split_choice_field_inherits_option_and_value_on_flatten() -> None:
     writer, widget = _build_field_hierarchy(
         grandparent_entries={
