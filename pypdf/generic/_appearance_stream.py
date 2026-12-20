@@ -243,8 +243,9 @@ class TextStreamAppearance(BaseStreamAppearance):
                 ))
                 current_line_words = []
                 current_line_width = 0
-        # Estimate total height.
-        estimated_total_height = font_size + (len(wrapped_lines) - 1) * leading_factor * font_size
+        # Estimate total height. The leading factor is derived from the lowest and highest points
+        # of the font's bounding box, so it also covers the descenders of the last line.
+        estimated_total_height = len(wrapped_lines) * leading_factor * font_size
         if estimated_total_height > field_height:
             # Text overflows height; Retry with smaller font size.
             new_font_size = font_size - font_size_step
@@ -349,7 +350,7 @@ class TextStreamAppearance(BaseStreamAppearance):
                         glyph_word = _unicode_to_glyph_id(word, reverse_cmap)
                         line_by_widths_words_glyphs.append(
                             WidthWordGlyphs(
-                                width=font.get_text_width(word) / TEXT_SPACE_TO_GLYPH_SPACE_FACTOR,
+                                width=font.get_text_width(glyph_word) / TEXT_SPACE_TO_GLYPH_SPACE_FACTOR,
                                 word=word,
                                 glyphs=glyph_word
                             )

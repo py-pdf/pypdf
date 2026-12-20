@@ -32,9 +32,17 @@ from dataclasses import dataclass
 from typing import Any
 
 from .._codecs import encoding_dict_from_named_encoding
-from ..generic import DictionaryObject, TextStringObject
+from ..generic import ArrayObject, DictionaryObject, FloatObject, NameObject, NumberObject, TextStringObject
 from ..generic._font import Font, FontDescriptor
-from . import OrientationNotFoundError, _FontState, crlf_space_check, get_display_str, get_text_operands, mult
+from . import (
+    OrientationNotFoundError,
+    _FontState,
+    crlf_space_check,
+    get_display_str,
+    measure_shown_string,
+    mult,
+    orient,
+)
 
 
 def _get_number_operand(operands: list[Any], index: int, default: float) -> float:
@@ -133,9 +141,13 @@ class TextExtraction:
             b"TL": self._handle_tl,
             b"Tf": self._handle_tf,
             b"Td": self._handle_td,
+            b"TD": self._handle_td_with_leading,
             b"Tm": self._handle_tm,
             b"T*": self._handle_t_star,
             b"Tj": self._handle_tj_operation,
+            b"TJ": self._handle_tj_array,
+            b"'": self._handle_move_and_show,
+            b'"': self._handle_move_and_show_with_spacing,
         }
 
     def initialize_extraction(
@@ -254,12 +266,13 @@ class TextExtraction:
         visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None,
         actual_str_size: dict[str, float],
     ) -> tuple[str, bool, dict[str, float]]:
-        text_operands, is_str_operands, advance = get_text_operands(
-            operands,
-            cm_matrix,
-            tm_matrix,
+        if orient(mult(tm_matrix, cm_matrix)) not in orientations:
+            # A string in an orientation that is not extracted adds no text and no width.
+            actual_str_size["str_height"] = font_size
+            return text, rtl_dir, actual_str_size
+        text_operands, is_str_operands, advance = measure_shown_string(
+            operands[0],
             font,
-            orientations,
             font_size,
             self.char_spacing,
             self.word_spacing,
@@ -414,6 +427,15 @@ class TextExtraction:
         self._actual_str_size["str_widths"] = 0.0
         return str_widths
 
+    def _handle_td_with_leading(self, operands: list[Any]) -> None:
+        """Handle TD: move the text position and set the leading (9.4.2)."""
+        if len(operands) < 2:
+            return
+        # A non-numeric ty leaves the leading unchanged, like a non-numeric TL
+        if isinstance(operands[1], (int, float)):
+            self.process_operation(b"TL", [-operands[1]])
+        self.process_operation(b"Td", operands)
+
     def _handle_tm(self, operands: list[Any]) -> float:
         """Handle Tm (Set text matrix) operation - Table 5.5 page 406."""
         try:
@@ -455,3 +477,28 @@ class TextExtraction:
             self._actual_str_size,
         )
         return 0.0  # str_widths will be handled in post-processing
+
+    def _handle_tj_array(self, operands: list[Any]) -> None:
+        """Handle TJ: show strings and the gaps between them (9.4.3)."""
+        if not operands or not isinstance(operands[0], ArrayObject):
+            return
+        for element in operands[0]:
+            # A name is a str too, but not text to show
+            if isinstance(element, (str, bytes)) and not isinstance(element, NameObject):
+                self.process_operation(b"Tj", [element])
+            if isinstance(element, (int, float, NumberObject, FloatObject)):
+                self.process_tj_offset(float(element))
+
+    def _handle_move_and_show(self, operands: list[Any]) -> None:
+        """Handle ': move to the next line and show text (9.4.3)."""
+        self.process_operation(b"T*", [])
+        self.process_operation(b"Tj", operands)
+
+    def _handle_move_and_show_with_spacing(self, operands: list[Any]) -> None:
+        """Handle ": set Tw and Tc, move to the next line, show text (9.4.3)."""
+        if len(operands) < 3:
+            return
+        self.process_operation(b"Tw", [operands[0]])
+        self.process_operation(b"Tc", [operands[1]])
+        self.process_operation(b"T*", [])
+        self.process_operation(b"Tj", operands[2:])

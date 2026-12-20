@@ -231,12 +231,9 @@ def crlf_space_check(
     return text, output, cm_prev, tm_prev, line_span
 
 
-def get_text_operands(
-    operands: list[str | TextStringObject],
-    cm_matrix: list[float],
-    tm_matrix: list[float],
+def measure_shown_string(
+    operand: str | bytes,
     font: Font,
-    orientations: tuple[int, ...],
     font_size: float,
     character_spacing: float,
     word_spacing: float,
@@ -246,11 +243,8 @@ def get_text_operands(
     Get the character codes of a shown string and how far they move the text position.
 
     Args:
-        operands: The operands of the text-showing operator.
-        cm_matrix: The current transformation matrix.
-        tm_matrix: The text matrix.
+        operand: The string of the text-showing operator.
         font: The font used to show the string.
-        orientations: The orientations to extract.
         font_size: The font size Tfs.
         character_spacing: The character spacing Tc.
         word_spacing: The word spacing Tw.
@@ -261,10 +255,6 @@ def get_text_operands(
         operand is a str; and the advance in thousandths of a text space unit.
 
     """
-    m = mult(tm_matrix, cm_matrix)
-    if orient(m) not in orientations or len(operands) == 0:
-        return "", False, 0.0
-    operand = operands[0]
     if not isinstance(operand, str):
         codes = font.decode(operand)
         advance = font.get_advance(
@@ -286,7 +276,7 @@ def get_text_operands(
             word_spacing=word_spacing,
         )
     else:
-        # The " " that process_tj_offset adds for a gap in a TJ array: no code was shown.
+        # The " " that plain mode adds for a gap in a TJ array: no code was shown.
         spacing = 0.0
     return operand, True, (font.get_advance(operand, font_size=font_size) + spacing * 1000) * horizontal_scaling
 

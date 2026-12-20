@@ -72,6 +72,8 @@ class Configuration:
     The maximum allowed number of uncompressed bytes during decompression when using the ``/BrotliDecode`` filter
     (Brotli compression).
     """
+    ascii85_maximum_output_length: int = 75_000_000
+    """The maximum allowed number of decoded bytes when using the ``/ASCII85Decode`` filter."""
 
     flate_maximum_columns: int = 250_000
     """The maximum allowed number of columns when using the ``/FlateDecode`` filter."""
@@ -128,6 +130,9 @@ class Configuration:
     The maximum allowed number of annotations processed per page when merging
     or appending pages.
     """
+
+    articles_maximum_entries: int = 10_000
+    """The maximum allowed number of articles per call."""
 
     embedded_files_maximum_count: int = 1000
     """The maximum allowed number of embedded files."""
