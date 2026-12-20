@@ -1,5 +1,46 @@
 # CHANGELOG
 
+## Version 7.4.2, 2026-12-19
+
+### Security (SEC)
+- Fix typo in upper limit for ASCII85 filter (#4675)
+
+### Bug Fixes (BUG)
+- Include font descent when auto-sizing multi-line form fields (#4630)
+- Find the fonts of a page in layout mode as in plain mode (#4620)
+
+[Full Changelog](https://github.com/py-pdf/pypdf/compare/7.4.1...7.4.2)
+
+## Version 7.4.1, 2026-12-17
+
+### Security (SEC)
+- Limit memory for ASCII85 filter (#4661)
+- Avoid retaining decoded_self for XObject images and XMP streams (#4637)
+
+### Performance Improvements (PI)
+- Look up generation numbers once when cloning in incremental mode (#4624)s
+
+[Full Changelog](https://github.com/py-pdf/pypdf/compare/7.4.0...7.4.1)
+
+## Version 7.4.0, 2026-12-14
+
+### Security (SEC)
+- Avoid storing EncodedStreamObject data for text extraction (#4635)
+- Limit amount of allowed articles (#4634)
+
+### New Features (ENH)
+- Load image content lazily (#4614)
+
+### Bug Fixes (BUG)
+- Measure multiline form text using glyph widths (#4629)
+- Decode image masks without BitsPerComponent (#4590)
+- Apply /Predictor when decoding /LZWDecode streams (#4307)
+
+### Maintenance (MAINT)
+- Measure shown strings in one Font method for both modes (#4608)
+s
+[Full Changelog](https://github.com/py-pdf/pypdf/compare/7.3.1...7.4.0)
+
 ## Version 7.3.1, 2026-12-08
 
 ### Security (SEC)

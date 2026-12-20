@@ -25,6 +25,7 @@ from pypdf.generic import (
 )
 from pypdf.generic._appearance_stream import (
     HAS_RTL_SUPPORT,
+    TEXT_SPACE_TO_GLYPH_SPACE_FACTOR,
     BaseStreamAppearance,
     BaseStreamConfig,
     TextStreamAppearance,
@@ -141,6 +142,18 @@ Option D
         layout=layout, text=text, font_size=font_size, is_multiline=is_multiline
     )
     assert b"OneWord" in appearance_stream.get_data()
+
+    # Test that we use glyph widths in scale_text. The following fits on one line
+    # under that condition.
+    layout.rectangle = RectangleObject((0, 0, 100, 24))
+    font_size = 0.0
+    text = "أهلاً بكم في pypdf!"
+    is_multiline = True
+    appearance_stream = TextStreamAppearance(
+        layout=layout, text=text, font_size=font_size, is_multiline=is_multiline
+    )
+    assert appearance_stream.get_data().count(b" Tj") == 1
+
 
 @pytest.mark.skipif(
     not HAS_RTL_SUPPORT or not HAS_FONTTOOLS,
@@ -735,3 +748,25 @@ def test_text_stream_appearance_highlights_selected_options() -> None:
         b"BT\n"
     )
     assert b" re\n" not in data.split(b"BT\n", 1)[1]
+
+
+def test_scale_text__multiline_descenders_stay_inside_field() -> None:
+    """
+    Auto-sized multiline text keeps the descenders of the last line inside the field.
+
+    Regression test for #4627.
+    """
+    height = 60
+    text = ("The quick brown fox jumps over the lazy dog, piggy. " * 5)[:250]
+    appearance_stream = TextStreamAppearance(
+        layout=BaseStreamConfig(rectangle=RectangleObject((0, 0, 295, height)), border_width=0),
+        text=text,
+        is_multiline=True,
+    )
+    stream_data = appearance_stream.get_data().decode("latin-1")
+    font_size = float(cast(re.Match[str], re.search(r"^/Helv\s+(\S+)\s+Tf\b", stream_data, re.MULTILINE)).group(1))
+    last_baseline = sum(float(y) for y in re.findall(r"^\d+\s+(\S+)\s+Td$", stream_data, re.MULTILINE))
+    # Bottom of the font bounding box (bbox[1]) of Helvetica in CORE_FONT_METRICS; Helvetica is the fallback font.
+    helvetica_bbox_bottom = -225
+    assert last_baseline + helvetica_bbox_bottom * font_size / TEXT_SPACE_TO_GLYPH_SPACE_FACTOR >= 0
+    assert font_size == pytest.approx(10.4)

@@ -10,6 +10,7 @@ from pypdf._cmap import (
     __parse_bfrange__decode,
     _check_token_length,
     _derive_encoding_from_cff_type1_font_file,
+    _derive_encoding_from_type1_font_file,
     _parse_encoding,
     _parse_encoding_from_embedded_font,
     get_encoding,
@@ -19,6 +20,7 @@ from pypdf._cmap import (
 )
 from pypdf._codecs import charset_encoding
 from pypdf.errors import LimitReachedError
+from pypdf.filters import FlateDecode
 from pypdf.generic import (
     ArrayObject,
     BooleanObject,
@@ -1252,6 +1254,58 @@ def test_get_encoding__to_unicode_stream_with_str_data() -> None:
     font = DictionaryObject({NameObject("/ToUnicode"): to_unicode})
     _, map_dict = get_encoding(font)
     assert map_dict["\x01"] == "A"
+
+
+def _create_flate_stream(data: bytes) -> EncodedStreamObject:
+    stream = EncodedStreamObject()
+    stream[NameObject("/Filter")] = NameObject("/FlateDecode")
+    stream._data = FlateDecode.encode(data)
+    return stream
+
+
+def test_prepare_cm__does_not_retain_decoded_to_unicode_stream() -> None:
+    """Reading a /ToUnicode CMap does not keep its decoded data cached."""
+    to_unicode = _create_flate_stream(b"beginbfchar\n<01> <0041>\nendbfchar")
+    font = DictionaryObject({NameObject("/ToUnicode"): to_unicode})
+
+    _, map_dict = get_encoding(font)
+    assert map_dict["\x01"] == "A"
+    assert to_unicode.decoded_self is None
+
+
+def test_prepare_cm__preserves_existing_decoded_cache() -> None:
+    """A decoded cache of a /ToUnicode CMap created before is kept."""
+    to_unicode = _create_flate_stream(b"beginbfchar\n<01> <0041>\nendbfchar")
+    to_unicode.get_data()
+    cache = to_unicode.decoded_self
+    assert cache is not None
+    font = DictionaryObject({NameObject("/ToUnicode"): to_unicode})
+
+    _, map_dict = get_encoding(font)
+    assert map_dict["\x01"] == "A"
+    assert to_unicode.decoded_self is cache
+
+
+def test_parse_encoding_from_embedded_font__does_not_retain_decoded_font_file() -> None:
+    """Deriving the encoding from an embedded Type1 font program does not keep its decoded data cached."""
+    font_file = _create_flate_stream(b"/Encoding 256 array\ndup 65 /B put\ndup 66 /A put\nreadonly def\neexec\n")
+    font_dictionary = DictionaryObject(
+        {
+            NameObject("/FontDescriptor"): DictionaryObject({NameObject("/FontFile"): font_file}),
+        }
+    )
+
+    with mock.patch(
+        "pypdf._cmap._derive_encoding_from_type1_font_file",
+        wraps=_derive_encoding_from_type1_font_file,
+    ) as parse:
+        assert _parse_encoding_from_embedded_font(font_dictionary) == {65: "B", 66: "A"}
+        assert font_file.decoded_self is None
+
+        # The parsed encoding is still reused for the same font program.
+        assert _parse_encoding_from_embedded_font(font_dictionary) == {65: "B", 66: "A"}
+        assert font_file.decoded_self is None
+        assert parse.call_count == 1
 
 
 @pytest.mark.parametrize(
