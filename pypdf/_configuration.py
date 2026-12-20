@@ -142,6 +142,9 @@ class Configuration:
     xform_maximum_invocations_per_extraction: int = 5_000
     """The maximum allowed number of ``/XObject`` forms per page during text extraction."""
 
+    layout_mode_maximum_output_length: int = 10_000_000
+    """The maximum allowed output length in characters per page for layout-mode text extraction."""
+
     xfa_decoding_work_maximum_length: int = 300_000_000
     """The maximum allowed accumulated decoding work in bytes for the XFA form."""
 

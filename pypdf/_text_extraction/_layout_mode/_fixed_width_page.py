@@ -1,12 +1,15 @@
 """Extract PDF text preserving the layout of the source PDF"""
 
 from collections.abc import Iterator
+from dataclasses import dataclass
 from itertools import groupby
 from math import ceil
 from pathlib import Path
 from typing import Any, Literal, TypedDict
 
+from ..._configuration import get_configuration
 from ..._utils import logger_warning
+from ...errors import LimitReachedError
 from ...generic import ArrayObject
 from ...generic._font import Font
 from .. import LAYOUT_NEW_BT_GROUP_SPACE_WIDTHS
@@ -15,6 +18,21 @@ from ._text_state_params import TextStateParams
 
 WHITESPACE_LIMIT = 10_000
 NEWLINE_LIMIT = 1_000
+
+
+@dataclass
+class _LayoutOutputBudget:
+    """Shared mutable budget for limiting total layout-mode text output length."""
+
+    remaining_length: int
+
+    def consume(self, amount: int) -> None:
+        """Deduct ``amount`` characters from the remaining budget or raise ``LimitReachedError``."""
+        if amount > self.remaining_length:
+            raise LimitReachedError(
+                "Layout mode text output exceeds maximum allowed length."
+            )
+        self.remaining_length -= amount
 
 
 class BTGroup(TypedDict):
@@ -108,6 +126,77 @@ def bt_group(tj_op: TextStateParams, rendered_text: str, displaced_tx: float) ->
     )
 
 
+def _build_bt_groups(
+    tj_ops: list[TextStateParams],
+    strip_rotated: bool,
+    output_budget: _LayoutOutputBudget,
+) -> list[BTGroup]:
+    """Assemble text show operations into BTGroup entries with linear string building and output budgeting."""
+    bt_groups: list[BTGroup] = []
+    _text_parts: list[str] = []
+    bt_idx = 0  # idx of first tj in this bt group
+    last_displaced_tx = tj_ops[bt_idx].displaced_tx
+    last_ty = tj_ops[bt_idx].ty
+    for _idx, _tj in enumerate(tj_ops):  # ... build text from new Tj operators
+        if strip_rotated and _tj.rotated:
+            continue
+        if not _tj.font.interpretable:  # generates warning
+            continue
+        # if the y position of the text is greater than the font height, assume
+        # the text is on a new line and start a new group
+        if abs(_tj.ty - last_ty) > _tj.font_height:
+            _text = "".join(_text_parts)
+            if _text.strip():
+                bt_groups.append(bt_group(tj_ops[bt_idx], _text, last_displaced_tx))
+            bt_idx = _idx
+            _text_parts = []
+
+        # if the x position of the text is less than the last x position by
+        # more than 5 spaces widths, assume the text order should be flipped
+        # and start a new group
+        if (
+            last_displaced_tx - _tj.tx
+            > _tj.space_tx * LAYOUT_NEW_BT_GROUP_SPACE_WIDTHS
+        ):
+            _text = "".join(_text_parts)
+            if _text.strip():
+                bt_groups.append(bt_group(tj_ops[bt_idx], _text, last_displaced_tx))
+            bt_idx = _idx
+            last_displaced_tx = _tj.displaced_tx
+            _text_parts = []
+
+        # calculate excess x translation based on ending tx of previous Tj.
+        # multiply by bool (_idx != bt_idx) to ensure spaces aren't double
+        # applied to the first tj of a BTGroup in fixed_width_page().
+        excess_tx = round(_tj.tx - last_displaced_tx, 3) * (_idx != bt_idx)
+        # space_tx is measured in text space, while excess_tx is measured
+        # in page-space x coordinates. Convert the space width using the
+        # effective horizontal transform. This matters for PDFs that use
+        # Tf 1 and put the font size in Tm (e.g. Illustrator/InDesign/Figma).
+        # The backward-jump test above stays on text-space space_tx:
+        # scaling it splits same-line runs when a CTM scale < 1 makes
+        # 5 page-space widths tiny (resources/toy.pdf).
+        page_space_tx = _tj.space_tx * abs(_tj.transform[0])
+        # page_space_tx is 0 when Tz, font_size, or the horizontal scale is 0.
+        spaces = round(excess_tx / page_space_tx) if excess_tx > 0 and page_space_tx else 0
+        if spaces > WHITESPACE_LIMIT:
+            logger_warning(
+                "Limiting excessive whitespace from %(actual)d to %(limit)d characters.",
+                actual=spaces, limit=WHITESPACE_LIMIT, source=__name__
+            )
+            spaces = WHITESPACE_LIMIT
+        output_budget.consume(spaces + len(_tj.text))
+        if spaces:
+            _text_parts.append(" " * spaces)
+        _text_parts.append(_tj.text)
+
+        last_ty = _tj.ty
+        last_displaced_tx = _tj.displaced_tx
+    if _text := "".join(_text_parts):
+        bt_groups.append(bt_group(tj_ops[bt_idx], _text, last_displaced_tx))
+    return bt_groups
+
+
 def _show_text_operand(
     operands: list[Any], index: int, text_state_mgr: TextStateManager, tj_ops: list[TextStateParams]
 ) -> None:
@@ -122,6 +211,8 @@ def recurse_to_target_op(
     end_target: Literal[b"Q", b"ET"],
     fonts: dict[str, Font],
     strip_rotated: bool = True,
+    *,
+    output_budget: _LayoutOutputBudget | None = None,
 ) -> tuple[list[BTGroup], list[TextStateParams]]:
     """
     Recurse operators between BT/ET and/or q/Q operators managing the transform
@@ -132,11 +223,17 @@ def recurse_to_target_op(
         text_state_mgr: a TextStateManager instance
         end_target: Either b"Q" (ends b"q" op) or b"ET" (ends b"BT" op)
         fonts: the fonts of the page resources, keyed by font name
+        output_budget: optional shared output length budget
 
     Returns:
         tuple: list of BTGroup dicts + list of TextStateParams dataclass instances.
 
     """
+    if output_budget is None:
+        output_budget = _LayoutOutputBudget(
+            get_configuration().layout_mode_maximum_output_length
+        )
+
     # 1 entry per line of text rendered within each BT/ET operation.
     bt_groups: list[BTGroup] = []
 
@@ -155,74 +252,17 @@ def recurse_to_target_op(
             if op == b"ET":
                 if not tj_ops:
                     return bt_groups, tj_ops
-                _text = ""
-                bt_idx = 0  # idx of first tj in this bt group
-                last_displaced_tx = tj_ops[bt_idx].displaced_tx
-                last_ty = tj_ops[bt_idx].ty
-                for _idx, _tj in enumerate(
-                    tj_ops
-                ):  # ... build text from new Tj operators
-                    if strip_rotated and _tj.rotated:
-                        continue
-                    if not _tj.font.interpretable:  # generates warning
-                        continue
-                    # if the y position of the text is greater than the font height, assume
-                    # the text is on a new line and start a new group
-                    if abs(_tj.ty - last_ty) > _tj.font_height:
-                        if _text.strip():
-                            bt_groups.append(
-                                bt_group(tj_ops[bt_idx], _text, last_displaced_tx)
-                            )
-                        bt_idx = _idx
-                        _text = ""
-
-                    # if the x position of the text is less than the last x position by
-                    # more than 5 spaces widths, assume the text order should be flipped
-                    # and start a new group
-                    if (
-                        last_displaced_tx - _tj.tx
-                        > _tj.space_tx * LAYOUT_NEW_BT_GROUP_SPACE_WIDTHS
-                    ):
-                        if _text.strip():
-                            bt_groups.append(
-                                bt_group(tj_ops[bt_idx], _text, last_displaced_tx)
-                            )
-                        bt_idx = _idx
-                        last_displaced_tx = _tj.displaced_tx
-                        _text = ""
-
-                    # calculate excess x translation based on ending tx of previous Tj.
-                    # multiply by bool (_idx != bt_idx) to ensure spaces aren't double
-                    # applied to the first tj of a BTGroup in fixed_width_page().
-                    excess_tx = round(_tj.tx - last_displaced_tx, 3) * (_idx != bt_idx)
-                    # space_tx is measured in text space, while excess_tx is measured
-                    # in page-space x coordinates. Convert the space width using the
-                    # effective horizontal transform. This matters for PDFs that use
-                    # Tf 1 and put the font size in Tm (e.g. Illustrator/InDesign/Figma).
-                    # The backward-jump test above stays on text-space space_tx:
-                    # scaling it splits same-line runs when a CTM scale < 1 makes
-                    # 5 page-space widths tiny (resources/toy.pdf).
-                    page_space_tx = _tj.space_tx * abs(_tj.transform[0])
-                    # page_space_tx is 0 when Tz, font_size, or the horizontal scale is 0.
-                    spaces = round(excess_tx / page_space_tx) if excess_tx > 0 and page_space_tx else 0
-                    if spaces > WHITESPACE_LIMIT:
-                        logger_warning(
-                            "Limiting excessive whitespace from %(actual)d to %(limit)d characters.",
-                            actual=spaces, limit=WHITESPACE_LIMIT, source=__name__
-                        )
-                        spaces = WHITESPACE_LIMIT
-                    new_text = f'{" " * spaces}{_tj.text}'
-
-                    last_ty = _tj.ty
-                    _text = f"{_text}{new_text}"
-                    last_displaced_tx = _tj.displaced_tx
-                if _text:
-                    bt_groups.append(bt_group(tj_ops[bt_idx], _text, last_displaced_tx))
+                bt_groups.extend(_build_bt_groups(tj_ops, strip_rotated, output_budget))
                 text_state_mgr.reset_tm()
             break
         if op == b"q" or (op == b"BT" and end_target == b"Q"):
             bts, tjs = recurse_to_target_op(
-                ops, text_state_mgr, b"ET" if op == b"BT" else b"Q", fonts, strip_rotated
+                ops,
+                text_state_mgr,
+                b"ET" if op == b"BT" else b"Q",
+                fonts,
+                strip_rotated,
+                output_budget=output_budget,
             )
             bt_groups.extend(bts)
             tj_ops.extend(tjs)
@@ -346,12 +386,20 @@ def text_show_operations(
 
     """
     state_mgr = TextStateManager()  # transformation stack manager
+    output_budget = _LayoutOutputBudget(
+        get_configuration().layout_mode_maximum_output_length
+    )
     bt_groups: list[BTGroup] = []  # BT operator dict
     tj_ops: list[TextStateParams] = []  # Tj/TJ operator data
     for operands, op in ops:
         if op in (b"BT", b"q"):
             bts, tjs = recurse_to_target_op(
-                ops, state_mgr, b"ET" if op == b"BT" else b"Q", fonts, strip_rotated
+                ops,
+                state_mgr,
+                b"ET" if op == b"BT" else b"Q",
+                fonts,
+                strip_rotated,
+                output_budget=output_budget,
             )
             bt_groups.extend(bts)
             tj_ops.extend(tjs)
@@ -435,6 +483,9 @@ def fixed_width_page(
             layout in the source pdf.
 
     """
+    output_budget = _LayoutOutputBudget(
+        get_configuration().layout_mode_maximum_output_length
+    )
     lines: list[str] = []
     last_y_coord = 0
     table = str.maketrans(dict.fromkeys(range(14, 32), " "))
@@ -450,7 +501,9 @@ def fixed_width_page(
                     actual=blank_lines, limit=NEWLINE_LIMIT, source=__name__
                 )
                 blank_lines = NEWLINE_LIMIT
-            lines.extend([""] * blank_lines)
+            if blank_lines > 0:
+                output_budget.consume(blank_lines)
+                lines.append("\n" * (blank_lines - 1))
 
         line_parts = []  # It uses a list to construct the line, avoiding string concatenation.
         current_len = 0  # Track the size with int instead of len(str) overhead.
@@ -467,18 +520,22 @@ def fixed_width_page(
                         actual=needed_spaces, limit=WHITESPACE_LIMIT, source=__name__
                     )
                     needed_spaces = WHITESPACE_LIMIT
+                output_budget.consume(needed_spaces)
                 padding = " " * needed_spaces
                 line_parts.append(padding)
                 current_len += needed_spaces
 
             raw_text = bt_op["text"]
             text = raw_text.translate(table)
+            output_budget.consume(len(text))
             line_parts.append(text)
             current_len += len(text)
             last_disp = bt_op["displaced_tx"]
 
         full_line = "".join(line_parts).rstrip()
         if full_line.strip() or (space_vertically and lines):
+            if lines:
+                output_budget.consume(1)
             lines.append(full_line)
 
         last_y_coord = y_coord
