@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797703116741,
+  "lastUpdate": 1797846145310,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -137879,6 +137879,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0793019031249157",
             "extra": "mean: 676.4021506000063 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "metsw24@gmail.com",
+            "name": "metsw24-max",
+            "username": "metsw24-max"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "c38cdd44e20f0c31bc0b31af38a291da3f3f2662",
+          "message": "BUG: Flag two-dimensional encoding when decoding CCITT Group 3 data (#4628)\n\nCCITTFaxDecode.decode wraps the raw CCITT data in a generated TIFF header\nand leaves the decoding to Pillow, but it never writes the T4Options field.\nFor /K greater than zero the data uses the mixed one- and two-dimensional\nGroup 3 encoding, which TIFF signals with bit 0 of that field, so the data\nwas read back as purely one-dimensional and page.images returned a\ndifferent image without any warning.\n\nWrite the field in the header, holding bit 0 for /K greater than zero, and\nuse T6Options for Group 4 so that the tag stays valid for that compression.",
+          "timestamp": "2026-12-21T10:40:52+01:00",
+          "tree_id": "753b72cb733e78bbc7440779662babf4fbe1e492",
+          "url": "https://github.com/py-pdf/pypdf/commit/c38cdd44e20f0c31bc0b31af38a291da3f3f2662"
+        },
+        "date": 1797846134605,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 17.2109436753761,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00512936132937067",
+            "extra": "mean: 58.10256653333378 msec\nrounds: 15"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 31.578090123869146,
+            "unit": "iter/sec",
+            "range": "stddev: 0.015479162508100228",
+            "extra": "mean: 31.66752631578954 msec\nrounds: 38"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.6744105552035927,
+            "unit": "iter/sec",
+            "range": "stddev: 0.02526635122678572",
+            "extra": "mean: 1.4827763181999984 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 42.21071741564759,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0008940690950508324",
+            "extra": "mean: 23.690665812500455 msec\nrounds: 32"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.2502962800117459,
+            "unit": "iter/sec",
+            "range": "stddev: 0.04187839782822361",
+            "extra": "mean: 3.9952651312 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 2.772631479544759,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01539575919977217",
+            "extra": "mean: 360.66819819999694 msec\nrounds: 5"
           }
         ]
       }
