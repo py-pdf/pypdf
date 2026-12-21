@@ -1336,10 +1336,16 @@ class PageObject(DictionaryObject):
         old_contents = self.get(PageAttributes.CONTENTS, None)
         if old_contents is not None:
             old_contents = old_contents.get_object()
+        # PdfWriter.compress_identical_objects() may have made a content stream shared
+        # with the /Contents of another page, which ISO 32000-2:2020, 7.8.2 allows.
+        # Releasing such a stream here would drop that page's content.
+        merged = writer._merged_objects
         if isinstance(old_contents, ArrayObject):
             for reference in old_contents:
                 if not isinstance(reference, IndirectObject):
                     # Direct objects are not part of the writer's object list.
+                    continue
+                if reference.idnum in merged:
                     continue
                 writer._replace_object(indirect_reference=reference, obj=NullObject())
 
@@ -1351,7 +1357,8 @@ class PageObject(DictionaryObject):
                 return
             contents_reference = self[PageAttributes.CONTENTS].indirect_reference
             assert contents_reference is not None, "mypy"
-            writer._replace_object(indirect_reference=contents_reference, obj=NullObject())
+            if contents_reference.idnum not in merged:
+                writer._replace_object(indirect_reference=contents_reference, obj=NullObject())
             del self[PageAttributes.CONTENTS]
         elif not hasattr(self.get(PageAttributes.CONTENTS, None), "indirect_reference"):
             assert content is not None, "mypy"

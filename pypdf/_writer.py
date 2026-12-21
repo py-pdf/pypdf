@@ -371,6 +371,12 @@ class PdfWriter(PdfDocCommon):
         This is used for compression.
         """
 
+        self._merged_objects: set[int] = set()
+        """
+        Numbers of the objects which compress_identical_objects() made shared.
+        These have several referrers and thus must not be released by one of them.
+        """
+
         self._id_translated = {}
 
         self._info_obj: PdfObject | None
@@ -1917,6 +1923,7 @@ class PdfWriter(PdfDocCommon):
 
         # generate the dict converting others to 1st
         cnv = {v[0]: v[1] for v in self._idnum_hash.values() if len(v[1]) > 0}
+        self._merged_objects = {reference.idnum for reference in cnv}
         cnv_rev: dict[IndirectObject, IndirectObject] = {}
         for k, v in cnv.items():
             cnv_rev.update(zip(v, (k,) * len(v), strict=True))

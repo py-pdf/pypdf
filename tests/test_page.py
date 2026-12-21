@@ -456,6 +456,64 @@ def test_compress_content_streams_releases_replaced_streams():
     )
 
 
+def _content_stream(data: bytes) -> DecodedStreamObject:
+    stream = DecodedStreamObject()
+    stream.set_data(data)
+    return stream
+
+
+def test_replace_contents_keeps_shared_content_streams():
+    """A content stream which deduplication shared between pages must survive. See #4111."""
+    # The first element of the `/Contents` array is byte-identical on every page,
+    # the second one is not.
+    writer = PdfWriter()
+    for index in range(3):
+        page = writer.add_blank_page(width=595, height=842)
+        page[NameObject(PageAttributes.CONTENTS)] = ArrayObject([
+            writer._add_object(_content_stream(b"q\n")),
+            writer._add_object(_content_stream(b"0 0 %d 10 re f\nQ\n" % (10 + index))),
+        ])
+    source = BytesIO()
+    writer.write(source)
+
+    writer = PdfWriter(clone_from=BytesIO(source.getvalue()))
+    writer.compress_identical_objects()
+    assert len({page[PageAttributes.CONTENTS][0].idnum for page in writer.pages}) == 1
+
+    for page in writer.pages:
+        page.compress_content_streams()
+    output = BytesIO()
+    writer.write(output)
+
+    reader = PdfReader(output)
+    for index, page in enumerate(reader.pages):
+        contents = ContentStream(page[PageAttributes.CONTENTS].get_object(), reader)
+        assert contents.get_data() == b"q\n0 0 %d 10 re f\nQ\n" % (10 + index)
+
+
+def test_replace_contents_with_none_keeps_shared_content_stream():
+    """Dropping the contents of one page must not drop them for a page sharing them. See #4111."""
+    writer = PdfWriter()
+    for _ in range(2):
+        page = writer.add_blank_page(width=595, height=842)
+        # The single content stream is identical on both pages.
+        page[NameObject(PageAttributes.CONTENTS)] = writer._add_object(
+            _content_stream(b"0 0 100 100 re f\n")
+        )
+    source = BytesIO()
+    writer.write(source)
+
+    writer = PdfWriter(clone_from=BytesIO(source.getvalue()))
+    writer.compress_identical_objects()
+    assert len({page.raw_get(PageAttributes.CONTENTS).idnum for page in writer.pages}) == 1
+
+    writer.pages[0].replace_contents(None)
+
+    assert PageAttributes.CONTENTS not in writer.pages[0]
+    contents = writer.pages[1][PageAttributes.CONTENTS]
+    assert ContentStream(contents, writer).get_data() == b"0 0 100 100 re f\n"
+
+
 def test_replace_contents_skips_direct_array_entries():
     """Entries of a `/Contents` array which are not indirect references must be skipped.
 
