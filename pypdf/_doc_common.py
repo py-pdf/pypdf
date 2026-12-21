@@ -1739,7 +1739,7 @@ class PdfDocCommon(ABC):
                 continue
             assert field is not None, "mypy"
 
-            decoded_data = field.get_data()
+            decoded_data = field._get_data_without_caching()
             accumulated_length += len(decoded_data)
 
             if accumulated_length > decoding_work_maximum_length:
