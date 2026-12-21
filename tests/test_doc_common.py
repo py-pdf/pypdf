@@ -2507,3 +2507,23 @@ def test_named_destinations__names_limit(key: str) -> None:
             match=r"^Maximum named destination entry limit exceeded: 4 > 2\.$",
     ):
         _ = writer.named_destinations
+
+
+def test_get_fields__direct_dictionary_fields() -> None:
+    """Direct DictionaryObject entries in /AcroForm /Fields should not crash get_fields()."""
+    reader = PdfReader(RESOURCE_ROOT / "FormTestFromOo.pdf")
+    expected = reader.get_fields()
+    assert expected is not None
+
+    acro_form = reader.root_object["/AcroForm"]
+    assert isinstance(acro_form, DictionaryObject)
+    raw_fields = acro_form["/Fields"]
+    assert isinstance(raw_fields, ArrayObject)
+    acro_form[NameObject("/Fields")] = ArrayObject(
+        DictionaryObject(field.get_object()) for field in raw_fields
+    )
+
+    fields = reader.get_fields()
+    assert fields == expected
+    assert fields is not None
+    assert all(field.indirect_reference is None for field in fields.values())
