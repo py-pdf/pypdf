@@ -40,7 +40,7 @@ from pypdf.generic import (
     StreamObject,
     TextStringObject,
 )
-from pypdf.generic._font import Font, FontDescriptor
+from pypdf.generic._font import HAS_FONTTOOLS, Font, FontDescriptor
 
 from . import RESOURCE_ROOT, get_data_from_url
 from .test_text_extraction import _page_with_helvetica
@@ -1464,6 +1464,7 @@ def _build_symbolic_truetype_font(
     return buffer.getvalue()
 
 
+@pytest.mark.skipif(not HAS_FONTTOOLS, reason="Requires fontTools")
 def test__derive_encoding_from_truetype_font_file__standard_macintosh_glyph_order() -> None:
     """Check that a (1, 0) CMap in standard Macintosh glyph order is read as Mac OS Roman.
 
@@ -1483,6 +1484,7 @@ def test__derive_encoding_from_truetype_font_file__standard_macintosh_glyph_orde
     }
 
 
+@pytest.mark.skipif(not HAS_FONTTOOLS, reason="Requires fontTools")
 def test__derive_encoding_from_truetype_font_file__renumbered_glyphs_are_not_mac_roman() -> None:
     """Check that a (1, 0) CMap with renumbered glyphs is not read as Mac OS Roman.
 
@@ -1509,6 +1511,7 @@ def test__derive_encoding_from_truetype_font_file__renumbered_glyphs_are_not_mac
     assert 0xDF not in encoding
 
 
+@pytest.mark.skipif(not HAS_FONTTOOLS, reason="Requires fontTools")
 def test__derive_encoding_from_truetype_font_file__renumbered_glyphs_windows_symbol() -> None:
     """Check that a (3, 0) CMap with renumbered glyphs is read as WinAnsi, not as Mac OS Roman.
 
@@ -1524,6 +1527,7 @@ def test__derive_encoding_from_truetype_font_file__renumbered_glyphs_windows_sym
     assert _derive_encoding_from_truetype_font_file(font_data) == {0xC7: "Ç", 0xFC: "ü"}
 
 
+@pytest.mark.skipif(not HAS_FONTTOOLS, reason="Requires fontTools")
 def test__derive_encoding_from_truetype_font_file__windows_symbol_macintosh_glyph_order() -> None:
     """Check that a (3, 0) CMap of a font in standard Macintosh order is read as Mac OS Roman.
 
