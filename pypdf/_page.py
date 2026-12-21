@@ -2071,29 +2071,7 @@ class PageObject(DictionaryObject):
         for operands, operator in content.operations:
             if visitor_operand_before is not None:
                 visitor_operand_before(operator, operands, extractor.cm_matrix, extractor.tm_matrix)
-            # Multiple operators are handled here
-            if operator == b"'":
-                extractor.process_operation(b"T*", [])
-                extractor.process_operation(b"Tj", operands)
-            elif operator == b'"' and len(operands) >= 3:
-                extractor.process_operation(b"Tw", [operands[0]])
-                extractor.process_operation(b"Tc", [operands[1]])
-                extractor.process_operation(b"T*", [])
-                extractor.process_operation(b"Tj", operands[2:])
-            elif operator == b"TJ":
-                if operands and isinstance(operands[0], ArrayObject):
-                    for op in operands[0]:
-                        # A name is a str too, but not text to show
-                        if isinstance(op, (str, bytes)) and not isinstance(op, NameObject):
-                            extractor.process_operation(b"Tj", [op])
-                        if isinstance(op, (int, float, NumberObject, FloatObject)):
-                            extractor.process_tj_offset(float(op))
-            elif operator == b"TD" and len(operands) >= 2:
-                # a non-numeric ty leaves the leading unchanged, like a non-numeric TL
-                if isinstance(operands[1], (int, float)):
-                    extractor.process_operation(b"TL", [-operands[1]])
-                extractor.process_operation(b"Td", operands)
-            elif operator == b"Do" and operands:
+            if operator == b"Do" and operands:
                 extractor.output += extractor.text
                 if visitor_text is not None:
                     visitor_text(

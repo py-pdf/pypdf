@@ -48,6 +48,17 @@ If you plan to use image extraction, you need Pillow:
 pip install pypdf[image]
 ```
 
+If you plan to use fonts embedded in PDF files, for example for text extraction
+or form filling, you need [fontTools](https://github.com/fonttools/fonttools):
+
+```
+pip install pypdf[fonts]
+```
+
+The `fonts` extra does not pin a fontTools version. See the
+[security page](security.md#dependencies) for notes on keeping your
+dependencies up to date.
+
 For JBIG2 support, you need to install a global OS-level package as well:
 [`jbig2dec`](https://github.com/ArtifexSoftware/jbig2dec) The installation procedure
 depends on our operating system. For Ubuntu, use the following, for example:

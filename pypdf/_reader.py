@@ -469,7 +469,8 @@ class PdfReader(PdfDocCommon):
             # Parse ALL objects in this stream in one pass and cache them.
             # This avoids O(N²) behavior when many objects from the same stream
             # are resolved individually (each call would re-parse the header).
-            stream_data = BytesIO(obj_stm.get_data())
+            # The parsed objects are cached, so the decoded data is not needed again.
+            stream_data = BytesIO(obj_stm._get_data_without_caching())
             n_value = obj_stm.get("/N")
             first_value = obj_stm.get("/First")
             if not isinstance(n_value, NumberObject) or not isinstance(
