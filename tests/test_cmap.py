@@ -1294,7 +1294,7 @@ def test_prepare_cm__rejects_oversized_structure_before_expand() -> None:
         prepare_cm(font)
 
 
-def test__derive_encoding_from_truetype_font_file(caplog: pytest.LogCaptureFixture):
+def test_derive_encoding_from_truetype_font_file(caplog: pytest.LogCaptureFixture):
     pdf_path = RESOURCE_ROOT / "issue-4591.pdf"
     reader = PdfReader(pdf_path)
     text = reader.pages[0].extract_text()
