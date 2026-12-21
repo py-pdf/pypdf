@@ -18,6 +18,7 @@ from pypdf.errors import DeprecationError, LimitReachedError, PdfReadError
 from pypdf.filters import FlateDecode
 from pypdf.generic import (
     ArrayObject,
+    BooleanObject,
     ContentStream,
     DecodedStreamObject,
     Destination,
@@ -1577,7 +1578,7 @@ def test_outline__reads_a_well_formed_outline():
     ]
 
 
-def _generate_reader_with_outline_action(action: DictionaryObject) -> PdfReader:
+def _generate_reader_with_outline_action(action: PdfObject) -> PdfReader:
     """A reader whose single outline item carries the given /A action."""
     writer = PdfWriter()
     writer.add_blank_page(width=72, height=72)
@@ -1630,6 +1631,42 @@ def test_outline__goto_action_without_d_strict():
 
     with pytest.raises(PdfReadError, match="Outline Action Missing /D attribute"):
         _ = reader.outline
+
+
+NON_DICTIONARY_ACTIONS = [
+    pytest.param(NumberObject(7), id="number"),
+    pytest.param(BooleanObject(True), id="boolean"),
+    pytest.param(NameObject("/Separation"), id="name-containing-/S"),
+    pytest.param(ArrayObject([NumberObject(0)]), id="array"),
+]
+
+
+@pytest.mark.parametrize("action", NON_DICTIONARY_ACTIONS)
+def test_outline__non_dictionary_action(action, caplog):
+    """A non-dictionary /A must be ignored instead of raising TypeError."""
+    outline = _generate_reader_with_outline_action(action).outline
+
+    assert [item.title for item in outline] == ["Item"]
+    assert "Ignoring non-dictionary outline action" in caplog.text
+
+
+@pytest.mark.parametrize("action", NON_DICTIONARY_ACTIONS)
+def test_outline__non_dictionary_action__strict(action):
+    reader = _generate_reader_with_outline_action(action)
+    reader.strict = True
+
+    with pytest.raises(PdfReadError, match="Outline Action is not a dictionary"):
+        _ = reader.outline
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_outline__null_action(strict, caplog):
+    """A null /A is equivalent to a missing one."""
+    reader = _generate_reader_with_outline_action(NullObject())
+    reader.strict = strict
+
+    assert [item.title for item in reader.outline] == ["Item"]
+    assert "outline action" not in caplog.text
 
 
 @pytest.mark.parametrize(
