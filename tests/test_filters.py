@@ -1035,6 +1035,34 @@ def test_brotli_decode_stream_data():
     assert decode_stream_data(stream) == original
 
 
+@pytest.mark.samples
+def test_brotli_decode_image_predictor_matches_flate():
+    """
+    Regression test for issue #4384 using ``033-brotli-predictors/brotli-predictors.pdf``
+    from ``py-pdf/sample-files``.
+
+    The PDF embeds the same 256x250 RGB test image (five 50-row bands covering PNG
+    predictors None, Sub, Up, Average, and Paeth) twice on page 0: ``/Reference``
+    with /FlateDecode and ``/Candidate`` with /BrotliDecode, both using /Predictor 15.
+    Both images must yield identical decoded bytes.
+    """
+    pytest.importorskip("brotli", reason="Requires brotli")
+
+    reader = PdfReader(SAMPLE_ROOT / "033-brotli-predictors" / "brotli-predictors.pdf")
+    xobjects = reader.pages[0]["/Resources"]["/XObject"]
+    reference = xobjects["/Reference"].get_object()
+    candidate = xobjects["/Candidate"].get_object()
+
+    assert reference["/Filter"] == "/FlateDecode"
+    assert candidate["/Filter"] == "/BrotliDecode"
+    assert candidate["/DecodeParms"]["/Predictor"] == 15
+    assert candidate.get_data() == reference.get_data()
+
+    images = reader.pages[0].images
+    assert len(images) == 2
+    assert images[1].image.tobytes() == images[0].image.tobytes()
+
+
 def test_brotli_pdf_roundtrip():
     """A PDF with BrotliDecode-compressed content stream can be read back."""
     pytest.importorskip("brotli", reason="Requires brotli")
