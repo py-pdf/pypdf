@@ -1356,3 +1356,17 @@ def test_get_encoding__resolves_afii_arabic_glyphs(glyph_name: str, expected: st
     )
 
     assert encoding[65] == expected
+
+
+@pytest.mark.enable_socket
+def test_iss1381_decodes_afii_arabic_glyphs_in_02voc() -> None:
+    """Real-world regression test for #1381 using 02voc.pdf (page 2, Figure 2.2)."""
+    reader = PdfReader(BytesIO(get_data_from_url(name="02voc.pdf")))
+    text = reader.pages[2].extract_text()
+    assert "/afii" not in text
+    assert (
+        "\u0627\ufeb3\ufe98\ufed8\ufee0\ufe96 \u0627\ufedf\ufea0\ufeb0\u0627\ufe8b\ufeae "
+        "\ufed3\ufef2 \ufeb3\ufee8\ufe941962  \ufe91\ufecc\ufeaa132 . "
+        "\ufecb\ufe8e\ufee3\ufe8e \ufee3\ufee6 \u0627\ufefb\ufea3\ufe98\ufefc\u0644 "
+        "\u0627\ufedf\ufed4\ufeae\ufee7\ufeb4\ufef2"
+    ) in text

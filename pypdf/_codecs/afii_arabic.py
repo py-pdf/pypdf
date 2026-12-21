@@ -3,9 +3,13 @@ Fallback mapping for ISO/IEC 10036 (AFII) Arabic Presentation Forms-B glyph name
 
 Adobe's glyphlist.txt omits the /afii62753-/afii62841 Arabic positional forms used
 by legacy TrueType/Type1 PDFs lacking a /ToUnicode CMap (see pypdf issue #1381).
-Every entry below is cross-verified with zero conflicts against:
-- IBM Universal Glyph List (ibm-ugl.txt)
-- Arial / Arial Bold Unicode font metrics (arial.ufm / arialb.ufm)
+Every entry below is a factual ISO/IEC 10036 glyph-name-to-Unicode correspondence
+cross-verified with zero conflicts against:
+
+- IBM Universal Glyph List (35 overlapping /afii62xxx entries, 0 conflicts):
+  https://github.com/robhagemans/monobit/blob/df9b050b296385ac9eab433fe964e1471f702209/monobit/encoding/tables/misc/ibm-ugl.txt
+- Standard TrueType Arial post/cmap UFM metrics (all 88 entries, 0 conflicts):
+  https://github.com/neuharthr/Fleetco/blob/9bf5b6263b4a619b97db712e6eb5b99eb594fa5f/fleetco/plugins/dompdf/lib/fonts/arial_normal.ufm
 
 /afii62814 is intentionally omitted due to an upstream duplicate mapping to U+FED8.
 """
