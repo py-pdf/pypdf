@@ -464,6 +464,10 @@ class PdfDocCommon(ABC):
         return self._get_named_destinations()
 
     def get_named_dest_root(self) -> ArrayObject:
+        """
+        The /Names array of the named destination tree, alternating names and destinations.
+        Its names have to stay sorted, per the PDF specification.
+        """
         named_dest = ArrayObject()
         if CatalogAttributes.NAMES in self.root_object and isinstance(
             self.root_object[CatalogAttributes.NAMES], DictionaryObject

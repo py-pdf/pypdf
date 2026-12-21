@@ -34,6 +34,7 @@ import re
 import secrets
 import struct
 import sys
+from bisect import bisect_right
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from io import BytesIO, FileIO, IOBase
 from itertools import pairwise
@@ -159,7 +160,8 @@ class _NamedDestinationIndex:
     The string entries are kept in a set instead, as only strings compare equal to a title.
     If the keys are sorted strings, the new destinations are collected and sorted into the
     array once by ``flush``: inserting each one before the first greater key gives the same
-    order as this stable sort. Other arrays are scanned as before.
+    order as this stable sort. Other arrays are left to ``add_named_destination_array``, so
+    that their existing entries keep their order.
     """
 
     def __init__(self, *, is_enabled: bool) -> None:
@@ -193,7 +195,7 @@ class _NamedDestinationIndex:
         return title in self._strings
 
     def insert(self, names: list[Any], title: Any, destination: Any) -> bool:
-        """Insert like ``PdfWriter.add_named_destination_array``; return False if the array has to be scanned."""
+        """Insert like ``PdfWriter.add_named_destination_array``; return False if it has to instead."""
         if not self._is_enabled:
             return False
         self._update(names)
@@ -2169,15 +2171,8 @@ class PdfWriter(PdfDocCommon):
         self, title: TextStringObject, destination: IndirectObject | ArrayObject
     ) -> None:
         named_dest = self.get_named_dest_root()
-        i = 0
-        while i < len(named_dest):
-            if title < named_dest[i]:
-                named_dest.insert(i, destination)
-                named_dest.insert(i, TextStringObject(title))
-                return
-            i += 2
-        named_dest.extend([TextStringObject(title), destination])
-        return
+        i = 2 * bisect_right(range(len(named_dest) // 2), title, key=lambda j: named_dest[2 * j])
+        named_dest[i:i] = [TextStringObject(title), destination]
 
     def add_named_destination_object(
         self,

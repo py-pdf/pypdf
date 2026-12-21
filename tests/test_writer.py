@@ -1488,8 +1488,10 @@ def test_append__named_destinations_into_unsorted_array():
 
     writer.append(_build_reader_with_named_destinations(titles=_MANY_TITLES))
 
-    # Each title goes before the first greater key, as in add_named_destination_array().
-    assert _get_named_destination_titles(writer) == [*_MANY_TITLES, "zz", "aa"]
+    # Where the titles go is unspecified, but they are all added and the existing ones keep their order.
+    titles = _get_named_destination_titles(writer)
+    assert sorted(titles) == sorted([*_MANY_TITLES, "zz", "aa"])
+    assert titles.index("zz") < titles.index("aa")
 
 
 def test_append__named_destinations_into_indirect_array():
