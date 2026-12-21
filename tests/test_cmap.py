@@ -1565,3 +1565,27 @@ def test__derive_encoding_from_truetype_font_file__windows_symbol_macintosh_glyp
         list(standardGlyphOrder),
     )
     assert _derive_encoding_from_truetype_font_file(font_data) == {0xC7: "«"}
+
+
+@pytest.mark.parametrize(
+    ("glyph_name", "expected"),
+    [
+        pytest.param("/afii62760", "\uFE8E", id="alef-final"),
+        pytest.param("/afii62766", "\uFE98", id="teh-medial"),
+        pytest.param("/afii62802", "\uFECB", id="ain-initial"),
+        pytest.param("/afii62817", "\uFEDF", id="lam-initial"),
+        pytest.param("/afii62820", "\uFEE3", id="meem-initial"),
+        pytest.param("/afii62833", "\uFEF2", id="yeh-final"),
+        pytest.param("/afii62840", "\uFEFB", id="lam-alef-isolated"),
+        pytest.param("/afii62841", "\uFEFC", id="lam-alef-final"),
+        pytest.param("/afii62814", "/afii62814", id="disputed-afii62814-unchanged"),
+    ],
+)
+def test_get_encoding__resolves_afii_arabic_glyphs(glyph_name: str, expected: str) -> None:
+    """Resolve ISO/IEC 10036 Arabic Presentation Forms-B /afii glyph names (#1381)."""
+    encoding, _ = get_encoding(
+        _generate_font_with_differences(ArrayObject([NumberObject(65), NameObject(glyph_name)]))
+    )
+
+    assert encoding[65] == expected
+

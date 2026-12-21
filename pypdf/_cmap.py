@@ -7,6 +7,7 @@ from io import BytesIO
 from typing import TYPE_CHECKING, Any, Union, cast
 
 from ._codecs import adobe_glyphs, charset_encoding
+from ._codecs.afii_arabic import afii_arabic_glyphs
 from ._utils import logger_error, logger_warning
 from .constants import FontFlags
 from .errors import LimitReachedError, PdfReadError
@@ -572,6 +573,8 @@ def _glyph_name_to_unicode(glyph_name: str) -> str | None:
     try:
         return adobe_glyphs[glyph_name]
     except KeyError:
+        if glyph_name in afii_arabic_glyphs:
+            return afii_arabic_glyphs[glyph_name]
         if glyph_name.startswith("/uni"):
             code_point = glyph_name[4:]
         elif glyph_name.startswith("/u"):
