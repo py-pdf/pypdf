@@ -208,9 +208,7 @@ def test_page_add_action__edge_cases(pdf_file_writer: PdfWriter) -> None:
                 r"received type NameObject\.$"
             )
     ):
-        aa = DictionaryObject()
-        aa[NameObject("/O")] = NameObject("/xyzzy")
-        page[NameObject("/AA")] = aa
+        page[NameObject("/AA")] = DictionaryObject({NameObject("/O"): NameObject("/xyzzy")})
         page.add_action(PageTrigger.OPEN, JavaScript('app.alert("This is page " + this.pageNum);'))
     page.delete_action(PageTrigger.OPEN)
     assert page.get("/AA") is None
@@ -223,18 +221,16 @@ def test_page_add_action__edge_cases(pdf_file_writer: PdfWriter) -> None:
                 r"received type NameObject\.$"
             )
     ):
-        aa = DictionaryObject()
-        aa[NameObject("/C")] = NameObject("/xyzzy")
-        page[NameObject("/AA")] = aa
+        page[NameObject("/AA")] = DictionaryObject({NameObject("/C"): NameObject("/xyzzy")})
         page.add_action(PageTrigger.CLOSE, JavaScript('app.alert("This is page " + this.pageNum);'))
     page.delete_action(PageTrigger.CLOSE)
     assert page.get("/AA") is None
 
     # Add an open action with a pre-existing open action which has an invalid Next entry
     page.add_action(PageTrigger.OPEN, JavaScript("app.alert('This is page ' + this.pageNum);"))
-    aa_open = page[NameObject("/AA")]
+    aa_open = page["/AA"]
     assert isinstance(aa_open, DictionaryObject)
-    open_action = aa_open[NameObject("/O")]
+    open_action = aa_open["/O"]
     assert isinstance(open_action, DictionaryObject)
     open_action[NameObject("/Next")] = NameObject("/xyzzy")
     with pytest.raises(
@@ -250,9 +246,9 @@ def test_page_add_action__edge_cases(pdf_file_writer: PdfWriter) -> None:
 
     # Add a close action with a pre-existing open action which has an invalid Next entry
     page.add_action(PageTrigger.CLOSE, JavaScript("app.alert('This is page ' + this.pageNum);"))
-    aa_close = page[NameObject("/AA")]
+    aa_close = page["/AA"]
     assert isinstance(aa_close, DictionaryObject)
-    close_action = aa_close[NameObject("/C")]
+    close_action = aa_close["/C"]
     assert isinstance(close_action, DictionaryObject)
     close_action[NameObject("/Next")] = NameObject("/xyzzy")
     with pytest.raises(
@@ -272,9 +268,9 @@ def test_page_add_action__next_is_null(pdf_file_writer: PdfWriter) -> None:
 
     # Add an open action with a pre-existing open action which has a Next key with a NullObject value
     page.add_action(PageTrigger.OPEN, JavaScript("app.alert('This is page ' + this.pageNum);"))
-    aa_open = page[NameObject("/AA")]
+    aa_open = page["/AA"]
     assert isinstance(aa_open, DictionaryObject)
-    open_action = aa_open[NameObject("/O")]
+    open_action = aa_open["/O"]
     assert isinstance(open_action, DictionaryObject)
     open_action[NameObject("/Next")] = NullObject()
     page.add_action(PageTrigger.OPEN, JavaScript("app.alert('This is page ' + this.pageNum);"))
@@ -297,9 +293,9 @@ def test_page_add_action__next_is_null(pdf_file_writer: PdfWriter) -> None:
 
     # Add a close action with a pre-existing open action which has a Next key with a NullObject value
     page.add_action(PageTrigger.CLOSE, JavaScript("app.alert('This is page ' + this.pageNum);"))
-    aa_close = page[NameObject("/AA")]
+    aa_close = page["/AA"]
     assert isinstance(aa_close, DictionaryObject)
-    close_action = aa_close[NameObject("/C")]
+    close_action = aa_close["/C"]
     assert isinstance(close_action, DictionaryObject)
     close_action[NameObject("/Next")] = NullObject()
     page.add_action(PageTrigger.CLOSE, JavaScript("app.alert('This is page ' + this.pageNum);"))
@@ -384,9 +380,9 @@ def test_page_add_action__with_existing_array(pdf_file_writer: PdfWriter) -> Non
 
     # The trigger events take dictionary values, not arrays, so first add an action on which to attach the array
     page.add_action(PageTrigger.OPEN, JavaScript("app.alert('Action to attach an array of actions');"))
-    aa_open = page[NameObject("/AA")]
+    aa_open = page["/AA"]
     assert isinstance(aa_open, DictionaryObject)
-    open_action = aa_open[NameObject("/O")]
+    open_action = aa_open["/O"]
     assert isinstance(open_action, DictionaryObject)
     open_action[NameObject("/Next")] = ArrayObject(
         [JavaScript("app.alert('Array of actions element 1';)"), JavaScript("app.alert('Array of actions element 2';)")]
@@ -462,9 +458,9 @@ def test_page_add_action__chaining_with_dictionary(pdf_file_writer: PdfWriter) -
     third_action = second_action[NameObject("/Next")]
     assert isinstance(third_action, DictionaryObject)
 
-    assert first_action[NameObject("/JS")] == TextStringObject("app.alert('First action');")
-    assert second_action[NameObject("/JS")] == TextStringObject("app.alert('Second action');")
-    assert third_action[NameObject("/JS")] == TextStringObject("app.alert('Third action');")
+    assert first_action["/JS"] == TextStringObject("app.alert('First action');")
+    assert second_action["/JS"] == TextStringObject("app.alert('Second action');")
+    assert third_action["/JS"] == TextStringObject("app.alert('Third action');")
     assert is_null_or_none(third_action[NameObject("/Next")])
 
 
@@ -480,9 +476,9 @@ def test_page_add_action__chaining_with_array(pdf_file_writer: PdfWriter) -> Non
     action2_in_array[NameObject("/Next")] = intermediate_dict
 
     # Set the first action's /Next to an array
-    aa_open = page[NameObject("/AA")]
+    aa_open = page["/AA"]
     assert isinstance(aa_open, DictionaryObject)
-    open_action = aa_open[NameObject("/O")]
+    open_action = aa_open["/O"]
     assert isinstance(open_action, DictionaryObject)
     open_action[NameObject("/Next")] = ArrayObject([action1_in_array, action2_in_array])
 
