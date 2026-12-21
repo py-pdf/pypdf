@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## Version 7.4.2, 2026-12-19
+
+### Security (SEC)
+- Fix typo in upper limit for ASCII85 filter (#4675)
+
+### Bug Fixes (BUG)
+- Include font descent when auto-sizing multi-line form fields (#4630)
+- Find the fonts of a page in layout mode as in plain mode (#4620)
+
+[Full Changelog](https://github.com/py-pdf/pypdf/compare/7.4.1...7.4.2)
+
 ## Version 7.4.1, 2026-12-17
 
 ### Security (SEC)
