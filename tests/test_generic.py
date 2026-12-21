@@ -8,7 +8,6 @@ import weakref
 from base64 import a85encode
 from copy import deepcopy
 from io import BytesIO
-from pathlib import Path
 from types import CodeType
 
 import pytest
@@ -1121,12 +1120,11 @@ def test_bool_repr(tmp_path):
 
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
     write_path = tmp_path / "tmp-fields-report.txt"
-    with Path(write_path).open("w") as fp:
+    with write_path.open("w") as fp:
         fields = reader.get_fields(fileobj=fp)
     assert fields
     assert list(fields.keys()) == ["USGPOSignature"]
-    with Path(write_path).open() as fp:
-        data = fp.read()
+    data = write_path.read_text()
     assert data.startswith(
         "Field Name: USGPOSignature\nField Type: Signature\nField Flags: 1\n"
         "Value: {'/Type': '/Sig', '/Filter': '/Adobe.PPKLite', "

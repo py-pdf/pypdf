@@ -428,14 +428,13 @@ def test_text_leading_height_unit():
 
 def test_layout_mode_space_vertically_font_height_weight():
     """Tests layout mode with vertical space and font height weight (issue #2915)"""
-    with Path(RESOURCE_ROOT / "crazyones.pdf").open("rb") as inputfile:
+    with (RESOURCE_ROOT / "crazyones.pdf").open("rb") as inputfile:
         # Load PDF file from file
         reader = PdfReader(inputfile)
         page = reader.pages[0]
 
         # Normal behaviour
-        with Path(RESOURCE_ROOT / "crazyones_layout_vertical_space.txt").open("rb") as pdftext_file:
-            pdftext = pdftext_file.read()
+        pdftext = (RESOURCE_ROOT / "crazyones_layout_vertical_space.txt").read_bytes()
 
         text = page.extract_text(extraction_mode="layout", layout_mode_space_vertically=True).encode("utf-8")
 
@@ -447,10 +446,7 @@ def test_layout_mode_space_vertically_font_height_weight():
         assert text == pdftext
 
         # Blank lines are added to truly separate paragraphs
-        with Path(
-            RESOURCE_ROOT / "crazyones_layout_vertical_space_font_height_weight.txt"
-        ).open("rb") as pdftext_file:
-            pdftext = pdftext_file.read()
+        pdftext = (RESOURCE_ROOT / "crazyones_layout_vertical_space_font_height_weight.txt").read_bytes()
 
         text = page.extract_text(extraction_mode="layout", layout_mode_space_vertically=True,
                                  layout_mode_font_height_weight=0.85).encode("utf-8")

@@ -104,7 +104,7 @@ def test_writer_exception_non_binary(tmp_path, caplog):
     writer = PdfWriter()
     writer.add_page(reader.pages[0])
 
-    with Path(tmp_path / "out.txt").open("w") as fp, pytest.raises(TypeError):
+    with (tmp_path / "out.txt").open("w") as fp, pytest.raises(TypeError):
         writer.write_stream(fp)
     ending = "to write to is not in binary mode. It may not be written to correctly.\n"
     assert caplog.text.endswith(ending)
@@ -666,12 +666,7 @@ def test_writer_operations_by_traditional_usage(convert, needs_cleanup):
     writer_operate(writer)
 
     # finally, write "output" to pypdf-output.pdf
-    if needs_cleanup:
-        with Path(write_data_here).open("wb") as output_stream:
-            writer.write(output_stream)
-    else:
-        output_stream = write_data_here
-        writer.write(output_stream)
+    writer.write(write_data_here)
 
     if needs_cleanup:
         Path(write_data_here).unlink()
@@ -692,12 +687,7 @@ def test_writer_operations_by_semi_traditional_usage(convert, needs_cleanup):
         writer_operate(writer)
 
         # finally, write "output" to pypdf-output.pdf
-        if needs_cleanup:
-            with Path(write_data_here).open("wb") as output_stream:
-                writer.write(output_stream)
-        else:
-            output_stream = write_data_here
-            writer.write(output_stream)
+        writer.write(write_data_here)
 
     if needs_cleanup:
         Path(write_data_here).unlink()
@@ -817,8 +807,7 @@ def test_remove_text(input_path, pdf_file_path):
     assert writer.pages[0].extract_text() == ""
 
     # finally, write "output" to pypdf-output.pdf
-    with Path(pdf_file_path).open("wb") as output_stream:
-        writer.write(output_stream)
+    writer.write(pdf_file_path)
 
 
 @pytest.mark.parametrize(
@@ -971,8 +960,7 @@ def test_remove_text_all_operators(pdf_file_path):
     assert writer.pages[0].extract_text() == ""
 
     # finally, write "output" to pypdf-output.pdf
-    with Path(pdf_file_path).open("wb") as output_stream:
-        writer.write(output_stream)
+    writer.write(pdf_file_path)
 
 
 @pytest.mark.parametrize(
@@ -1075,8 +1063,7 @@ def test_write_metadata(pdf_file_path):
     writer.add_metadata({"/Title": "The Crazy Ones"})
 
     # finally, write data to pypdf-output.pdf
-    with Path(pdf_file_path).open("wb") as output_stream:
-        writer.write(output_stream)
+    writer.write(pdf_file_path)
 
     # Check if the title was set
     reader = PdfReader(pdf_file_path)
@@ -1105,8 +1092,7 @@ def test_fill_form(pdf_file_path):
     )
 
     # write "output" to pypdf-output.pdf
-    with Path(pdf_file_path).open("wb") as output_stream:
-        writer.write(output_stream)
+    writer.write(pdf_file_path)
 
 
 def test_fill_form_with_qualified():
@@ -1153,12 +1139,10 @@ def test_encrypt(use_128bit, user_password, owner_password, pdf_file_path):
     )
 
     # write "output" to pypdf-output.pdf
-    with Path(pdf_file_path).open("wb") as output_stream:
-        writer.write(output_stream)
+    writer.write(pdf_file_path)
 
     # Test that the data is not there in clear text
-    with Path(pdf_file_path).open("rb") as input_stream:
-        data = input_stream.read()
+    data = pdf_file_path.read_bytes()
     # The field name as written unencrypted; a bare b"foo" turns up in about 1 in 1800 encrypted files.
     assert b"(foo)" not in data
 
@@ -1228,16 +1212,14 @@ def test_add_outline_item(pdf_file_path):
     )
 
     # write "output" to pypdf-output.pdf
-    with Path(pdf_file_path).open("w+b") as output_stream:
-        writer.write(output_stream)
-        output_stream.seek(0)
-        reader = PdfReader(output_stream)
-        assert reader.trailer["/Root"]["/Outlines"]["/Count"] == 4
-        assert reader.outline[0]["/Count"] == -2
-        assert reader.outline[0]["/%is_open%"] == False  # noqa: E712
-        assert reader.outline[2]["/Count"] == 2
-        assert reader.outline[2]["/%is_open%"] == True  # noqa: E712
-        assert reader.outline[1][0]["/Count"] == 0
+    writer.write(pdf_file_path)
+    reader = PdfReader(pdf_file_path)
+    assert reader.trailer["/Root"]["/Outlines"]["/Count"] == 4
+    assert reader.outline[0]["/Count"] == -2
+    assert reader.outline[0]["/%is_open%"] == False  # noqa: E712
+    assert reader.outline[2]["/Count"] == 2
+    assert reader.outline[2]["/%is_open%"] == True  # noqa: E712
+    assert reader.outline[1][0]["/Count"] == 0
 
 
 def test_add_outline_item_collapsed():
@@ -1330,8 +1312,7 @@ def test_add_named_destination(pdf_file_path):
     assert exc.value.args[0] == "PDF must be self"
 
     # write "output" to pypdf-output.pdf
-    with Path(pdf_file_path).open("wb") as output_stream:
-        writer.write(output_stream)
+    writer.write(pdf_file_path)
 
 
 def test_add_named_destination__kids_name_tree():
@@ -1614,8 +1595,7 @@ def test_add_named_destination_sort_order(pdf_file_path):
     assert root[2] == "b"
 
     # write "output" to pypdf-output.pdf
-    with Path(pdf_file_path).open("wb") as output_stream:
-        writer.write(output_stream)
+    writer.write(pdf_file_path)
 
 
 def test_add_uri(pdf_file_path):
@@ -1658,8 +1638,7 @@ def test_add_uri(pdf_file_path):
     assert list(list_rect) == [100, 200, 150, 250]
 
     # write "output" to pypdf-output.pdf
-    with Path(pdf_file_path).open("wb") as output_stream:
-        writer.write(output_stream)
+    writer.write(pdf_file_path)
 
 
 def test_link_annotation(pdf_file_path):
@@ -1712,8 +1691,7 @@ def test_link_annotation(pdf_file_path):
     )
 
     # write "output" to pypdf-output.pdf
-    with Path(pdf_file_path).open("wb") as output_stream:
-        writer.write(output_stream)
+    writer.write(pdf_file_path)
 
 
 def test_append_preserves_internal_link_annotation():
@@ -1906,8 +1884,7 @@ def test_regression_issue670(pdf_file_path):
     for _ in range(2):
         writer = PdfWriter()
         writer.add_page(reader.pages[0])
-        with Path(pdf_file_path).open("wb") as f_pdf:
-            writer.write(f_pdf)
+        writer.write(pdf_file_path)
 
 
 def test_issue301():
@@ -1916,7 +1893,7 @@ def test_issue301():
 
     Issue #301.
     """
-    with Path(RESOURCE_ROOT / "issue-301.pdf").open("rb") as f:
+    with (RESOURCE_ROOT / "issue-301.pdf").open("rb") as f:
         reader = PdfReader(f)
         writer = PdfWriter()
         writer.append_pages_from_reader(reader)
@@ -1926,7 +1903,7 @@ def test_issue301():
 
 def test_append_pages_from_reader_append():
     """Use append_pages_from_reader with a callable."""
-    with Path(RESOURCE_ROOT / "issue-301.pdf").open("rb") as f:
+    with (RESOURCE_ROOT / "issue-301.pdf").open("rb") as f:
         reader = PdfReader(f)
         writer = PdfWriter()
         writer.append_pages_from_reader(reader, callable)
@@ -2004,8 +1981,7 @@ def test_write_dict_stream_object(pdf_file_path):
     page_object[NameObject("/Test")] = stream_object
 
     page_object = writer.add_page(page_object)
-    with Path(pdf_file_path).open("wb") as fp:
-        writer.write(fp)
+    writer.write(pdf_file_path)
 
     for k, v in page_object.items():
         if k == "/Test":
@@ -2052,8 +2028,7 @@ def test_add_single_annotation(pdf_file_path):
     assert annotation["/Contents"] == "Note in second paragraph"
 
     # Inspect manually by adding 'assert False' and viewing the PDF
-    with Path(pdf_file_path).open("wb") as fp:
-        writer.write(fp)
+    writer.write(pdf_file_path)
 
 
 @pytest.mark.samples
@@ -2066,8 +2041,7 @@ def test_colors_in_outline_item(pdf_file_path):
     writer.add_outline_item(title="Second Outline Item", page_number=3, color="#800080")
     writer.add_outline_item(title="Third Outline Item", page_number=4, color=purple_rgb)
 
-    with Path(pdf_file_path).open("wb") as f:
-        writer.write(f)
+    writer.write(pdf_file_path)
 
     reader2 = PdfReader(pdf_file_path)
     for outline_item in reader2.outline:
@@ -3838,7 +3812,7 @@ def test_init_without_named_arg():
     nb = len(writer._objects)
     writer = PdfWriter(reader)
     assert len(writer._objects) == nb
-    with Path(pdf_path).open("rb") as f:
+    with pdf_path.open("rb") as f:
         writer = PdfWriter(f)
         f.seek(0, 0)
         by = BytesIO(f.read())
@@ -4198,10 +4172,8 @@ def test_increment_writer(caplog):
     # test writing with empty increment
     b = BytesIO()
     writer.write(b)
-    with Path(
-        RESOURCE_ROOT / "Seige_of_Vicksburg_Sample_OCR-crazyones-merged.pdf"
-    ).open("rb") as f:
-        assert b.getvalue() == f.read(-1)
+    expected_path = RESOURCE_ROOT / "Seige_of_Vicksburg_Sample_OCR-crazyones-merged.pdf"
+    assert b.getvalue() == expected_path.read_bytes()
     b.seek(0)
     writer2 = PdfWriter(b, incremental=True)
     assert len([x for x in writer2._objects if x is not None]) == len(
@@ -4325,7 +4297,7 @@ def test_stream_not_closed():
             writer.add_blank_page(100, 100)
         assert not target.file.closed
 
-    with Path(src).open("rb") as fileobj:
+    with src.open("rb") as fileobj:
         with PdfWriter(fileobj) as writer:
             pass
         assert not fileobj.closed
