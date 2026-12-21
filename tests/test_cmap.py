@@ -1588,4 +1588,3 @@ def test_get_encoding__resolves_afii_arabic_glyphs(glyph_name: str, expected: st
     )
 
     assert encoding[65] == expected
-
