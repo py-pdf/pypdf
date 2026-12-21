@@ -999,7 +999,7 @@ class PdfReader(PdfDocCommon):
 
     # Upper bound on the number of lines _find_complete_eof_marker_above looks
     # at above a last line that looks like a truncated %%EOF marker.
-    _MAX_LINES_AFTER_EOF_MARKER = 5
+    _MAXIMUM_LINES_AFTER_EOF_MARKER = 5
 
     @classmethod
     def _find_complete_eof_marker_above(cls, stream: StreamType) -> bool:
@@ -1022,7 +1022,7 @@ class PdfReader(PdfDocCommon):
 
         """
         position = stream.tell()
-        for _ in range(cls._MAX_LINES_AFTER_EOF_MARKER):
+        for _ in range(cls._MAXIMUM_LINES_AFTER_EOF_MARKER):
             if stream.tell() <= 0:
                 break
             line = read_previous_line(stream)
