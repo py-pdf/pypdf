@@ -686,7 +686,7 @@ def _resolve_ttf_char_code(char_code: int, glyph_name: str, encoding: str | None
     Uses ``encoding`` as a fallback. Passing ``None`` means that the byte value carries no
     known meaning for this font, so only the glyph name is used.
     """
-    # No need to check whether glyph_name isn't empty or ".notdef, because a fontTools
+    # No need to check whether glyph_name isn't empty or ".notdef", because a fontTools
     # cmap (from which we derive glyph_name) will not return a character code for a
     # .notdef glyph, and it will generate a glyph name for an unnamed glyph.
     if char_code >= 256:
