@@ -1280,7 +1280,7 @@ def test_prepare_cm__does_not_retain_decoded_to_unicode_stream() -> None:
     to_unicode = _create_flate_stream(b"beginbfchar\n<01> <0041>\nendbfchar")
     font = DictionaryObject({NameObject("/ToUnicode"): to_unicode})
 
-    _, map_dict = get_encoding(font)
+    _, map_dict = get_encoding(font, "Type1", FontDescriptor())
     assert map_dict["\x01"] == "A"
     assert to_unicode.decoded_self is None
 
@@ -1293,7 +1293,7 @@ def test_prepare_cm__preserves_existing_decoded_cache() -> None:
     assert cache is not None
     font = DictionaryObject({NameObject("/ToUnicode"): to_unicode})
 
-    _, map_dict = get_encoding(font)
+    _, map_dict = get_encoding(font, "Type1", FontDescriptor())
     assert map_dict["\x01"] == "A"
     assert to_unicode.decoded_self is cache
 
@@ -1301,6 +1301,7 @@ def test_prepare_cm__preserves_existing_decoded_cache() -> None:
 def test_parse_encoding_from_embedded_font__does_not_retain_decoded_font_file() -> None:
     """Deriving the encoding from an embedded Type1 font program does not keep its decoded data cached."""
     font_file = _create_flate_stream(b"/Encoding 256 array\ndup 65 /B put\ndup 66 /A put\nreadonly def\neexec\n")
+    font_descriptor = FontDescriptor(font_file=font_file)
     font_dictionary = DictionaryObject(
         {
             NameObject("/FontDescriptor"): DictionaryObject({NameObject("/FontFile"): font_file}),
@@ -1311,11 +1312,11 @@ def test_parse_encoding_from_embedded_font__does_not_retain_decoded_font_file() 
         "pypdf._cmap._derive_encoding_from_type1_font_file",
         wraps=_derive_encoding_from_type1_font_file,
     ) as parse:
-        assert _parse_encoding_from_embedded_font(font_dictionary) == {65: "B", 66: "A"}
+        assert _parse_encoding_from_embedded_font(font_dictionary, "Type1", font_descriptor) == {65: "B", 66: "A"}
         assert font_file.decoded_self is None
 
         # The parsed encoding is still reused for the same font program.
-        assert _parse_encoding_from_embedded_font(font_dictionary) == {65: "B", 66: "A"}
+        assert _parse_encoding_from_embedded_font(font_dictionary, "Type1", font_descriptor) == {65: "B", 66: "A"}
         assert font_file.decoded_self is None
         assert parse.call_count == 1
 
