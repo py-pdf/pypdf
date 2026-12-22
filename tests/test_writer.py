@@ -5948,11 +5948,7 @@ def test_clone_from_reader__with_unusable_trailer_size(trailer_size: Any) -> Non
 
 
 def test_clone_from_reader__with_indirect_trailer_size() -> None:
-    """An indirect /Size is resolved before it is compared with the object count.
-
-    ``.get()`` returns the IndirectObject itself, so comparing it with an int
-    used to raise TypeError.
-    """
+    """An indirect /Size is resolved before it is compared with the object count."""
     reader = PdfReader(RESOURCE_ROOT / "toy.pdf")
     reader.trailer[NameObject("/Size")] = IndirectObject(1, 0, reader)
     assert _clone_and_count_pages(reader) == 1
