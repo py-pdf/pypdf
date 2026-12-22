@@ -5941,7 +5941,7 @@ def test_clone_from_reader__with_unusable_trailer_size(trailer_size: Any) -> Non
     """
     reader = PdfReader(RESOURCE_ROOT / "toy.pdf")
     if trailer_size is None:
-        del reader.trailer[NameObject("/Size")]
+        del reader.trailer["/Size"]
     else:
         reader.trailer[NameObject("/Size")] = trailer_size
     assert _clone_and_count_pages(reader) == 1
