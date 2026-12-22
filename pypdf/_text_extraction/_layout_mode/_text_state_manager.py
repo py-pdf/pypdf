@@ -53,7 +53,7 @@ class TextStateManager:
 
     def set_state_param(self, op: bytes, value: float | list[Any]) -> None:
         """
-        Set a text state parameter. Supports Tc, Tz, Tw, TL, and Ts operators.
+        Set a text state parameter. Supports Tc, Tz, Tw, TL, Ts, and BMC/BDC/EMC operators.
 
         Args:
             op: operator read from PDF stream as bytes. No action is taken
@@ -62,6 +62,9 @@ class TextStateManager:
                 value[0] is used.
 
         """
+        if op in (b"BMC", b"BDC", b"EMC"):
+            self.actual_text.process_operation(op, value if isinstance(value, list) else [])
+            return
         if op not in [b"Tc", b"Tz", b"Tw", b"TL", b"Ts"]:
             return
         name = op.decode()

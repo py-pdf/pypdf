@@ -497,6 +497,15 @@ class _ActualTextTracker:
         if popped is self._active:
             self._active = None
 
+    def process_operation(self, op: bytes, operands: list[Any]) -> None:
+        """Update marked-content state for BMC, BDC, or EMC operators."""
+        if op == b"BMC":
+            self.begin_bmc()
+        elif op == b"BDC":
+            self.begin_bdc(operands)
+        elif op == b"EMC":
+            self.end_emc()
+
     def consume(self) -> str | None:
         """Return replacement text if inside an /ActualText sequence, else None."""
         if self._active is None:

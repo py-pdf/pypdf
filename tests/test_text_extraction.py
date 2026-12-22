@@ -2179,6 +2179,13 @@ def test_extract_text__code_without_to_unicode_entry_uses_the_encoding(extractio
             "Hello",
             id="unbalanced-emc",
         ),
+        pytest.param(
+            b"BT /F1 12 Tf 72 700 Td /Span BDC (A) Tj EMC "
+            b"/Span /Missing BDC 8 0 Td (B) Tj EMC "
+            b"/Span << /ActualText 123 >> BDC 8 0 Td (C) Tj EMC ET",
+            "ABC",
+            id="malformed-bdc-operands",
+        ),
     ],
 )
 def test_extract_text__actual_text(
@@ -2205,7 +2212,7 @@ def test_extract_text__actual_text_from_properties_resource(extraction_mode: str
     })
     props = DictionaryObject({
         NameObject("/MC0"): writer._add_object(
-            DictionaryObject({NameObject("/ActualText"): TextStringObject("fi")})
+            DictionaryObject({NameObject("/ActualText"): writer._add_object(TextStringObject("fi"))})
         )
     })
     page[NameObject("/Resources")] = DictionaryObject({

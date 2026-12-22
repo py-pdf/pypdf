@@ -252,12 +252,6 @@ def recurse_to_target_op(
                     tj_ops.append(_tj)
                 else:
                     text_state_mgr.add_trm(_tj.displacement_matrix(td_offset=tj_op))
-        elif op == b"BMC":
-            text_state_mgr.actual_text.begin_bmc()
-        elif op == b"BDC":
-            text_state_mgr.actual_text.begin_bdc(operands)
-        elif op == b"EMC":
-            text_state_mgr.actual_text.end_emc()
         elif op == b"'":
             # Move to the next line, then show the string if there is one, like Tj
             text_state_mgr.reset_trm()
@@ -375,13 +369,7 @@ def text_show_operations(
             tj_ops.extend(tjs)
         elif op == b"Tf":
             set_font_operation(state_mgr, fonts, operands)
-        elif op == b"BMC":
-            state_mgr.actual_text.begin_bmc()
-        elif op == b"BDC":
-            state_mgr.actual_text.begin_bdc(operands)
-        elif op == b"EMC":
-            state_mgr.actual_text.end_emc()
-        else:  # set Tc, Tw, Tz, TL, and Ts if required. ignores all other ops
+        else:  # set Tc, Tw, Tz, TL, Ts, and marked-content ops if required. ignores all other ops
             state_mgr.set_state_param(op, operands)
 
     if any(tj.rotated for tj in tj_ops):
