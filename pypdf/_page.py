@@ -1461,15 +1461,12 @@ class PageObject(DictionaryObject):
             page2_content.operations.insert(
                 0,
                 (
-                    map(
-                        FloatObject,
-                        [
-                            rect.left,
-                            rect.bottom,
-                            rect.width,
-                            rect.height,
-                        ],
-                    ),
+                    [
+                        FloatObject(rect.left),
+                        FloatObject(rect.bottom),
+                        FloatObject(rect.width),
+                        FloatObject(rect.height),
+                    ],
                     b"re",
                 ),
             )
@@ -1624,15 +1621,12 @@ class PageObject(DictionaryObject):
             page2_content.operations.insert(
                 0,
                 (
-                    map(
-                        FloatObject,
-                        [
-                            rect.left,
-                            rect.bottom,
-                            rect.width,
-                            rect.height,
-                        ],
-                    ),
+                    [
+                        FloatObject(rect.left),
+                        FloatObject(rect.bottom),
+                        FloatObject(rect.width),
+                        FloatObject(rect.height),
+                    ],
                     b"re",
                 ),
             )
