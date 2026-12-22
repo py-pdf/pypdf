@@ -1959,7 +1959,9 @@ class PdfWriter(PdfDocCommon):
         return reachable
 
     def get_reference(self, obj: PdfObject) -> IndirectObject:
-        idnum = self._objects.index(obj) + 1
+        # Objects with the same content are equal, but only one of them is the object that was passed.
+        index = next((i for i, candidate in enumerate(self._objects) if candidate is obj), None)
+        idnum = (self._objects.index(obj) if index is None else index) + 1
         ref = IndirectObject(idnum, 0, self)
         assert ref.get_object() == obj
         return ref
