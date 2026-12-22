@@ -572,12 +572,14 @@ def test_index_lookup():
     data = reader.pages[-1].images[-1]
     assert data.image.mode == "RGB"
     assert image_similarity(data.image, refimg) > 0.999
-    # indexed CMYK images
-    # currently with a TODO as we convert the palette to RGB
+    # Indexed CMYK image with an /SMask: the CMYK palette becomes an RGB
+    # palette, and the soft mask gives the pixels 249 different opacities.
+    # PNG keeps one opacity per palette entry at most (tRNS), so the image
+    # becomes RGBA and not PA.
     reader = PdfReader(BytesIO(get_data_from_url(name="tika-972174.pdf")))
     refimg = Image.open(BytesIO(get_data_from_url(name="usa.png")))
     data = reader.pages[0].images["/Im3"]
-    # assert data.image.mode == "PA" but currently "RGBA"
+    assert data.image.mode == "RGBA"
     assert image_similarity(data.image, refimg) > 0.999
 
 
