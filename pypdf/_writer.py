@@ -1410,7 +1410,13 @@ class PdfWriter(PdfDocCommon):
         self._root_object = reader.root_object.clone(self)
         self._pages = self._root_object.raw_get("/Pages")
 
-        trailer_size = cast(int, reader.trailer["/Size"])
+        # /Size may be indirect, and a resolved value may still be a name, a
+        # string, a float or None (a dangling reference). The reader treats any
+        # non-integer /Size as 0, so do the same here rather than comparing
+        # against an object that cannot be compared with an integer.
+        trailer_size = reader.trailer.get("/Size", NumberObject(0)).get_object()
+        if not isinstance(trailer_size, int):
+            trailer_size = 0
         if len(self._objects) > trailer_size:
             if self.strict:
                 raise PdfReadError(
@@ -1953,7 +1959,9 @@ class PdfWriter(PdfDocCommon):
         return reachable
 
     def get_reference(self, obj: PdfObject) -> IndirectObject:
-        idnum = self._objects.index(obj) + 1
+        # Objects with the same content are equal, but only one of them is the object that was passed.
+        index = next((i for i, candidate in enumerate(self._objects) if candidate is obj), None)
+        idnum = (self._objects.index(obj) if index is None else index) + 1
         ref = IndirectObject(idnum, 0, self)
         assert ref.get_object() == obj
         return ref
