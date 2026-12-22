@@ -12,7 +12,7 @@ certifi==2026.10.23
     # via requests
 charset-normalizer==3.5.2
     # via requests
-docutils==0.21.2
+docutils==0.23.2
     # via
     #   myst-parser
     #   sphinx
