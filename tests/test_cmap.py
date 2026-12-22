@@ -800,8 +800,17 @@ def test_process_cm_line__ignores_blank_and_comment_lines() -> None:
     map_dict: dict = {}
     int_entry: list[int] = []
 
-    assert process_cm_line(b"", False, True, None, map_dict, int_entry) == (False, True, None)
-    assert process_cm_line(b"% a comment", False, True, None, map_dict, int_entry) == (False, True, None)
+    assert process_cm_line(
+        line=b"", process_rg=False, process_char=True, multiline_rg=None, map_dict=map_dict, int_entry=int_entry
+    ) == (False, True, None)
+    assert process_cm_line(
+        line=b"% a comment",
+        process_rg=False,
+        process_char=True,
+        multiline_rg=None,
+        map_dict=map_dict,
+        int_entry=int_entry,
+    ) == (False, True, None)
     assert map_dict == {}
     assert int_entry == []
 
@@ -1453,6 +1462,7 @@ def test_parse_embedded_cmap__stops_at_use_cmap_cycle() -> None:
     second[NameObject("/UseCMap")] = first
 
     assert _parse_embedded_cmap(first)["mappings"] == {b"\x01": "A", b"\x02": "B"}
+
 
 def test_parse_embedded_cmap__skips_broken_codespace_range() -> None:
     """A codespace range that is not hexadecimal is skipped, not fatal."""

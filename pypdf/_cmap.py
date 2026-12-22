@@ -360,7 +360,7 @@ def _parse_cmap_lines(
 
 def _prepare_cmap_bytes(cmap_bytes: bytes) -> bytes:
     """
-    Normalize the raw data of a CMap for line based parsing.
+    Normalize the raw data of a CMap for line-based parsing.
 
     /ToUnicode CMaps and embedded CMap streams share the same syntax (ISO
     32000-2:2020, 9.7.5.2), so both are prepared in the same way before they
