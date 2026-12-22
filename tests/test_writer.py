@@ -1859,8 +1859,15 @@ def test_get_cloned_page_out_of_range_index_is_dropped():
             NameObject("/Subtype"): NameObject("/Link"),
             NameObject("/Dest"): NumberObject(5),
         }),
+        # Action without the required /S entry.
+        DictionaryObject({
+            NameObject("/Subtype"): NameObject("/Link"),
+            NameObject("/A"): DictionaryObject({
+                NameObject("/URI"): TextStringObject("https://example.com"),
+            }),
+        }),
     ],
-    ids=["empty-dest-array", "empty-goto-action-dest", "non-array-dest"],
+    ids=["empty-dest-array", "empty-goto-action-dest", "non-array-dest", "action-without-s"],
 )
 def test_malformed_link_destination_does_not_crash_transfer(annotation):
     """A link with an empty or non-array destination must not abort page transfer."""
@@ -4415,6 +4422,27 @@ def test_inline_image_q_operator_handling(tmp_path):
     )
     assert png_path.is_file()
     assert image_similarity(png_path, expected_png_path) >= 0.99999
+
+
+def test_insert_filtered_annotations__annotation_is_missing_object():
+    """An annotation referencing an object which does not exist is skipped."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(72, 72)
+    link = writer._add_object(DictionaryObject({
+        NameObject("/Subtype"): NameObject("/Link"),
+        NameObject("/A"): DictionaryObject({NameObject("/URI"): TextStringObject("https://example.com")}),
+    }))
+    page[NameObject("/Annots")] = ArrayObject([IndirectObject(9999, 0, writer), link])
+    stream = BytesIO()
+    writer.write(stream)
+    reader = PdfReader(stream)
+
+    appended = PdfWriter()
+    appended.append(reader)
+
+    annotations = appended.pages[0]["/Annots"]
+    assert len(annotations) == 1
+    assert annotations[0]["/A"]["/URI"] == "https://example.com"
 
 
 def test_insert_filtered_annotations__annotations_are_none():
