@@ -1413,7 +1413,7 @@ class PdfWriter(PdfDocCommon):
         # /Size may be indirect, and a resolved value may still be a name, a
         # string, a float or None (a dangling reference). The reader treats any
         # non-integer /Size as 0, so do the same here rather than comparing
-        # against an object that cannot be ordered with int.
+        # against an object that cannot be compared with an integer.
         trailer_size = reader.trailer.get("/Size", NumberObject(0)).get_object()
         if not isinstance(trailer_size, int):
             trailer_size = 0

@@ -5932,7 +5932,7 @@ def _clone_and_count_pages(reader: PdfReader) -> int:
         pytest.param(FloatObject("3.0"), id="float"),
     ],
 )
-def test_clone_from_reader_with_unusable_trailer_size(trailer_size: Any) -> None:
+def test_clone_from_reader__with_unusable_trailer_size(trailer_size: Any) -> None:
     """Cloning tolerates a /Size that the reader would treat as 0.
 
     The reader falls back to 0 when /Size is missing or is not a number, so
@@ -5947,7 +5947,7 @@ def test_clone_from_reader_with_unusable_trailer_size(trailer_size: Any) -> None
     assert _clone_and_count_pages(reader) == 1
 
 
-def test_clone_from_reader_with_indirect_trailer_size() -> None:
+def test_clone_from_reader__with_indirect_trailer_size() -> None:
     """An indirect /Size is resolved before it is compared with the object count.
 
     ``.get()`` returns the IndirectObject itself, so comparing it with an int
