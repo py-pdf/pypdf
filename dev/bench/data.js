@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797859100488,
+  "lastUpdate": 1797934531323,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -138011,6 +138011,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0020673050132511603",
             "extra": "mean: 574.4682814000043 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "81820343+phanindrasai27@users.noreply.github.com",
+            "name": "Looper",
+            "username": "phanindrasai27"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "2137b4fe68eedfb1dfb88e1644d2476920241280",
+          "message": "ROB: Tolerate a trailer without /Size when cloning a reader (#4651)\n\n* BUG: tolerate a trailer without /Size when cloning a reader\n\n* TST: cover cloning a reader whose trailer has no /Size\n\nAdded a test for cloning a PDF reader without a trailer size to ensure it does not raise a KeyError.\n\n* fix(writer): resolve an indirect trailer Size before comparing\n\nHandle non-integer trailer size in PDF reader.\n\n* Implement tests for indirect trailer size handling\n\nAdded tests for handling indirect trailer size in PDF.\n\n* Expand test cases for indirect trailer size\n\n* MAINT: Simplify the trailer /Size guard and its tests\n\nUse reader.trailer.get(\"/Size\", NumberObject(0)).get_object() so a missing or\nindirect /Size is resolved in one step, and build the tests from an existing\nfile (resources/toy.pdf) instead of hand-written PDFs.\n\n* Apply batched suggestions from code review\n\nCo-authored-by: Stefan <96178532+stefan6419846@users.noreply.github.com>\n\n* Apply suggestion from @stefan6419846\n\n* shorten comment\n\n---------\n\nCo-authored-by: Stefan <96178532+stefan6419846@users.noreply.github.com>",
+          "timestamp": "2026-12-22T11:13:29+01:00",
+          "tree_id": "086c7e5df8b0d1c25d810a0446913744ceed9941",
+          "url": "https://github.com/py-pdf/pypdf/commit/2137b4fe68eedfb1dfb88e1644d2476920241280"
+        },
+        "date": 1797934517836,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 15.030300559868131,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004683357785075798",
+            "extra": "mean: 66.53226900000018 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 41.90063185924273,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004799512180895747",
+            "extra": "mean: 23.865988545454673 msec\nrounds: 44"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.6283528468848221,
+            "unit": "iter/sec",
+            "range": "stddev: 0.011056436720625205",
+            "extra": "mean: 1.5914625118000003 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 37.60448906518674,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0011334052461403961",
+            "extra": "mean: 26.59256979310414 msec\nrounds: 29"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.22264718330017372,
+            "unit": "iter/sec",
+            "range": "stddev: 0.011614060962799825",
+            "extra": "mean: 4.491410963199999 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 2.215134064937545,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0009380700748523839",
+            "extra": "mean: 451.43994479999776 msec\nrounds: 5"
           }
         ]
       }
