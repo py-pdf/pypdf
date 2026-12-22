@@ -664,6 +664,8 @@ def load_fonttools_table(table_name: str, is_critical: bool, tt_font_object: "TT
             )
             return None
 
+    except MemoryError:  # pragma: no cover  # TODO: BLE001
+        raise
     except Exception as exception:
         if is_critical:
             raise PdfReadError(
