@@ -31,10 +31,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
-from .._codecs import encoding_dict_from_named_encoding
 from ..generic import ArrayObject, DictionaryObject, FloatObject, NameObject, NumberObject, TextStringObject
 from ..generic._font import Font, FontDescriptor
 from . import OrientationNotFoundError, crlf_space_check, get_display_str, measure_shown_string, mult, orient
+from ._interpreter import TextState
 
 
 def _get_number_operand(operands: list[Any], index: int, default: float) -> float:
@@ -71,21 +71,8 @@ class TextExtraction:
     """
 
     def __init__(self) -> None:
-        # Text extraction state variables
-        self.cm_matrix: list[float] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
-        self.tm_matrix: list[float] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
-        self.cm_stack: list[
-            tuple[
-                list[float],
-                DictionaryObject | None,
-                Font,
-                float,
-                float,
-                float,
-                float,
-                float,
-            ]
-        ] = []
+        # The CTM and the text state, which q saves and Q restores, and the text matrix
+        self.state = TextState()
 
         # Store the last modified matrices; can be an intermediate position
         self.cm_prev: list[float] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
@@ -95,9 +82,6 @@ class TextExtraction:
         self.memo_cm: list[float] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
         self.memo_tm: list[float] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
 
-        self.char_scale = 1.0
-        self.char_spacing = 0.0
-        self.word_spacing = 0.0
         # The threshold between kerning and a synthetic space, set to 0.475 * space_width.
         # Will be set correctly at first Tf.
         self._synthetic_space_threshold: float = 119
@@ -107,8 +91,6 @@ class TextExtraction:
             "str_widths": 0.0,
             "str_height": 0.0,
         }  # will be set to string length calculation result
-        self.TL = 0.0
-        self.font_size = 12.0  # init just in case of
         # (axis index, min, max) of baselines kept on the current extracted line.
         self._line_span: tuple[int, float, float] | None = None
         # A Td, Tm or T* that no text has been shown after yet, see process_operation.
@@ -118,13 +100,6 @@ class TextExtraction:
         self.text: str = ""
         self.output: str = ""
         self.rtl_dir: bool = False  # right-to-left
-        self.font_resource: DictionaryObject | None = None
-        self.font = Font(
-            name = "NotInitialized",
-            sub_type="Unknown",
-            encoding=encoding_dict_from_named_encoding("cp1252"),  # WinAnsiEncoding
-            font_descriptor=FontDescriptor(),
-            )
         self.orientations: tuple[int, ...] = (0, 90, 180, 270)
         self.visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None = None
         self.font_resources: dict[str, DictionaryObject] = {}
@@ -179,18 +154,18 @@ class TextExtraction:
         """Add the text that is still pending and return the whole text."""
         self.output += self.text
         if self.text != "" and self.visitor_text is not None:
-            self.visitor_text(self.text, self.memo_cm, self.memo_tm, self.font_resource, self.font_size)
+            self.visitor_text(self.text, self.memo_cm, self.memo_tm, self.state.font_resource, self.state.font_size)
         return self.output
 
     def begin_xobject(self) -> None:
         """Handle Do, before the XObject: end the text with a line break."""
         self.output += self.text
         if self.visitor_text is not None:
-            self.visitor_text(self.text, self.memo_cm, self.memo_tm, self.font_resource, self.font_size)
+            self.visitor_text(self.text, self.memo_cm, self.memo_tm, self.state.font_resource, self.state.font_size)
         if self.output and self.output[-1] != "\n":
             self.output += "\n"
             if self.visitor_text is not None:
-                self.visitor_text("\n", self.memo_cm, self.memo_tm, self.font_resource, self.font_size)
+                self.visitor_text("\n", self.memo_cm, self.memo_tm, self.state.font_resource, self.state.font_size)
 
     def create_form_extractor(self) -> "TextExtraction":
         """Create the TextExtraction that builds the text of a form XObject."""
@@ -207,8 +182,8 @@ class TextExtraction:
     def end_xobject(self) -> None:
         """Handle the end of Do, whether the XObject could be read or not."""
         self.text = ""
-        self.memo_cm = self.cm_matrix.copy()
-        self.memo_tm = self.tm_matrix.copy()
+        self.memo_cm = self.state.cm_matrix.copy()
+        self.memo_tm = self.state.tm_matrix.copy()
 
     def process_operation(self, operator: bytes, operands: list[Any]) -> None:
         if operator in self.operation_handlers:
@@ -237,7 +212,7 @@ class TextExtraction:
         """Add a space for a word gap in a TJ array and count the offset in the text width."""
         # The offset moved the pen, so it counts towards the width and the added space does not.
         # Like the glyph widths, it is scaled horizontally.
-        str_widths = self._actual_str_size["str_widths"] - offset * self.font_size * self.char_scale
+        str_widths = self._actual_str_size["str_widths"] - offset * self.state.font_size * self.state.horizontal_scaling
         # A Tf just before this TJ has already moved the text to the output.
         previous = self.text or self.output
         # A positive offset moves the next glyph back (kerning), so only a negative one can be a gap.
@@ -252,7 +227,10 @@ class TextExtraction:
         else:
             synthetic_space_threshold = self._synthetic_space_threshold
         return _FontState(
-            self.font_resource, self.font_size, synthetic_space_threshold, self._actual_str_size["str_height"]
+            self.state.font_resource,
+            self.state.font_size,
+            synthetic_space_threshold,
+            self._actual_str_size["str_height"],
         )
 
     def _post_process_text_operation(self, str_widths: float, font_state: _FontState | None = None) -> None:
@@ -264,7 +242,7 @@ class TextExtraction:
             self.text, self.output, self.cm_prev, self.tm_prev, self._line_span = crlf_space_check(
                 self.text,
                 (self.cm_prev, self.tm_prev),
-                (self.cm_matrix, self.tm_matrix),
+                (self.state.cm_matrix, self.state.tm_matrix),
                 (self.memo_cm, self.memo_tm),
                 font_state.font_resource,
                 self.orientations,
@@ -277,8 +255,8 @@ class TextExtraction:
                 self._line_span,
             )
             if text_was_empty or self.text == "":
-                self.memo_cm = self.cm_matrix.copy()
-                self.memo_tm = self.tm_matrix.copy()
+                self.memo_cm = self.state.cm_matrix.copy()
+                self.memo_tm = self.state.tm_matrix.copy()
         except OrientationNotFoundError:
             pass
 
@@ -304,9 +282,9 @@ class TextExtraction:
             operands[0],
             font,
             font_size,
-            self.char_spacing,
-            self.word_spacing,
-            self.char_scale,
+            self.state.character_spacing,
+            self.state.word_spacing,
+            self.state.horizontal_scaling,
         )
         if is_str_operands:
             text += text_operands
@@ -331,16 +309,16 @@ class TextExtraction:
         """Flush accumulated text to output and call visitor if present."""
         self.output += self.text
         if self.visitor_text is not None:
-            self.visitor_text(self.text, self.memo_cm, self.memo_tm, self.font_resource, self.font_size)
+            self.visitor_text(self.text, self.memo_cm, self.memo_tm, self.state.font_resource, self.state.font_size)
         self.text = ""
-        self.memo_cm = self.cm_matrix.copy()
-        self.memo_tm = self.tm_matrix.copy()
+        self.memo_cm = self.state.cm_matrix.copy()
+        self.memo_tm = self.state.tm_matrix.copy()
 
     # Operation handlers
 
     def _handle_bt(self, operands: list[Any]) -> None:
         """Handle BT (Begin Text) operation - Table 5.4 page 405."""
-        self.tm_matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+        self.state.tm_matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
         self._flush_text()
 
     def _handle_et(self, operands: list[Any]) -> None:
@@ -349,69 +327,44 @@ class TextExtraction:
 
     def _handle_save_graphics_state(self, operands: list[Any]) -> None:
         """Handle q (Save graphics state) operation - Table 4.7 page 219."""
-        self.cm_stack.append(
-            (
-                self.cm_matrix,
-                self.font_resource,
-                self.font,
-                self.font_size,
-                self.char_scale,
-                self.char_spacing,
-                self.word_spacing,
-                self.TL,
-            )
-        )
+        self.state.save()
 
     def _handle_restore_graphics_state(self, operands: list[Any]) -> None:
         """Handle Q (Restore graphics state) operation - Table 4.7 page 219."""
-        try:
-            (
-                self.cm_matrix,
-                self.font_resource,
-                self.font,
-                self.font_size,
-                self.char_scale,
-                self.char_spacing,
-                self.word_spacing,
-                self.TL,
-            ) = self.cm_stack.pop()
-        except MemoryError:  # pragma: no cover  # TODO: BLE001
-            raise
-        except Exception:
-            self.cm_matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+        self.state.restore()
 
     def _handle_cm(self, operands: list[Any]) -> None:
         """Handle cm (Modify current matrix) operation - Table 4.7 page 219."""
         self.output += self.text
         if self.visitor_text is not None:
-            self.visitor_text(self.text, self.memo_cm, self.memo_tm, self.font_resource, self.font_size)
+            self.visitor_text(self.text, self.memo_cm, self.memo_tm, self.state.font_resource, self.state.font_size)
         self.text = ""
         try:
-            self.cm_matrix = mult([float(operand) for operand in operands[:6]], self.cm_matrix)
+            self.state.cm_matrix = mult([float(operand) for operand in operands[:6]], self.state.cm_matrix)
         except MemoryError:  # pragma: no cover  # TODO: BLE001
             raise
         except Exception:
-            self.cm_matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
-        self.memo_cm = self.cm_matrix.copy()
-        self.memo_tm = self.tm_matrix.copy()
+            self.state.cm_matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+        self.memo_cm = self.state.cm_matrix.copy()
+        self.memo_tm = self.state.tm_matrix.copy()
 
     def _handle_tz(self, operands: list[Any]) -> None:
         """Handle Tz (Set horizontal text scaling) operation - Table 5.2 page 398."""
-        self.char_scale = _get_number_operand(operands, 0, 100.0) / 100
+        self.state.horizontal_scaling = _get_number_operand(operands, 0, 100.0) / 100
 
     def _handle_tc(self, operands: list[Any]) -> None:
         """Handle Tc (Set character spacing) operation - Table 5.2 page 398."""
-        self.char_spacing = _get_number_operand(operands, 0, 0.0)
+        self.state.character_spacing = _get_number_operand(operands, 0, 0.0)
 
     def _handle_tw(self, operands: list[Any]) -> None:
         """Handle Tw (Set word spacing) operation - Table 5.2 page 398."""
-        self.word_spacing = _get_number_operand(operands, 0, 0.0)
+        self.state.word_spacing = _get_number_operand(operands, 0, 0.0)
 
     def _handle_tl(self, operands: list[Any]) -> None:
         """Handle TL (Set Text Leading) operation - Table 5.2 page 398."""
         # The leading is measured in unscaled text space units (PDF 32000-1, 9.3.5)
         # and T* applies the text matrix to it, so it must not be scaled here.
-        self.TL = _get_number_operand(operands, 0, 0.0)
+        self.state.leading = _get_number_operand(operands, 0, 0.0)
 
     def _handle_tf(self, operands: list[Any]) -> None:
         """Handle Tf (Set font size) operation - Table 5.2 page 398."""
@@ -419,26 +372,26 @@ class TextExtraction:
             self._previous_synthetic_space_threshold = self._synthetic_space_threshold
             self.output += self.text  # .translate(cmap)
             if self.visitor_text is not None:
-                self.visitor_text(self.text, self.memo_cm, self.memo_tm, self.font_resource, self.font_size)
+                self.visitor_text(self.text, self.memo_cm, self.memo_tm, self.state.font_resource, self.state.font_size)
         self.text = ""
-        self.memo_cm = self.cm_matrix.copy()
-        self.memo_tm = self.tm_matrix.copy()
+        self.memo_cm = self.state.cm_matrix.copy()
+        self.memo_tm = self.state.tm_matrix.copy()
         try:
-            self.font_resource = self.font_resources[operands[0]]
-            self.font = self.fonts[operands[0]]
+            self.state.font_resource = self.font_resources[operands[0]]
+            self.state.font = self.fonts[operands[0]]
         except (KeyError, IndexError):  # font not found / operand missing
-            self.font_resource = None
+            self.state.font_resource = None
             font_descriptor = FontDescriptor()
-            self.font = Font(
+            self.state.font = Font(
                 "Unknown",
                 space_width=250,
                 encoding=dict.fromkeys(range(256), "�"),
                 font_descriptor=font_descriptor,
                 character_map={},
             )
-        self._synthetic_space_threshold = .475 * self.font.space_width
+        self._synthetic_space_threshold = .475 * self.state.font.space_width
         try:
-            self.font_size = float(operands[1])
+            self.state.font_size = float(operands[1])
         except MemoryError:  # pragma: no cover  # TODO: BLE001
             raise
         except Exception:
@@ -451,8 +404,8 @@ class TextExtraction:
         # i.e. tm[4] += tx, tm[5] += ty.
         tx = _get_number_operand(operands, 0, 0.0)
         ty = _get_number_operand(operands, 1, 0.0)
-        self.tm_matrix[4] += tx * self.tm_matrix[0] + ty * self.tm_matrix[2]
-        self.tm_matrix[5] += tx * self.tm_matrix[1] + ty * self.tm_matrix[3]
+        self.state.tm_matrix[4] += tx * self.state.tm_matrix[0] + ty * self.state.tm_matrix[2]
+        self.state.tm_matrix[5] += tx * self.state.tm_matrix[1] + ty * self.state.tm_matrix[3]
         str_widths = self.compute_str_widths(self._actual_str_size["str_widths"])
         self._actual_str_size["str_widths"] = 0.0
         return str_widths
@@ -475,15 +428,15 @@ class TextExtraction:
         # Fall back to the identity matrix when Tm carries the wrong number of
         # operands, mirroring _handle_cm, so the text matrix stays a six-element
         # list and later positioning operators do not read past its end.
-        self.tm_matrix = tm_matrix if len(tm_matrix) == 6 else [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+        self.state.tm_matrix = tm_matrix if len(tm_matrix) == 6 else [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
         str_widths = self.compute_str_widths(self._actual_str_size["str_widths"])
         self._actual_str_size["str_widths"] = 0.0
         return str_widths
 
     def _handle_t_star(self, operands: list[Any]) -> float:
         """Handle T* (Move to next line) operation - Table 5.5 page 406."""
-        self.tm_matrix[4] -= self.TL * self.tm_matrix[2]
-        self.tm_matrix[5] -= self.TL * self.tm_matrix[3]
+        self.state.tm_matrix[4] -= self.state.leading * self.state.tm_matrix[2]
+        self.state.tm_matrix[5] -= self.state.leading * self.state.tm_matrix[3]
         str_widths = self.compute_str_widths(self._actual_str_size["str_widths"])
         self._actual_str_size["str_widths"] = 0.0
         return str_widths
@@ -496,12 +449,12 @@ class TextExtraction:
         self.text, self.rtl_dir, self._actual_str_size = self._handle_tj(
             self.text,
             operands,
-            self.cm_matrix,
-            self.tm_matrix,
-            self.font_resource,
-            self.font,
+            self.state.cm_matrix,
+            self.state.tm_matrix,
+            self.state.font_resource,
+            self.state.font,
             self.orientations,
-            self.font_size,
+            self.state.font_size,
             self.rtl_dir,
             self.visitor_text,
             self._actual_str_size,
