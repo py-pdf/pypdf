@@ -1578,7 +1578,8 @@ def test__derive_encoding_from_truetype_font_file__windows_symbol_macintosh_glyp
         pytest.param("/afii62833", "\uFEF2", id="yeh-final"),
         pytest.param("/afii62840", "\uFEFB", id="lam-alef-isolated"),
         pytest.param("/afii62841", "\uFEFC", id="lam-alef-final"),
-        pytest.param("/afii62814", "/afii62814", id="disputed-afii62814-unchanged"),
+        pytest.param("/afii62814", "\uFEDB", id="kaf-initial"),
+        pytest.param("/afii62826", "\uFEEB", id="heh-initial"),
     ],
 )
 def test_get_encoding__resolves_afii_arabic_glyphs(glyph_name: str, expected: str) -> None:
