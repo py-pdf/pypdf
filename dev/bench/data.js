@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797949250396,
+  "lastUpdate": 1797949419984,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -191671,6 +191671,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.03315281436115379",
             "extra": "mean: 689.526332000014 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "info@martin-thoma.de",
+            "name": "Martin Thoma",
+            "username": "MartinThoma"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "3b2749bea089be88bd2a0f90ce0466463061d9d2",
+          "message": "BUG: Find pages and objects by identity before comparing their content (#4681)\n\nremove_page() with a page or a reference, and PdfWriter.get_reference(),\nlooked the object up with list.index(). That compares dictionaries by\nvalue, and the first equal dictionary wins. With three blank pages of\nthe same size, all three are equal:\n\n    writer = PdfWriter()\n    for _ in range(3):\n        writer.add_blank_page(width=200, height=200)\n    page = writer.pages[1]\n    writer.remove_page(page)\n    writer.pages[0] is page  # True: page 0 was removed, not page 1\n\nThe same happened for get_reference(), which returned the reference of\nthe first equal object, so it pointed to another object.\n\nBoth now look for the object itself (is) first. They compare by value\nonly if the object is not in the list, which is what they did before.\n\nCo-authored-by: Claude Sonnet 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-22T15:18:48+01:00",
+          "tree_id": "7a9a4026d1b38c353a3cb8f803e7e8b81eeb83ef",
+          "url": "https://github.com/py-pdf/pypdf/commit/3b2749bea089be88bd2a0f90ce0466463061d9d2"
+        },
+        "date": 1797949402552,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 36.20225733592747,
+            "unit": "iter/sec",
+            "range": "stddev: 0.012670148661801063",
+            "extra": "mean: 27.622586921053408 msec\nrounds: 38"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 30.67753162578286,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0050460421956801714",
+            "extra": "mean: 32.597146739131794 msec\nrounds: 23"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.1407306196919687,
+            "unit": "iter/sec",
+            "range": "stddev: 0.03058441682656713",
+            "extra": "mean: 876.6311544000018 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 36.16867607280378,
+            "unit": "iter/sec",
+            "range": "stddev: 0.014957285473158447",
+            "extra": "mean: 27.648233460000142 msec\nrounds: 50"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.23692834996208756,
+            "unit": "iter/sec",
+            "range": "stddev: 0.021595418572434216",
+            "extra": "mean: 4.2206852838000035 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.1316886657222025,
+            "unit": "iter/sec",
+            "range": "stddev: 0.02199726986660584",
+            "extra": "mean: 883.6352526000042 msec\nrounds: 5"
           }
         ]
       }
