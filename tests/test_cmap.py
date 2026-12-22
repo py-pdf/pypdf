@@ -25,6 +25,7 @@ from pypdf._cmap import (
 from pypdf._codecs import charset_encoding
 from pypdf.constants import FontFlags
 from pypdf.errors import LimitReachedError
+from pypdf.filters import FlateDecode
 from pypdf.generic import (
     ArrayObject,
     BooleanObject,
@@ -1633,7 +1634,7 @@ def test_get_encoding__to_unicode_strips_comments(caplog: pytest.LogCaptureFixtu
     )
     font = DictionaryObject({NameObject("/ToUnicode"): to_unicode})
 
-    _, map_dict = get_encoding(font)
+    _, map_dict = get_encoding(font, "Type1", FontDescriptor())
 
     assert map_dict == {"\x01": "A"}
     assert caplog.text == ""
