@@ -2064,5 +2064,5 @@ def test_stream_with_a_non_integer_length(replacement: bytes) -> None:
 def test_stream_with_a_non_integer_length_is_an_error_in_strict_mode() -> None:
     """In strict mode a non-integer /Length is reported like a missing one."""
     data = (RESOURCE_ROOT / "toy.pdf").read_bytes().replace(b"/Length 396", b"/Length 19.5")
-    with pytest.raises(PdfStreamError, match="^Stream length is not an integer$"):
+    with pytest.raises(PdfStreamError, match=r"^Stream length is not an integer$"):
         PdfReader(BytesIO(data), strict=True).pages[0].get_contents()
