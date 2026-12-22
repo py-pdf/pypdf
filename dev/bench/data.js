@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797959844637,
+  "lastUpdate": 1797961625571,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -138407,6 +138407,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0021236142125348923",
             "extra": "mean: 632.8868576000048 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "143160525+Ohyesabhi28@users.noreply.github.com",
+            "name": "Abhinav Nair",
+            "username": "Ohyesabhi28"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "e9e5e7977b021422b1be4cfa27229cf123ae50b5",
+          "message": "ROB: Skip missing annotations in append() and accept link actions without /S (#4647)\n\n* ROB: Skip missing annotations and accept link actions without /S in append()\n\nPdfWriter.append() raised an AttributeError for an annotation which\nreferences an object that does not exist, and a KeyError for a link\nannotation whose action has no /S entry.\n\nA missing annotation is now skipped. A link action without /S is no longer\ntreated as a GoTo action, so the link is copied unchanged.\n\n* ROB: Read the link action in a single step\n\nApply the review suggestion: resolve the /A entry with get_object() instead\nof checking for an indirect reference first.",
+          "timestamp": "2026-12-22T18:45:24+01:00",
+          "tree_id": "bdcd07a54f462ef5afc32ac2db6be27c7dc90ed5",
+          "url": "https://github.com/py-pdf/pypdf/commit/e9e5e7977b021422b1be4cfa27229cf123ae50b5"
+        },
+        "date": 1797961613325,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 14.417305244974076,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0072928751961063186",
+            "extra": "mean: 69.36108953846306 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 31.926434073936626,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006543169120644157",
+            "extra": "mean: 31.32200726470599 msec\nrounds: 34"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.5806433823713189,
+            "unit": "iter/sec",
+            "range": "stddev: 0.04374952360376737",
+            "extra": "mean: 1.7222274986000001 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 37.37706098209633,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0012871033549764538",
+            "extra": "mean: 26.7543775172425 msec\nrounds: 29"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.22220112698050926,
+            "unit": "iter/sec",
+            "range": "stddev: 0.02472666700187147",
+            "extra": "mean: 4.500427219200003 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 2.4167394927348003,
+            "unit": "iter/sec",
+            "range": "stddev: 0.021301378484800553",
+            "extra": "mean: 413.7806342000033 msec\nrounds: 5"
           }
         ]
       }
