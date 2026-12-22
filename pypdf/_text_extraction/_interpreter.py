@@ -12,7 +12,7 @@ from .._configuration import get_configuration
 from .._utils import _TraversalState, logger_warning
 from ..generic import ContentStream, DictionaryObject, NameObject, StreamObject
 from ..generic._font import Font
-from . import _get_content_stream_for_text
+from . import _create_fonts, _get_content_stream_for_text, _get_font_resources, _get_page_resources
 
 if TYPE_CHECKING:
     from ._text_extractor import TextExtraction
@@ -95,9 +95,6 @@ def _read_text_content(
     Returns None if the content stream cannot hold text, so that no
     TextExtraction is created for a form XObject without text.
     """
-    # _page imports this module, so import its helpers here.
-    from .._page import _create_fonts, _get_font_resources, _get_page_resources  # noqa: PLC0415
-
     resources = _get_page_resources(obj)
     if not resources:
         # No resources means no text is possible (no font); we consider the

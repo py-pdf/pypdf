@@ -15,8 +15,15 @@ from unittest import mock
 import pytest
 
 from pypdf import PdfReader, PdfWriter, apply_configuration, mult
-from pypdf._page import PageObject, _create_fonts, _get_font_resources, _get_page_resources
-from pypdf._text_extraction import get_display_str, measure_shown_string, set_custom_rtl
+from pypdf._page import PageObject
+from pypdf._text_extraction import (
+    _create_fonts,
+    _get_font_resources,
+    _get_page_resources,
+    get_display_str,
+    measure_shown_string,
+    set_custom_rtl,
+)
 from pypdf._text_extraction._layout_mode._fixed_width_page import (
     BTGroup,
     fixed_width_page,

@@ -47,6 +47,9 @@ from typing import (
 from ._configuration import get_configuration
 from ._protocols import PdfCommonDocProtocol
 from ._text_extraction import (
+    _create_fonts,
+    _get_font_resources,
+    _get_page_resources,
     _layout_mode,
 )
 from ._text_extraction._interpreter import TextExtractionContext, interpret_content
@@ -87,7 +90,6 @@ from .generic import (
     StreamObject,
     is_null_or_none,
 )
-from .generic._font import Font
 
 try:
     from PIL.Image import Image
@@ -98,70 +100,6 @@ except ImportError:
     pil_not_imported = True  # error will be raised only when using images
 
 MERGE_CROP_BOX = "cropbox"  # DEPRECATED: Use pypdf.Configuration.
-
-
-def _get_page_resources(obj: Any, inherit: bool = True) -> DictionaryObject:
-    """
-    Return the /Resources, or an empty dictionary if missing or malformed.
-
-    With ``inherit=False``, only the /Resources set on the page itself are used,
-    not those inherited from its parents.
-    """
-    if inherit:
-        resources = obj.get_inherited(key=PageAttributes.RESOURCES, default=DictionaryObject())
-    else:
-        resources = obj.get(PageAttributes.RESOURCES)
-    if is_null_or_none(resources):
-        return DictionaryObject()
-    resources = resources.get_object()
-    if not isinstance(resources, DictionaryObject):
-        logger_warning(
-            "Page resources are not a dictionary: %(resources)s",
-            source=__name__,
-            resources=resources,
-        )
-        return DictionaryObject()
-    return resources
-
-
-def _get_font_resources(resources: Any) -> DictionaryObject:
-    """Return the /Font resources, or an empty dictionary if missing or malformed."""
-    fonts = resources.get(Resources.FONT)
-    if is_null_or_none(fonts):
-        return DictionaryObject()
-    fonts = fonts.get_object()
-    if not isinstance(fonts, DictionaryObject):
-        logger_warning(
-            "Font resources are not a dictionary: %(fonts)s",
-            source=__name__,
-            fonts=fonts,
-        )
-        return DictionaryObject()
-    return fonts
-
-
-def _create_fonts(font_resources: DictionaryObject) -> dict[str, Font]:
-    """
-    Create a Font for every entry of a /Font resource dictionary.
-
-    Both text extraction modes use this, so that they read the same fonts. An
-    entry that is not a font dictionary, or whose Font cannot be created, is
-    skipped.
-
-    Returns:
-        The Font objects, keyed by font name.
-
-    """
-    fonts: dict[str, Font] = {}
-    for font_name in font_resources:
-        font_dictionary = font_resources[font_name]
-        if not isinstance(font_dictionary, DictionaryObject):
-            continue
-        try:
-            fonts[font_name] = Font.from_font_resource(font_dictionary)
-        except (AttributeError, TypeError):
-            continue
-    return fonts
 
 
 def _get_rectangle(self: Any, name: str, defaults: Iterable[str]) -> RectangleObject:
