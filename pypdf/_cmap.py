@@ -709,7 +709,7 @@ def _parse_encoding_from_embedded_font(font_dictionary: DictionaryObject) -> dic
         )
         return {}
 
-    if not (font_file_data := font_file_dict.get_data()):
+    if not (font_file_data := font_file_dict._get_data_without_caching()):
         return {}
 
     digest = sha256(font_file_data).digest()
