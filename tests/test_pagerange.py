@@ -266,6 +266,46 @@ def test_addition_gap_with_none_start() -> None:
     assert exc.value.args[0] == "Can't add PageRanges with gap"
 
 
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("0:2", "-1:"),
+        ("0:3", "-2:"),
+        ("5:", "-1:"),
+        ("0:5", "3:-1"),
+        (":3", "-2:"),
+    ],
+)
+def test_addition_incomparable_indices(a: str, b: str) -> None:
+    """
+    Adding page ranges raises a ValueError if a negative index has to be compared to a non-negative one.
+
+    The order of such indices depends on the number of pages (issue #4695).
+    """
+    for first, second in ((a, b), (b, a)):
+        with pytest.raises(
+            ValueError, match=r"^Can't add PageRanges: negative and non-negative indices can't be compared$"
+        ):
+            PageRange(first) + PageRange(second)
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "expected"),
+    [
+        # Only negative indices are compared.
+        (":-1", "-1:", ":"),
+        ("-5:-2", "-3:", "-5:"),
+        # An open bound does not need to be compared to the other index.
+        (":", "-2:", ":"),
+        ("5:", "7:-1", "5:"),
+    ],
+)
+def test_addition_negative_indices(a: str, b: str, expected: str) -> None:
+    """Page ranges with negative indices can be added if the result does not depend on the number of pages."""
+    assert PageRange(a) + PageRange(b) == PageRange(expected)
+    assert PageRange(b) + PageRange(a) == PageRange(expected)
+
+
 def test_addition_non_page_range() -> None:
     with pytest.raises(TypeError) as exc:
         PageRange(slice(0, 5)) + "2:7"  # type: ignore[operator]
