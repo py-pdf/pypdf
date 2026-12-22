@@ -27,6 +27,7 @@
 # ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, NamedTuple
@@ -35,6 +36,8 @@ from .._codecs import encoding_dict_from_named_encoding
 from ..generic import ArrayObject, DictionaryObject, FloatObject, NameObject, NumberObject, TextStringObject
 from ..generic._font import Font, FontDescriptor
 from . import OrientationNotFoundError, crlf_space_check, get_display_str, measure_shown_string, mult, orient
+
+_RAISED_FRACTION = re.compile(r"\d+[/⁄∕]\d+")
 
 
 def _get_number_operand(operands: list[Any], index: int, default: float) -> float:
@@ -113,6 +116,7 @@ class TextExtraction:
         self._line_span: tuple[int, float, float] | None = None
         # A Td, Tm or T* that no text has been shown after yet, see process_operation.
         self._pending_move: _PendingMove | None = None
+        self._fraction_start: tuple[int, float, float] | None = None
 
         # Text extraction variables
         self.text: str = ""
@@ -170,18 +174,72 @@ class TextExtraction:
         self.rtl_dir = False
         self._line_span = None
         self._pending_move = None
+        self._fraction_start = None
 
     def compute_str_widths(self, str_widths: float) -> float:
         return str_widths / 1000
 
+    def _check_fraction(self, move: _PendingMove, start: int, previous: list[float]) -> None:
+        """Recognize a raised fraction or a numerator, slash and lowered denominator."""
+        pending = self._fraction_start
+        self._fraction_start = None
+        current = mult(self.tm_matrix, self.cm_matrix)
+        if self.rtl_dir or orient(previous) != 0 or orient(current) != 0:
+            return
+        height = self.font_size * abs(current[3])
+        baseline = current[5]
+        fragment = self.text[start:]
+        if pending is not None:
+            # A split fraction must advance from numerator to slash to denominator.
+            if current[4] <= previous[4]:
+                return
+            offset, base_y, base_height = pending
+            # The numerator may already have been flushed by ET or Tf.
+            prefix = self.output + self.text[:start]
+            tail = prefix[offset:]
+            if tail.isdecimal() and fragment in ("/", "⁄", "∕") and baseline == base_y:
+                self._fraction_start = pending
+            elif (
+                tail.endswith(("/", "⁄", "∕"))
+                and tail[:-1].isdecimal()
+                and fragment[:1].isdecimal()
+                and baseline < base_y
+                and 0 < height < base_height
+            ):
+                if offset < len(self.output):
+                    self.output = self.output[:offset] + " " + self.output[offset:]
+                else:
+                    index = offset - len(self.output)
+                    self.text = self.text[:index] + " " + self.text[index:]
+            return
+
+        previous_height = move.font_state.str_height * abs(previous[3])
+        rise = baseline - previous[5]
+        if not (0 < height < previous_height and rise > 0):
+            return
+        if fragment.isdecimal():
+            self._fraction_start = (len(self.output) + start, previous[5], previous_height)
+        elif height <= 0.8 * previous_height and rise > 0.2 * previous_height and _RAISED_FRACTION.match(fragment):
+            self.text = self.text[:start] + " " + fragment
+
     def process_operation(self, operator: bytes, operands: list[Any]) -> None:
         if operator in self.operation_handlers:
             handler = self.operation_handlers[operator]
+            previous = None
             if operator == b"Tj" and self._pending_move is not None:
                 pending_move = self._pending_move
                 self._pending_move = None
+                if self._fraction_start is not None or (self.text or self.output)[-1:].isdecimal():
+                    previous = mult(self.tm_prev, self.cm_prev)
                 self._post_process_text_operation(pending_move.str_widths, pending_move.font_state)
+                start = len(self.text)
+            elif operator == b"Tj":
+                self._fraction_start = None
             str_widths = handler(operands)
+            if previous is not None and (
+                self._fraction_start is not None or (self.text[:start] or self.output)[-1:].isdecimal()
+            ):
+                self._check_fraction(pending_move, start, previous)
 
             # Post-process operations that affect text positioning. A move only matters once
             # text is shown from the new position, so it is compared then: a move that is not
