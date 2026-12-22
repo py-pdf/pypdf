@@ -208,9 +208,10 @@ def _parse_to_unicode(
     to_unicode_dictionary = font_dictionary["/ToUnicode"].get_object()
     cmap_bytes: bytes
     if isinstance(to_unicode_dictionary, StreamObject):
-        cmap_bytes = to_unicode_dictionary.get_data()
-    else:  # If (to_unicode_dictionary is None) or cast(str, to_unicode_dictionary).startswith("/Identity"):
-           # the full range 0000-FFFF will be processed
+        cmap_bytes = to_unicode_dictionary._get_data_without_caching()
+    else:
+        # Non-stream values such as /Identity have no CMap data to parse. A
+        # minimal two-byte range is sufficient to infer the source-code width.
         cmap_bytes = b"beginbfrange\n<0000> <0001> <0000>\nendbfrange"
     if isinstance(cmap_bytes, str):
         cmap_bytes = cmap_bytes.encode()
@@ -268,7 +269,7 @@ def _parse_embedded_cmap(stream: StreamObject) -> dict[str, Any]:
 
     int_entry: list[int] = []
     for cmap_stream in reversed(chain):
-        cmap_bytes = cmap_stream.get_data()
+        cmap_bytes = cmap_stream._get_data_without_caching()
         if isinstance(cmap_bytes, str):
             cmap_bytes = cmap_bytes.encode()
         _parse_cmap_lines(
