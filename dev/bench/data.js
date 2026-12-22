@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797953595311,
+  "lastUpdate": 1797959680194,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -138341,6 +138341,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.004629811920107451",
             "extra": "mean: 361.94013219999306 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "info@martin-thoma.de",
+            "name": "Martin Thoma",
+            "username": "MartinThoma"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "0b9b2f0764314b762b765df863d56bc151fbbf41",
+          "message": "MAINT: Interpret content streams for text outside of PageObject (#4670)\n\n* MAINT: Interpret content streams for text outside of PageObject\n\nPageObject._extract_text() read the resources and fonts and ran the loop\nover the operators, _extract_text__xform() handled Do, and a form XObject\nwas read by calling the page's public extract_xform_text(), which called\n_extract_text() again. So the interpreter of plain mode was split between\n_page.py and TextExtraction, could only be used through a PageObject, and\nthe cycle check and the xform_maximum_invocations_per_extraction limit,\nwhich protect against crafted files, were passed along through three\nmethods.\n\nThe new module _text_extraction/_interpreter.py has interpret_content(),\nwhich reads the resources and fonts of a page or form XObject and runs the\nloop, and the handling of Do, with the cycle check and the\nxform_maximum_invocations_per_extraction limit. What stays the same for a\npage and its form XObjects (the document, the space width, the operand\nvisitors, the form XObjects being read and the number read so far) is a\nTextExtractionContext. TextExtraction gets the events of Do\n(begin_xobject(), create_form_extractor(), add_form_text() and\nend_xobject()) and finish(), which add the text as the loop did.\n_extract_text__xform() is gone; extract_xform_text() is unchanged.\n_page.py shrinks from 2,789 to 2,633 lines.\n\nThe plain text and every visitor_text, visitor_operand_before and\nvisitor_operand_after call are the same as before, compared call by call\nwith the matrices on the first 5 pages of 446 PDFs of resources/,\nsample-files and the test cache, with all orientations, with\norientations=(0,) and without visitors. The warnings about form XObjects\n(\"Impossible to decode XFormObject\", \"Detected cyclic form XObject\nreference\", \"Exceeded … form XObject invocations\") are the same, but are\nlogged by pypdf._text_extraction._interpreter instead of pypdf._page.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n\n* TST: Extract the text of one form XObject with extract_xform_text()\n\nBefore, every form XObject went through PageObject.extract_xform_text(),\nso any text extraction test covered it. The interpreter now reads form\nXObjects without it, and no test called the public method directly.\n\nThe map of sample-files/029-optional-content-groups/ocg_map_test.pdf draws\nits scale bar and the note on its sources in the form XObject /Group_6.\nThe test extracts that form's text and checks that it is part of the\ntext of the page.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n\n* MAINT: Rename _interpret_form() to _interpret_form_xobject()\n\nIn pypdf, \"form\" mostly means an interactive form (AcroForm and its\nfields). The function reads a form XObject (ISO 32000-2:2020, 8.10), so\nits name says so, as begin_xobject() and end_xobject() do.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n\n* MAINT: Document TextExtractionContext and name the font resources alike\n\nTextExtractionContext only said that it holds what stays the same for a\npage and its form XObjects. Its docstring now says what each attribute is\nfor, in particular that known_ids and traversal_state are the limits\nagainst cyclic and excessive form XObjects, and that visitor_text is kept\nby the TextExtraction instead.\n\nThe fonts that Tf can select by name were font_dictionaries in\n_TextContent and font_resources in TextExtraction. Both are now\nfont_resources, and the whole /Font dictionary they are taken from is\nall_font_resources.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n\n* MAINT: Describe interpret_content() in its own docstring\n\nThe module docstring of _interpreter.py described what interpret_content()\ndoes, while the function's docstring had only its summary. The description\nis now in the function's docstring, and the module docstring names the\nfunction as the entry point.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n\n* MAINT: Move the font helpers of text extraction out of _page.py\n\n_read_text_content() in _text_extraction/_interpreter.py imported\n_create_fonts(), _get_font_resources() and _get_page_resources() from\n_page.py inside the function, because _page.py imports the interpreter.\nThe three functions now live in _text_extraction/__init__.py, which\n_page.py already imports from, so the interpreter imports them at the top\nof the module and the local import with its noqa is gone.\n\n_create_fonts() and _get_font_resources() are only used by text\nextraction. _get_page_resources() is also used by merge_page(), which now\nimports it from _text_extraction.\n\nThe functions are moved unchanged. The only visible difference is the\nlogger name of the warnings \"Page resources are not a dictionary\" and\n\"Font resources are not a dictionary\": pypdf._text_extraction instead of\npypdf._page.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n\n* MAINT: Keep only the summary in the module docstring of _interpreter.py\n\nThe docstring of interpret_content() describes what the module does, so\nthe module docstring does not need to name it.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-22T18:12:21+01:00",
+          "tree_id": "62f1c7c7e6edfab789a23b887a1583127738b413",
+          "url": "https://github.com/py-pdf/pypdf/commit/0b9b2f0764314b762b765df863d56bc151fbbf41"
+        },
+        "date": 1797959663164,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 8.542824260733266,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005877156788824304",
+            "extra": "mean: 117.05730675000048 msec\nrounds: 8"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 22.666315792099184,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0015663416105253034",
+            "extra": "mean: 44.118329999998096 msec\nrounds: 24"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.36883189842779746,
+            "unit": "iter/sec",
+            "range": "stddev: 0.023964984068211587",
+            "extra": "mean: 2.7112622424000024 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 22.89045259903664,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0015526847137914883",
+            "extra": "mean: 43.686335849999125 msec\nrounds: 20"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.13843746108690813,
+            "unit": "iter/sec",
+            "range": "stddev: 0.033205611789979925",
+            "extra": "mean: 7.223478328400006 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.580061251061745,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0021236142125348923",
+            "extra": "mean: 632.8868576000048 msec\nrounds: 5"
           }
         ]
       }
