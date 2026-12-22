@@ -423,10 +423,8 @@ def _create_fonts(font_resources: DictionaryObject) -> dict[str, Font]:
     return fonts
 
 
-def _get_properties_resource(resources: DictionaryObject | None) -> DictionaryObject | None:
+def _get_properties_resource(resources: DictionaryObject) -> DictionaryObject | None:
     """Return the /Properties dictionary from resources, if present."""
-    if not resources:
-        return None
     properties_raw = resources.get("/Properties")
     properties_obj = (
         properties_raw.get_object()
@@ -459,11 +457,8 @@ def _extract_actual_text(
     if isinstance(raw, IndirectObject):
         raw = raw.get_object()
     if isinstance(raw, bytes):
-        decoded = create_string_object(raw)
-        return str(decoded) if isinstance(decoded, str) else None
-    if isinstance(raw, str):
-        return str(raw)
-    return None
+        raw = create_string_object(raw)
+    return str(raw) if isinstance(raw, str) else None
 
 
 class _ActualTextTracker:
@@ -503,7 +498,7 @@ class _ActualTextTracker:
             self.begin_bmc()
         elif op == b"BDC":
             self.begin_bdc(operands)
-        elif op == b"EMC":
+        else:
             self.end_emc()
 
     def consume(self) -> str | None:

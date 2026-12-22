@@ -2213,7 +2213,8 @@ def test_extract_text__actual_text_from_properties_resource(extraction_mode: str
     props = DictionaryObject({
         NameObject("/MC0"): writer._add_object(
             DictionaryObject({NameObject("/ActualText"): writer._add_object(TextStringObject("fi"))})
-        )
+        ),
+        NameObject("/MC1"): DictionaryObject({NameObject("/ActualText"): TextStringObject("ce")}),
     })
     page[NameObject("/Resources")] = DictionaryObject({
         NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)}),
@@ -2223,7 +2224,7 @@ def test_extract_text__actual_text_from_properties_resource(extraction_mode: str
     stream.set_data(
         b"BT /F1 12 Tf 72 50 Td (Of) Tj "
         b"/Span /MC0 BDC 11 0 Td (X) Tj EMC "
-        b"8 0 Td (ce) Tj ET"
+        b"/Span /MC1 BDC 8 0 Td (Y) Tj EMC ET"
     )
     page[NameObject("/Contents")] = writer._add_object(stream)
 
