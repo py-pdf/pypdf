@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797965773018,
+  "lastUpdate": 1797965979874,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -192199,6 +192199,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.024345742732704775",
             "extra": "mean: 580.7887334000043 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "133477157+jedfoong@users.noreply.github.com",
+            "name": "Jed Foong",
+            "username": "jedfoong"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "21e7f851b92b7692f7fcd7c84f721eeb988a5791",
+          "message": "MAINT: Allow integer coordinates in RectangleObject getter annotations (#4687)\n\nRefs #3689. Implementation and tests assisted by OpenAI Codex (GPT-6.2 Sol).",
+          "timestamp": "2026-12-22T19:54:09+01:00",
+          "tree_id": "0b373812d64bee0af4801e0caa5cd653c9ccae07",
+          "url": "https://github.com/py-pdf/pypdf/commit/21e7f851b92b7692f7fcd7c84f721eeb988a5791"
+        },
+        "date": 1797965961101,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 31.31537067844779,
+            "unit": "iter/sec",
+            "range": "stddev: 0.015233419688113738",
+            "extra": "mean: 31.933200161294312 msec\nrounds: 31"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 25.505855560989932,
+            "unit": "iter/sec",
+            "range": "stddev: 0.012927356018759517",
+            "extra": "mean: 39.20668325000065 msec\nrounds: 20"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.0975249461411134,
+            "unit": "iter/sec",
+            "range": "stddev: 0.03222102940205237",
+            "extra": "mean: 911.1410210000145 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 32.62032870732475,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01879907923172804",
+            "extra": "mean: 30.655730326085106 msec\nrounds: 46"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.21709507109132867,
+            "unit": "iter/sec",
+            "range": "stddev: 0.05081530289574564",
+            "extra": "mean: 4.606276849000016 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.0819199580719232,
+            "unit": "iter/sec",
+            "range": "stddev: 0.022369886300061915",
+            "extra": "mean: 924.2827923999926 msec\nrounds: 5"
           }
         ]
       }
