@@ -155,14 +155,10 @@ class TextExtraction:
         self,
         orientations: tuple[int, ...] = (0, 90, 180, 270),
         visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None = None,
-        font_resources: dict[str, DictionaryObject] | None = None,
-        fonts: dict[str, Font] | None = None
     ) -> None:
         """Initialize the extractor with extraction parameters."""
         self.orientations = orientations
         self.visitor_text = visitor_text
-        self.font_resources = font_resources or {}
-        self.fonts = fonts or {}
 
         # Reset state
         self.text = ""
@@ -171,8 +167,48 @@ class TextExtraction:
         self._line_span = None
         self._pending_move = None
 
+    def set_fonts(self, font_resources: dict[str, DictionaryObject], fonts: dict[str, Font]) -> None:
+        """Set the fonts that Tf can select, by their names in the resources."""
+        self.font_resources = font_resources
+        self.fonts = fonts
+
     def compute_str_widths(self, str_widths: float) -> float:
         return str_widths / 1000
+
+    def finish(self) -> str:
+        """Add the text that is still pending and return the whole text."""
+        self.output += self.text
+        if self.text != "" and self.visitor_text is not None:
+            self.visitor_text(self.text, self.memo_cm, self.memo_tm, self.font_resource, self.font_size)
+        return self.output
+
+    def begin_xobject(self) -> None:
+        """Handle Do, before the XObject: end the text with a line break."""
+        self.output += self.text
+        if self.visitor_text is not None:
+            self.visitor_text(self.text, self.memo_cm, self.memo_tm, self.font_resource, self.font_size)
+        if self.output and self.output[-1] != "\n":
+            self.output += "\n"
+            if self.visitor_text is not None:
+                self.visitor_text("\n", self.memo_cm, self.memo_tm, self.font_resource, self.font_size)
+
+    def create_form_extractor(self) -> "TextExtraction":
+        """Create the TextExtraction that builds the text of a form XObject."""
+        extractor = TextExtraction()
+        extractor.initialize_extraction(self.orientations, self.visitor_text)
+        return extractor
+
+    def add_form_text(self, extractor: "TextExtraction") -> None:
+        """Add the text of a form XObject, built by create_form_extractor()."""
+        # Each text piece inside the form has already been reported via visitor_text
+        # while the form was being interpreted (issue #4079).
+        self.output += extractor.finish()
+
+    def end_xobject(self) -> None:
+        """Handle the end of Do, whether the XObject could be read or not."""
+        self.text = ""
+        self.memo_cm = self.cm_matrix.copy()
+        self.memo_tm = self.tm_matrix.copy()
 
     def process_operation(self, operator: bytes, operands: list[Any]) -> None:
         if operator in self.operation_handlers:

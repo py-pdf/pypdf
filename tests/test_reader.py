@@ -24,11 +24,12 @@ from pypdf.errors import (
     PdfStreamError,
     WrongPasswordError,
 )
-from pypdf.filters import FlateDecode
+from pypdf.filters import FlateDecode, decode_stream_data
 from pypdf.generic import (
     ArrayObject,
     Destination,
     DictionaryObject,
+    EncodedStreamObject,
     IndirectObject,
     NameObject,
     NullObject,
@@ -2929,6 +2930,50 @@ def test_objstm_cache_hit_returns_target():
     ref = IndirectObject(second_id, 0, reader)
     result = reader._get_object_from_stream(ref)
     assert result is reader.cache_get_indirect_object(0, second_id)
+
+
+def test_get_object_from_stream__does_not_retain_decoded_object_stream():
+    """Resolving objects from an object stream does not keep its decoded data cached."""
+    reader = PdfReader(RESOURCE_ROOT / "crazyones.pdf")
+    object_stream_ids = {stream_id for stream_id, _ in reader.xref_objStm.values()}
+    assert object_stream_ids
+
+    for idnum in reader.xref_objStm:
+        assert reader.get_object(idnum) is not None
+
+    for stream_id in object_stream_ids:
+        object_stream = reader.get_object(stream_id)
+        assert isinstance(object_stream, EncodedStreamObject)
+        assert object_stream.decoded_self is None
+
+
+def test_get_object_from_stream__decodes_object_stream_once():
+    """All objects of an object stream are parsed from a single decode of the stream."""
+    reader = PdfReader(RESOURCE_ROOT / "crazyones.pdf")
+    object_stream_ids = {stream_id for stream_id, _ in reader.xref_objStm.values()}
+
+    with mock.patch(
+        "pypdf.filters.decode_stream_data", wraps=decode_stream_data
+    ) as decode:
+        for idnum in reader.xref_objStm:
+            assert reader.get_object(idnum) is not None
+        decoded_ids = [call.args[0].indirect_reference.idnum for call in decode.call_args_list]
+
+    assert sorted(decoded_ids) == sorted(object_stream_ids)
+
+
+def test_get_object_from_stream__preserves_existing_decoded_cache():
+    """A decoded cache created before by the user is kept."""
+    reader = PdfReader(RESOURCE_ROOT / "crazyones.pdf")
+    idnum, (stream_id, _) = next(iter(reader.xref_objStm.items()))
+    object_stream = reader.get_object(stream_id)
+    assert isinstance(object_stream, EncodedStreamObject)
+    object_stream.get_data()
+    cache = object_stream.decoded_self
+    assert cache is not None
+
+    assert reader.get_object(idnum) is not None
+    assert object_stream.decoded_self is cache
 
 
 def test_objstm_skips_cache_for_overridden_objects():
