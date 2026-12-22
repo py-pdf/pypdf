@@ -2043,42 +2043,26 @@ def test_decode_pdfdocencoding_performance():
     )
 
 
-def _pdf_with_non_numeric_stream_length(length: bytes) -> bytes:
-    """A one-page PDF whose content stream declares a non-numeric /Length."""
-    objects = [
-        b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
-        b"<< /Length " + length + b" >>\nstream\nBT /F1 12 Tf ET\nendstream",
-    ]
-    out = bytearray(b"%PDF-1.7\n")
-    offsets = []
-    for number, body in enumerate(objects, start=1):
-        offsets.append(len(out))
-        out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
-    xref_position = len(out)
-    out += b"xref\n0 %d\n" % (len(objects) + 1)
-    out += b"0000000000 65535 f \n"
-    for offset in offsets:
-        out += b"%010d 00000 n \n" % offset
-    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (
-        len(objects) + 1,
-        xref_position,
-    )
-    return bytes(out)
-
-
 @pytest.mark.parametrize(
-    "length",
-    [b"<< /NotANumber true >>", b"19.0", b"19.5"],
+    "replacement",
+    [b"/Length << /NotANumber true >>", b"/Length 19.0", b"/Length 19.5"],
     ids=["dict", "float-integer-value", "float-fractional-value"],
 )
-def test_stream_with_non_numeric_length(length: bytes) -> None:
-    """A /Length that is not an integer must not raise TypeError.
+def test_stream_with_a_non_integer_length(replacement: bytes) -> None:
+    """A /Length that is not an integer is read up to the endstream marker.
 
-    The reader already falls back to scanning for the endstream marker when
-    /Length is missing or None; a non-numeric value takes the same path.
+    The reader falls back to scanning for the marker when /Length is missing;
+    a non-integer value takes the same path rather than raising TypeError out
+    of stream.read().
     """
-    reader = PdfReader(BytesIO(_pdf_with_non_numeric_stream_length(length)))
+    data = (RESOURCE_ROOT / "toy.pdf").read_bytes().replace(b"/Length 396", replacement)
+    reader = PdfReader(BytesIO(data))
     assert len(reader.pages) == 1
     assert isinstance(reader.pages[0].get_contents(), ContentStream)
+
+
+def test_stream_with_a_non_integer_length_is_an_error_in_strict_mode() -> None:
+    """In strict mode a non-integer /Length is reported like a missing one."""
+    data = (RESOURCE_ROOT / "toy.pdf").read_bytes().replace(b"/Length 396", b"/Length 19.5")
+    with pytest.raises(PdfStreamError, match="^Stream length is not an integer$"):
+        PdfReader(BytesIO(data), strict=True).pages[0].get_contents()

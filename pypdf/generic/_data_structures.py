@@ -832,17 +832,21 @@ class DictionaryObject(dict[Any, Any], PdfObject):
                 assert pdf is not None, "mypy"
                 length = pdf.get_object(length)
                 stream.seek(t, 0)
-            if length is None or not isinstance(length, int):
-                # if the PDF is damaged, or /Length is not an integer, fall back
-                # to reading up to the endstream marker. FloatObject subclasses
-                # float, so a numeric check would let 19.0 through and
-                # stream.read() would then raise TypeError.
-                if length is not None:
-                    logger_warning(
-                        "/Length is not an integer @pos=%(position)d",
-                        source=__name__,
-                        position=stream.tell(),
-                    )
+            if length is None:  # if the PDF is damaged
+                length = -1
+            elif not isinstance(length, int):
+                # A non-integer /Length is damaged the same way a missing one
+                # is: fall back to the endstream marker, and in strict mode
+                # report it the way a missing length is reported. FloatObject
+                # subclasses float, so a numeric check would let 19.0 through
+                # and stream.read() would then raise TypeError.
+                if pdf is not None and pdf.strict:
+                    raise PdfStreamError("Stream length is not an integer")
+                logger_warning(
+                    "/Length is not an integer @pos=%(position)d",
+                    source=__name__,
+                    position=stream.tell(),
+                )
                 length = -1
             pstart = stream.tell()
 
