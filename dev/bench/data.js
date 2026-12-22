@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797953421273,
+  "lastUpdate": 1797953595311,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -191803,6 +191803,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.02199726986660584",
             "extra": "mean: 883.6352526000042 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "info@martin-thoma.de",
+            "name": "Martin Thoma",
+            "username": "MartinThoma"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "53bc2fc502da82e2951163b153ac9faeb4caa78a",
+          "message": "TST: Give every parametrized case in test_encryption.py a meaningful id (#4680)\n\nMost parametrized tests in tests/test_encryption.py had ids that pytest\nderived from the values, such as test_encryption[r2-user-password.pdf-False],\ntest_read_page_from_encrypted_file_aes_256[crazyones-encrypted-256.pdf-password1],\ntest_merge_encrypted_pdfs[names0] or\ntest_make_crypt_filter_large_object_number[2147483648-0]. A failing case\ndid not say which scenario broke.\n\nEach of these cases is now a pytest.param with an id that names the\nscenario, such as r2-user-password, bytes-password,\nabove-signed-32-bit-range or unknown-algorithm. Comments that only named\na case gave way to the id. The cases, their values and the test bodies\nstay the same.\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-22T16:28:41+01:00",
+          "tree_id": "f433de194a349bb6c3fa4b6ef0216d6691f559e2",
+          "url": "https://github.com/py-pdf/pypdf/commit/53bc2fc502da82e2951163b153ac9faeb4caa78a"
+        },
+        "date": 1797953577608,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 36.21056304149763,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00310207012055559",
+            "extra": "mean: 27.616251060608775 msec\nrounds: 33"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 40.55414599412845,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005542499343013767",
+            "extra": "mean: 24.65839128124614 msec\nrounds: 32"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.9957764004565934,
+            "unit": "iter/sec",
+            "range": "stddev: 0.023275585195231416",
+            "extra": "mean: 1.0042415140000003 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 48.00140560915911,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0009972225994183252",
+            "extra": "mean: 20.832723277778157 msec\nrounds: 54"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.28120920556581547,
+            "unit": "iter/sec",
+            "range": "stddev: 0.12256549354344465",
+            "extra": "mean: 3.5560713525999974 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.5015448298626417,
+            "unit": "iter/sec",
+            "range": "stddev: 0.025460708370250426",
+            "extra": "mean: 665.980782000014 msec\nrounds: 5"
           }
         ]
       }
