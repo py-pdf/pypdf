@@ -1,9 +1,7 @@
 """
 Interpret content streams for text extraction.
 
-interpret_content() reads the fonts of a page or form XObject, passes the
-operators of its content stream to a TextExtraction, which builds the text of
-plain mode, and reads the form XObjects that the content stream paints.
+The entry point is interpret_content().
 """
 
 from collections.abc import Callable
@@ -67,6 +65,11 @@ def interpret_content(
 ) -> None:
     """
     Interpret the content stream of a page or form XObject for text.
+
+    Reads the fonts of obj and passes the operators of its content stream to
+    the TextExtraction, which builds the text of plain mode. The text of each
+    form XObject that the content stream paints is built by a TextExtraction
+    of its own and added to the text of obj.
 
     Args:
         obj: The page or form XObject.
