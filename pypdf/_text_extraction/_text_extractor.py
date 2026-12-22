@@ -34,7 +34,15 @@ from typing import Any, NamedTuple
 from .._codecs import encoding_dict_from_named_encoding
 from ..generic import ArrayObject, DictionaryObject, FloatObject, NameObject, NumberObject, TextStringObject
 from ..generic._font import Font, FontDescriptor
-from . import OrientationNotFoundError, crlf_space_check, get_display_str, measure_shown_string, mult, orient
+from . import (
+    OrientationNotFoundError,
+    _ActualTextTracker,
+    crlf_space_check,
+    get_display_str,
+    measure_shown_string,
+    mult,
+    orient,
+)
 
 
 def _get_number_operand(operands: list[Any], index: int, default: float) -> float:
@@ -129,6 +137,7 @@ class TextExtraction:
         self.visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None = None
         self.font_resources: dict[str, DictionaryObject] = {}
         self.fonts: dict[str, Font] = {}
+        self._actual_text = _ActualTextTracker()
 
         self.operation_handlers = {
             b"BT": self._handle_bt,
@@ -149,6 +158,9 @@ class TextExtraction:
             b"TJ": self._handle_tj_array,
             b"'": self._handle_move_and_show,
             b'"': self._handle_move_and_show_with_spacing,
+            b"BMC": self._handle_bmc,
+            b"BDC": self._handle_bdc,
+            b"EMC": self._handle_emc,
         }
 
     def initialize_extraction(
@@ -166,11 +178,18 @@ class TextExtraction:
         self.rtl_dir = False
         self._line_span = None
         self._pending_move = None
+        self._actual_text = _ActualTextTracker()
 
-    def set_fonts(self, font_resources: dict[str, DictionaryObject], fonts: dict[str, Font]) -> None:
+    def set_fonts(
+        self,
+        font_resources: dict[str, DictionaryObject],
+        fonts: dict[str, Font],
+        properties: DictionaryObject | None = None,
+    ) -> None:
         """Set the fonts that Tf can select, by their names in the resources."""
         self.font_resources = font_resources
         self.fonts = fonts
+        self._actual_text = _ActualTextTracker(properties)
 
     def compute_str_widths(self, str_widths: float) -> float:
         return str_widths / 1000
@@ -308,7 +327,10 @@ class TextExtraction:
             self.word_spacing,
             self.char_scale,
         )
-        if is_str_operands:
+        replacement = self._actual_text.consume()
+        if replacement is not None:
+            text += replacement
+        elif is_str_operands:
             text += text_operands
         else:
             text, rtl_dir, completed = get_display_str(
@@ -532,3 +554,15 @@ class TextExtraction:
         self.process_operation(b"Tc", [operands[1]])
         self.process_operation(b"T*", [])
         self.process_operation(b"Tj", operands[2:])
+
+    def _handle_bmc(self, operands: list[Any]) -> None:
+        """Handle BMC (Begin Marked-Content) operation (ISO 32000-1 14.6.2)."""
+        self._actual_text.begin_bmc()
+
+    def _handle_bdc(self, operands: list[Any]) -> None:
+        """Handle BDC (Begin Marked-Content with property list) operation (ISO 32000-1 14.6.2)."""
+        self._actual_text.begin_bdc(operands)
+
+    def _handle_emc(self, operands: list[Any]) -> None:
+        """Handle EMC (End Marked-Content) operation (ISO 32000-1 14.6.2)."""
+        self._actual_text.end_emc()

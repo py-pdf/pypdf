@@ -2133,3 +2133,94 @@ def test_extract_text__code_without_to_unicode_entry_uses_the_encoding(extractio
     assert "Chibueze,1,2★" in authors
     assert "Heywood,7,8,9" in authors
     assert "Φ(𝐸 > 120 GeV) < 1.7" in abstract
+
+
+@pytest.mark.parametrize("extraction_mode", ["plain", "layout"])
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        pytest.param(
+            b"BT /F1 12 Tf 72 700 Td (Of) Tj "
+            b"/Span << /ActualText (fi) >> BDC 11 0 Td (X) Tj EMC "
+            b"8 0 Td (ce) Tj ET",
+            "Office",
+            id="inline-ligature",
+        ),
+        pytest.param(
+            b"BT /F1 12 Tf 72 700 Td "
+            b"/Span << /ActualText <FEFF00660069> >> BDC (X) Tj EMC ET",
+            "fi",
+            id="utf16be-bom",
+        ),
+        pytest.param(
+            b"BT /F1 12 Tf 72 700 Td (A) Tj "
+            b"/Span << /ActualText () >> BDC 8 0 Td (-) Tj EMC "
+            b"4 0 Td (B) Tj ET",
+            "AB",
+            id="empty-actual-text",
+        ),
+        pytest.param(
+            b"BT /F1 12 Tf 72 700 Td "
+            b"/Span << /ActualText (ffi) >> BDC [(X) -10 (Y)] TJ 12 0 Td (Z) Tj EMC ET",
+            "ffi",
+            id="multiple-text-ops-in-one-span",
+        ),
+        pytest.param(
+            b"BT /F1 12 Tf 72 700 Td "
+            b"/Span << /ActualText (outer) >> BDC "
+            b"/Span << /ActualText (inner) >> BDC (A) Tj EMC "
+            b"/Artifact BMC 8 0 Td (B) Tj EMC "
+            b"EMC 8 0 Td (!) Tj ET",
+            "outer!",
+            id="nested-marked-content",
+        ),
+        pytest.param(
+            b"BT /F1 12 Tf 72 700 Td EMC (Hello) Tj ET",
+            "Hello",
+            id="unbalanced-emc",
+        ),
+    ],
+)
+def test_extract_text__actual_text(
+    content: bytes, expected: str, extraction_mode: str
+) -> None:
+    """
+    Marked-content /ActualText replaces enclosed glyph text in plain and layout modes.
+
+    ISO 32000-1:2008, 14.9.4 (Replacement Text).
+    """
+    page = PdfReader(_page_with_helvetica(content)).pages[0]
+    assert page.extract_text(extraction_mode=extraction_mode).strip() == expected
+
+
+@pytest.mark.parametrize("extraction_mode", ["plain", "layout"])
+def test_extract_text__actual_text_from_properties_resource(extraction_mode: str) -> None:
+    """BDC property lists named in /Resources /Properties resolve /ActualText."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=300, height=100)
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    })
+    props = DictionaryObject({
+        NameObject("/MC0"): writer._add_object(
+            DictionaryObject({NameObject("/ActualText"): TextStringObject("fi")})
+        )
+    })
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)}),
+        NameObject("/Properties"): props,
+    })
+    stream = DecodedStreamObject()
+    stream.set_data(
+        b"BT /F1 12 Tf 72 50 Td (Of) Tj "
+        b"/Span /MC0 BDC 11 0 Td (X) Tj EMC "
+        b"8 0 Td (ce) Tj ET"
+    )
+    page[NameObject("/Contents")] = writer._add_object(stream)
+
+    buffer = BytesIO()
+    writer.write(buffer)
+    extracted = PdfReader(buffer).pages[0].extract_text(extraction_mode=extraction_mode)
+    assert extracted.strip() == "Office"

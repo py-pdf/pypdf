@@ -8,7 +8,13 @@ from .._configuration import get_configuration
 from .._utils import _TraversalState, logger_warning
 from ..generic import ContentStream, DictionaryObject, NameObject, StreamObject
 from ..generic._font import Font
-from . import _create_fonts, _get_content_stream_for_text, _get_font_resources, _get_page_resources
+from . import (
+    _create_fonts,
+    _get_content_stream_for_text,
+    _get_font_resources,
+    _get_page_resources,
+    _get_properties_resource,
+)
 
 if TYPE_CHECKING:
     from ._text_extractor import TextExtraction
@@ -122,7 +128,11 @@ def _interpret_operators(
 ) -> None:
     """Pass the operators of the content stream to the TextExtraction."""
     resources = text_content.resources
-    extractor.set_fonts(text_content.font_resources, text_content.fonts)
+    extractor.set_fonts(
+        text_content.font_resources,
+        text_content.fonts,
+        properties=_get_properties_resource(resources),
+    )
 
     visitor_operand_before = context.visitor_operand_before
     visitor_operand_after = context.visitor_operand_after

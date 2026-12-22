@@ -7,11 +7,20 @@ Some parts are still in _page.py. In doubt, they will stay there.
 import math
 import re
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from .._utils import RTL_CHARACTER_RANGES, is_char_neutral, is_char_rtl, logger_warning
 from ..constants import PageAttributes, Resources
-from ..generic import ContentStream, DictionaryObject, TextStringObject, is_null_or_none
+from ..generic import (
+    ContentStream,
+    DictionaryObject,
+    IndirectObject,
+    NameObject,
+    TextStringObject,
+    create_string_object,
+    is_null_or_none,
+)
 from ..generic._font import Font
 
 CUSTOM_RTL_MIN: str = ""
@@ -412,3 +421,87 @@ def _create_fonts(font_resources: DictionaryObject) -> dict[str, Font]:
         except (AttributeError, TypeError):
             continue
     return fonts
+
+
+def _get_properties_resource(resources: DictionaryObject | None) -> DictionaryObject | None:
+    """Return the /Properties dictionary from resources, if present."""
+    if not resources:
+        return None
+    properties_raw = resources.get("/Properties")
+    properties_obj = (
+        properties_raw.get_object()
+        if isinstance(properties_raw, IndirectObject)
+        else properties_raw
+    )
+    return properties_obj if isinstance(properties_obj, DictionaryObject) else None
+
+
+@dataclass
+class _ActualTextEntry:
+    text: str
+    emitted: bool = False
+
+
+def _extract_actual_text(
+    operands: list[Any], properties: DictionaryObject | None = None
+) -> str | None:
+    """Return the decoded /ActualText value from a BDC operand list, if present."""
+    if len(operands) < 2:
+        return None
+    props = operands[1]
+    if isinstance(props, NameObject) and properties is not None:
+        props = properties.get(props)
+        if isinstance(props, IndirectObject):
+            props = props.get_object()
+    if not isinstance(props, DictionaryObject):
+        return None
+    raw = props.get("/ActualText")
+    if isinstance(raw, IndirectObject):
+        raw = raw.get_object()
+    if isinstance(raw, bytes):
+        decoded = create_string_object(raw)
+        return str(decoded) if isinstance(decoded, str) else None
+    if isinstance(raw, str):
+        return str(raw)
+    return None
+
+
+class _ActualTextTracker:
+    """Track nested marked-content sequences (BMC/BDC/EMC) and /ActualText (ISO 32000-1 14.9.4)."""
+
+    def __init__(self, properties: DictionaryObject | None = None) -> None:
+        self._properties = properties
+        self._stack: list[_ActualTextEntry | None] = []
+        self._active: _ActualTextEntry | None = None
+
+    def begin_bmc(self) -> None:
+        self._stack.append(None)
+
+    def begin_bdc(self, operands: list[Any]) -> None:
+        if self._active is not None:
+            # An outer /ActualText replaces the entire enclosed sequence.
+            self._stack.append(None)
+            return
+        actual_text = _extract_actual_text(operands, self._properties)
+        if actual_text is not None:
+            entry = _ActualTextEntry(actual_text)
+            self._stack.append(entry)
+            self._active = entry
+        else:
+            self._stack.append(None)
+
+    def end_emc(self) -> None:
+        if not self._stack:
+            return
+        popped = self._stack.pop()
+        if popped is self._active:
+            self._active = None
+
+    def consume(self) -> str | None:
+        """Return replacement text if inside an /ActualText sequence, else None."""
+        if self._active is None:
+            return None
+        if not self._active.emitted:
+            self._active.emitted = True
+            return self._active.text
+        return ""
