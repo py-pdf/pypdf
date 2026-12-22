@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797935617632,
+  "lastUpdate": 1797935723877,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -191407,6 +191407,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.03531389354018035",
             "extra": "mean: 559.2888495999887 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "PJBrs@users.noreply.github.com",
+            "name": "PJBrs",
+            "username": "PJBrs"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "fa5939af062f53a7cee1de063b1417f894d0d5ce",
+          "message": "ENH: _cmap.py: Derive an encoding from an embedded truetype fontfile (#4609)\n\n* MAINT: _cmap.py: Move load_fonttools_table to _cmap.py\n\n* ENH: _cmap.py: Read encoding from symbolic TrueType font file\n\n* MAINT: _font.py / _cmap.py: Pass font type and descriptor to get_encoding\n\nThe get_encoding method in _cmap.py reads the font descriptor and also\nneeds font subtype information. Instead of reading the font descriptor\nand type again in get_encoding, pass it over from the Font class, where\nwe already have parsed that information.\n\n* MAINT: _cmap.py: Use FontDescriptor where applicable\n\n* MAINT: FontDescriptor: Ensure that font_file is a StreamObject\n\n* ENH: test_cmap: Test deriving from from TrueType font file\n\nThis patch introduces a synthetic test file produced by\narnov8 and elaborated a bit by myself to test the new\n_derive_encoding_from_truetype_font_file method. The\nsynthetic file in turn was based on a real file from\narnov8.\n\nCo-authored-by: arnov8 <arnov8@users.noreply.github.com>\n\n* MAINT: _cmap.py: Don't set StandardEncoding for a symbolic TrueType font\n\n* BUG: Read symbolic TrueType codes as Mac Roman only in Macintosh glyph order\n\nA symbolic TrueType font without /Encoding and /ToUnicode may store its\ncharacters as Mac OS Roman byte values or as Windows ANSI ones, and a post\ntable of version 3.0 leaves the glyph names empty, so the byte value is all\nthere is. Reading every unresolved (1, 0) code as Mac OS Roman turns\n\"Rückfragen\" into \"R¸ckfragen\" in the fixture of pdfcraft#1468, which main\nreads correctly.\n\nDecide the convention from the glyph order instead: unresolved codes are read\nas Mac OS Roman only if every code of the (1, 0) CMap selects the glyph that\nthe standard Macintosh glyph order assigns to that Mac OS Roman character;\notherwise they keep their previous reading. The same test applies to the\n(3, 0) branch, whose codes mirror the (1, 0) ones in pdf.js#2017 but not in\nPDFBOX-921, which keeps its WinAnsi text either way.\n\nCo-Authored-By: Agent-Yan <352840372+Agent-Yan@users.noreply.github.com>\n\n* MAINT: test_cmap: Cover the Mac Roman glyph order checks\n\nCover the remaining branches of the glyph order check and of the embedded\nfont encoding path: a (3, 0) code that WinAnsi leaves undefined, a code\nabove 0xFF in a (1, 0) subtable, a glyph beyond the standard Macintosh\norder, a glyph name that the font does not contain, a font without a cmap\ntable, and an empty font program.\n\nRename the renumbered-glyphs test to match what it now asserts, since a\nsymbolic TrueType font no longer starts from StandardEncoding.\n\nCo-Authored-By: Agent-Yan <352840372+Agent-Yan@users.noreply.github.com>\n\n* MAINT: _cmap.py: Simplify the _has_standard_macintosh_glyph_order function\n\nThe _has_standard_macintosh_glyph_order had a superfluous try-except block\nand used a len check to derive a constant. Furthermore, there were some\ncoverage issues which were associated with code branches that were not\nimportant from a functional perspectives. With regard to the latter, this\npatch folds most previous branches into one big if condition, that\nrepresents the combination of criteria that we want to check.\n\n* MAINT: test_cmap.py: Remove tests unneeded for coverage\n\n* MAINT: _cmap.py: Remove superfluous UnicodeDecodeError guard\n\n_resolve_ttf_char_code had a try-except block to catch\nUnicodeDecodeError on character decode. However, the only\nencodings every reaching that decode step are \"cp1252\" and\n\"mac_roman\", and character codes of 256 and higher don't\nreach here. Since \"cp1252\" and \"mac_roman\" cleanly decode\nall character codes in the range between 0 and 256, we\ncannot raise UnicodeDecodeError here, so we don't need to\nguard against is either.\n\n* MAINT: test_cmap.py: Fix coverage in _resolve_ttf_char_code\n\nI added one too high character code to the (3, 0) cmap of the\ntest file to fix the last bit of coverage, and simplified the\ntest and associated test file a bit.\n\n* MAINT: _cmap.py: Remove one level of indentation\n\n* BUG: _cmap.py: Add back catching UnicodeDecodeError in _resolve_ttf_char_code\n\nNot all characters in the range [0-255] decode cleanly with cp1252, so we\nshould try to decode and catch UnicodeDecodeError in _resolve_ttf_char_code.\n\nChanges one test to add coverage of the error.\n\n* MAINT: _cmap.py: Fix typo in comment\n\nApply suggestion from @stefan6419846\n\nCo-authored-by: Stefan <96178532+stefan6419846@users.noreply.github.com>\n\n* MAINT: test_cmap: Remove underscore from test name\n\nApply suggestion from @stefan6419846\n\nCo-authored-by: Stefan <96178532+stefan6419846@users.noreply.github.com>\n\n* MAINT: _cmap.py: Move load_fonttools_table to _cmap.py\n\n* ENH: _cmap.py: Read encoding from symbolic TrueType font file\n\n* MAINT: _font.py / _cmap.py: Pass font type and descriptor to get_encoding\n\nThe get_encoding method in _cmap.py reads the font descriptor and also\nneeds font subtype information. Instead of reading the font descriptor\nand type again in get_encoding, pass it over from the Font class, where\nwe already have parsed that information.\n\n* MAINT: _cmap.py: Use FontDescriptor where applicable\n\n* MAINT: FontDescriptor: Ensure that font_file is a StreamObject\n\n* ENH: test_cmap: Test deriving from from TrueType font file\n\nThis patch introduces a synthetic test file produced by\narnov8 and elaborated a bit by myself to test the new\n_derive_encoding_from_truetype_font_file method. The\nsynthetic file in turn was based on a real file from\narnov8.\n\nCo-authored-by: arnov8 <arnov8@users.noreply.github.com>\n\n* MAINT: _cmap.py: Don't set StandardEncoding for a symbolic TrueType font\n\n* BUG: Read symbolic TrueType codes as Mac Roman only in Macintosh glyph order\n\nA symbolic TrueType font without /Encoding and /ToUnicode may store its\ncharacters as Mac OS Roman byte values or as Windows ANSI ones, and a post\ntable of version 3.0 leaves the glyph names empty, so the byte value is all\nthere is. Reading every unresolved (1, 0) code as Mac OS Roman turns\n\"Rückfragen\" into \"R¸ckfragen\" in the fixture of pdfcraft#1468, which main\nreads correctly.\n\nDecide the convention from the glyph order instead: unresolved codes are read\nas Mac OS Roman only if every code of the (1, 0) CMap selects the glyph that\nthe standard Macintosh glyph order assigns to that Mac OS Roman character;\notherwise they keep their previous reading. The same test applies to the\n(3, 0) branch, whose codes mirror the (1, 0) ones in pdf.js#2017 but not in\nPDFBOX-921, which keeps its WinAnsi text either way.\n\nCo-Authored-By: Agent-Yan <352840372+Agent-Yan@users.noreply.github.com>\n\n* MAINT: test_cmap: Cover the Mac Roman glyph order checks\n\nCover the remaining branches of the glyph order check and of the embedded\nfont encoding path: a (3, 0) code that WinAnsi leaves undefined, a code\nabove 0xFF in a (1, 0) subtable, a glyph beyond the standard Macintosh\norder, a glyph name that the font does not contain, a font without a cmap\ntable, and an empty font program.\n\nRename the renumbered-glyphs test to match what it now asserts, since a\nsymbolic TrueType font no longer starts from StandardEncoding.\n\nCo-Authored-By: Agent-Yan <352840372+Agent-Yan@users.noreply.github.com>\n\n* MAINT: _cmap.py: Simplify the _has_standard_macintosh_glyph_order function\n\nThe _has_standard_macintosh_glyph_order had a superfluous try-except block\nand used a len check to derive a constant. Furthermore, there were some\ncoverage issues which were associated with code branches that were not\nimportant from a functional perspectives. With regard to the latter, this\npatch folds most previous branches into one big if condition, that\nrepresents the combination of criteria that we want to check.\n\n* MAINT: test_cmap.py: Remove tests unneeded for coverage\n\n* MAINT: _cmap.py: Remove superfluous UnicodeDecodeError guard\n\n_resolve_ttf_char_code had a try-except block to catch\nUnicodeDecodeError on character decode. However, the only\nencodings every reaching that decode step are \"cp1252\" and\n\"mac_roman\", and character codes of 256 and higher don't\nreach here. Since \"cp1252\" and \"mac_roman\" cleanly decode\nall character codes in the range between 0 and 256, we\ncannot raise UnicodeDecodeError here, so we don't need to\nguard against is either.\n\n* MAINT: test_cmap.py: Fix coverage in _resolve_ttf_char_code\n\nI added one too high character code to the (3, 0) cmap of the\ntest file to fix the last bit of coverage, and simplified the\ntest and associated test file a bit.\n\n* MAINT: _cmap.py: Remove one level of indentation\n\n* BUG: _cmap.py: Add back catching UnicodeDecodeError in _resolve_ttf_char_code\n\nNot all characters in the range [0-255] decode cleanly with cp1252, so we\nshould try to decode and catch UnicodeDecodeError in _resolve_ttf_char_code.\n\nChanges one test to add coverage of the error.\n\n* ROB: Ignore a trailer /Prev or /XRefStm that is not an integer (#4615)\n\n* ROB: Ignore a trailer /Prev or /XRefStm that is not an integer\n\nA trailer whose /Prev or /XRefStm was an indirect reference made\nPdfReader resolve it while the cross-reference data was still being\nread, which failed with \"AttributeError: 'PdfReader' object has no\nattribute 'stream'\". Read both values without resolving them. A value\nthat is not an integer is now ignored with a warning, or raises a\nPdfReadError in strict mode.\n\n* Check /XRefStm in cross-reference streams and log a stable message\n\nA /XRefStm reference in a cross-reference stream dictionary was still\nresolved and failed the same way. It now goes through _get_trailer_offset.\n\nThe message now describes a reference as \"999 0 R\" instead of the\nIndirectObject repr, which contains id(pdf), so tests can match the full\nmessage.\n\n* Make _get_trailer_offset keyword-only and rename the test helper\n\n* BUG: Include font descent when auto-sizing multi-line form fields (#4630)\n\n* BUG: Keep descenders of the last line inside auto-sized multiline text fields\n\nCloses #4627\n\n* TST: Avoid mutating shared Helvetica font descriptor\n\n* MAINT: Drop zero leading factor handling from the auto-size fix\n\nKeep the multiline height estimate to the actual fix, correct its comment and test against the Helvetica bounding box value directly.\n\n* TST: Read font size and last baseline from the stream with regular expressions\n\n* TST: Use a neutral last word in the descender test and narrow the regex match for mypy\n\n* MAINT: _cmap.py: Fix typo in comment\n\nApply suggestion from @stefan6419846\n\nCo-authored-by: Stefan <96178532+stefan6419846@users.noreply.github.com>\n\n* MAINT: test_cmap: Remove underscore from test name\n\nApply suggestion from @stefan6419846\n\nCo-authored-by: Stefan <96178532+stefan6419846@users.noreply.github.com>\n\n* MAINT: test_cmap.py: Skip tests without fontTools if not HAS_FONTTOOLS\n\n* MAINT: test_cmap.py: Changes because of new function signatures\n\n* MAINT: _cmap.py: Catch and raise MemoryError in load_fonttools_table\n\n* MAINT: test_cmap.py: Add requires_fonttools decorator for tests that require fonttools\n\n* MAINT: test_font: Remove bare TTFont import\n\n* MAINT: tests: Fix or guard tests that depend on fonttools\n\n---------\n\nCo-authored-by: arnov8 <arnov8@users.noreply.github.com>\nCo-authored-by: Nor.na <2573438329@qq.com>\nCo-authored-by: Agent-Yan <352840372+Agent-Yan@users.noreply.github.com>\nCo-authored-by: Stefan <96178532+stefan6419846@users.noreply.github.com>\nCo-authored-by: Abhisek Samal <92312713+CodeAvk@users.noreply.github.com>\nCo-authored-by: Vadim Didenko <81862107+mccalpink@users.noreply.github.com>",
+          "timestamp": "2026-12-22T11:31:10+01:00",
+          "tree_id": "fc0a4d9f87d359262121fba84c4834dd3ae5e103",
+          "url": "https://github.com/py-pdf/pypdf/commit/fa5939af062f53a7cee1de063b1417f894d0d5ce"
+        },
+        "date": 1797935709987,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 45.91933877828909,
+            "unit": "iter/sec",
+            "range": "stddev: 0.010974079381213446",
+            "extra": "mean: 21.77731706521884 msec\nrounds: 46"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 34.26546856298683,
+            "unit": "iter/sec",
+            "range": "stddev: 0.010386127161798745",
+            "extra": "mean: 29.183899766664467 msec\nrounds: 30"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.3360234739580774,
+            "unit": "iter/sec",
+            "range": "stddev: 0.02690854242660922",
+            "extra": "mean: 748.4898428000065 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 41.10270975018002,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01721363568887966",
+            "extra": "mean: 24.32929619672144 msec\nrounds: 61"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.269676424372919,
+            "unit": "iter/sec",
+            "range": "stddev: 0.045360453707572315",
+            "extra": "mean: 3.708147652599996 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.5146364501751604,
+            "unit": "iter/sec",
+            "range": "stddev: 0.023986850365085383",
+            "extra": "mean: 660.2244386000052 msec\nrounds: 5"
           }
         ]
       }
