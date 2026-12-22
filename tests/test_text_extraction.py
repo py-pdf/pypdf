@@ -15,8 +15,15 @@ from unittest import mock
 import pytest
 
 from pypdf import PdfReader, PdfWriter, apply_configuration, mult
-from pypdf._page import PageObject, _create_fonts, _get_font_resources, _get_page_resources
-from pypdf._text_extraction import get_display_str, measure_shown_string, set_custom_rtl
+from pypdf._page import PageObject
+from pypdf._text_extraction import (
+    _create_fonts,
+    _get_font_resources,
+    _get_page_resources,
+    get_display_str,
+    measure_shown_string,
+    set_custom_rtl,
+)
 from pypdf._text_extraction._layout_mode._fixed_width_page import (
     BTGroup,
     fixed_width_page,
@@ -1123,6 +1130,24 @@ def test_page__extract_text__xform__self_references(caplog):
 
     assert page.extract_text() == ""
     assert caplog.messages == ["Detected cyclic form XObject reference, skipping /X1."]
+
+
+def test_extract_xform_text__one_form_of_a_page():
+    """
+    The text of one form XObject can be extracted with extract_xform_text().
+
+    The map of ocg_map_test.pdf draws its scale bar and the note on its
+    sources in the form XObject /Group_6 (ISO 32000-2:2020, 8.10). That text
+    is also part of the text of the page.
+    """
+    page = PdfReader(SAMPLE_ROOT / "029-optional-content-groups/ocg_map_test.pdf").pages[0]
+    xform = page["/Resources"]["/XObject"]["/Group_6"].get_object()
+
+    text = page.extract_xform_text(xform)
+
+    assert "Esri, TomTom" in text
+    assert "OpenStreetMap" in text
+    assert text in page.extract_text()
 
 
 def _create_page_with_utf16_cmap_font(data: bytes) -> PageObject:
