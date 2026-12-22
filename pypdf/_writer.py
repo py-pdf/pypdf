@@ -1410,7 +1410,13 @@ class PdfWriter(PdfDocCommon):
         self._root_object = reader.root_object.clone(self)
         self._pages = self._root_object.raw_get("/Pages")
 
-        trailer_size = cast(int, reader.trailer["/Size"])
+        # /Size may be indirect, and a resolved value may still be a name, a
+        # string, a float or None (a dangling reference). The reader treats any
+        # non-integer /Size as 0, so do the same here rather than comparing
+        # against an object that cannot be compared with an integer.
+        trailer_size = reader.trailer.get("/Size", NumberObject(0)).get_object()
+        if not isinstance(trailer_size, int):
+            trailer_size = 0
         if len(self._objects) > trailer_size:
             if self.strict:
                 raise PdfReadError(

@@ -37,6 +37,7 @@ from pypdf.generic import (
     DictionaryObject,
     EncodedStreamObject,
     Fit,
+    FloatObject,
     IndirectObject,
     NameObject,
     NullObject,
@@ -5940,3 +5941,41 @@ def test_get_reference__equal_objects():
 
     assert writer.get_reference(second.get_object()) == second
     assert writer.get_reference(first.get_object()) == first
+
+
+def _clone_and_count_pages(reader: PdfReader) -> int:
+    writer = PdfWriter(clone_from=reader)
+    output = BytesIO()
+    writer.write(output)
+    return len(PdfReader(BytesIO(output.getvalue())).pages)
+
+
+@pytest.mark.parametrize(
+    "trailer_size",
+    [
+        pytest.param(None, id="missing"),
+        pytest.param(NameObject("/Name"), id="name"),
+        pytest.param(TextStringObject("3"), id="string"),
+        pytest.param(FloatObject("3.0"), id="float"),
+    ],
+)
+def test_clone_from_reader__with_unusable_trailer_size(trailer_size: Any) -> None:
+    """Cloning tolerates a /Size that the reader would treat as 0.
+
+    The reader falls back to 0 when /Size is missing or is not a number, so
+    cloning such a document must not raise KeyError or TypeError; it takes the
+    usual "object count exceeds trailer size" path instead.
+    """
+    reader = PdfReader(RESOURCE_ROOT / "toy.pdf")
+    if trailer_size is None:
+        del reader.trailer["/Size"]
+    else:
+        reader.trailer[NameObject("/Size")] = trailer_size
+    assert _clone_and_count_pages(reader) == 1
+
+
+def test_clone_from_reader__with_indirect_trailer_size() -> None:
+    """An indirect /Size is resolved before it is compared with the object count."""
+    reader = PdfReader(RESOURCE_ROOT / "toy.pdf")
+    reader.trailer[NameObject("/Size")] = IndirectObject(1, 0, reader)
+    assert _clone_and_count_pages(reader) == 1
