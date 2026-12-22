@@ -3,15 +3,17 @@ Fallback mapping for ISO/IEC 10036 (AFII) Arabic Presentation Forms-B glyph name
 
 Adobe's glyphlist.txt omits the /afii62753-/afii62841 Arabic positional forms used
 by legacy TrueType/Type1 PDFs lacking a /ToUnicode CMap (see pypdf issue #1381).
-Every entry below is a factual ISO/IEC 10036 glyph-name-to-Unicode correspondence
-cross-verified with zero conflicts against:
 
-- IBM Universal Glyph List (35 overlapping /afii62xxx entries, 0 conflicts):
-  https://github.com/robhagemans/monobit/blob/df9b050b296385ac9eab433fe964e1471f702209/monobit/encoding/tables/misc/ibm-ugl.txt
-- Standard TrueType Arial post/cmap UFM metrics (all 88 entries, 0 conflicts):
+Primary authoritative source: ISO/IEC 10036 (AFII) Glyph Registry:
+- https://10036ra.org/glyph-table.php?page=627 (glyphs 62753-62799)
+- https://10036ra.org/glyph-table.php?page=628 (glyphs 62800-62841)
+
+Cross-checked against:
+- TrueType Arial post/cmap UFM metrics (87 of 89 entries; omits /afii62814 and /afii62826):
   https://github.com/neuharthr/Fleetco/blob/9bf5b6263b4a619b97db712e6eb5b99eb594fa5f/fleetco/plugins/dompdf/lib/fonts/arial_normal.ufm
-
-/afii62814 is intentionally omitted due to an upstream duplicate mapping to U+FED8.
+- IBM Universal Glyph List (35 overlapping /afii62xxx entries; maps /afii62814 to a duplicate
+  U+FED8, resolved here to U+FEDB per ISO/IEC 10036 glyph 62814 / AGL kafinitialarabic):
+  https://github.com/robhagemans/monobit/blob/df9b050b296385ac9eab433fe964e1471f702209/monobit/encoding/tables/misc/ibm-ugl.txt
 """
 
 afii_arabic_glyphs: dict[str, str] = {
@@ -76,6 +78,7 @@ afii_arabic_glyphs: dict[str, str] = {
     "/afii62811": "\uFED7",  # ARABIC LETTER QAF INITIAL FORM
     "/afii62812": "\uFED8",  # ARABIC LETTER QAF MEDIAL FORM
     "/afii62813": "\uFED6",  # ARABIC LETTER QAF FINAL FORM
+    "/afii62814": "\uFEDB",  # ARABIC LETTER KAF INITIAL FORM
     "/afii62815": "\uFEDC",  # ARABIC LETTER KAF MEDIAL FORM
     "/afii62816": "\uFEDA",  # ARABIC LETTER KAF FINAL FORM
     "/afii62817": "\uFEDF",  # ARABIC LETTER LAM INITIAL FORM
