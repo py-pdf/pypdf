@@ -63,7 +63,7 @@ def test_text_string_object__wrongly_detected_bom() -> None:
         writer_page = writer.add_blank_page(reader_page.mediabox.width, reader_page.mediabox.height)
         writer_page.merge_page(page)
 
-        assert writer_page.extract_text() == (
+        assert writer_page.extract_text(space_width=800) == (
             "无译形带r的参z慧队手行c要枪互工先调uC一在你k该方导最xT况M味政没出v大同团\n"
             "想急压游这体构主m基重张预另做内已织程术并U种规被中应s过小立就公测和F更为BS\n"
             "把强型w利qfJ现能您关文）己个言VW是Z亲社y。说准密令K络通自力i诸旦明量放及I\n"
