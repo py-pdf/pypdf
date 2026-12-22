@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Any, cast
 from unittest import mock
 
 import pytest
-from fontTools.ttLib import TTFont
 
 from pypdf import PdfReader, PdfWriter
 from pypdf._cmap import _parse_to_unicode
@@ -30,12 +29,18 @@ from pypdf.generic import (
     TextStringObject,
 )
 from pypdf.generic._appearance_stream import BaseStreamConfig, TextStreamAppearance
-from pypdf.generic._font import Font, FontDescriptor
+from pypdf.generic._font import HAS_FONTTOOLS, Font, FontDescriptor
 
 from .. import RESOURCE_ROOT, get_subprocess_environment
 
+if HAS_FONTTOOLS:
+    from fontTools.ttLib import TTFont
+    from fontTools.ttLib.tables._c_m_a_p import table__c_m_a_p
+
 if TYPE_CHECKING:
     from pathlib import Path
+
+requires_fonttools = pytest.mark.skipif(not HAS_FONTTOOLS, reason="Requires fontTools")
 
 
 def test_font_descriptor() -> None:
@@ -275,6 +280,7 @@ def test_font_file() -> None:
     assert len(font.font_descriptor.font_file.get_data()) == 2168
 
 
+@requires_fonttools
 def test_font_from_font_file_and__get_typographic_maps(caplog: pytest.LogCaptureFixture) -> None:
     reader = PdfReader(RESOURCE_ROOT / "fontsampler.pdf")
     font_resources = cast(ArrayObject, reader.pages)[0]["/Resources"]["/Font"]
@@ -365,11 +371,10 @@ def test_font_from_font_file_and__get_typographic_maps(caplog: pytest.LogCapture
                 assert "Could not open font file: Not a TrueType or OpenType font (bad sfntVersion)" in caplog.text
 
 
+@requires_fonttools
 def test_font_old_fonttools_substitution(caplog: pytest.LogCaptureFixture) -> None:
     import inspect  # noqa: PLC0415
     from unittest import mock  # noqa: PLC0415
-
-    from fontTools.ttLib.tables._c_m_a_p import table__c_m_a_p  # noqa: PLC0415
 
     original_build_reversed_min = table__c_m_a_p.buildReversedMin
 
@@ -386,6 +391,7 @@ def test_font_old_fonttools_substitution(caplog: pytest.LogCaptureFixture) -> No
         test_font_from_font_file_and__get_typographic_maps(caplog)
 
 
+@requires_fonttools
 def test_font_as_font_resource() -> None:
     writer = PdfWriter(RESOURCE_ROOT / "fontsampler.pdf")
     font_resources = cast(ArrayObject, writer.pages)[0]["/Resources"]["/Font"]
