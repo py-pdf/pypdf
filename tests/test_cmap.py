@@ -4,8 +4,6 @@ from io import BytesIO
 from unittest import mock
 
 import pytest
-from fontTools.ttLib import TTFont
-from fontTools.ttLib.standardGlyphOrder import standardGlyphOrder
 
 from pypdf import PdfReader, PdfWriter
 from pypdf._cmap import (
@@ -45,6 +43,14 @@ from pypdf.generic._font import HAS_FONTTOOLS, Font, FontDescriptor
 from . import RESOURCE_ROOT, get_data_from_url
 from .test_text_extraction import _page_with_helvetica
 
+if HAS_FONTTOOLS:
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.ttLib import TTFont
+    from fontTools.ttLib.standardGlyphOrder import standardGlyphOrder
+    from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
+    from fontTools.ttLib.tables._g_l_y_f import Glyph
+
+requires_fonttools = pytest.mark.skipif(not HAS_FONTTOOLS, reason="Requires fontTools")
 
 @pytest.mark.enable_socket
 @pytest.mark.slow
@@ -1121,12 +1127,12 @@ def _build_pdf_with_cff_font(
     return writer, font_file
 
 
+@requires_fonttools
 def test_cff_type1_font_file_is_parsed_once_per_font_program():
     """
     An embedded CFF font program is parsed once per stream, however many font dictionaries, resource names
     and pages reference it, for reader and writer pages alike. Resolves #4156.
     """
-    pytest.importorskip("fontTools", reason="Requires fontTools")
     writer, _ = _build_pdf_with_cff_font(
         _build_cff_font_program({65: "Z", 66: "Y"}), font_dictionaries=2, resource_names=3, pages=4
     )
@@ -1146,9 +1152,9 @@ def test_cff_type1_font_file_is_parsed_once_per_font_program():
         assert parse.call_count == 2
 
 
+@requires_fonttools
 def test_cff_type1_font_file_is_parsed_again_when_its_data_changes():
     """A writer replacing an embedded CFF font program gets the new program's encoding. Resolves #4156."""
-    pytest.importorskip("fontTools", reason="Requires fontTools")
     writer, font_file = _build_pdf_with_cff_font(
         _build_cff_font_program({65: "Z", 66: "Y"}), font_dictionaries=1, resource_names=1, pages=2
     )
@@ -1176,6 +1182,7 @@ def _build_cff_font_encoding(
     return encoding
 
 
+@requires_fonttools
 @pytest.mark.parametrize(
     ("font_encoding", "expected"),
     [
@@ -1211,7 +1218,6 @@ def test_get_encoding__cff_type1_font_program_is_ranked_below_font_encoding(
     The content stream shows the codes 0x41 and 0x42, which the CFF program maps to "Z" and "Y".
     The font dictionary's /Encoding must win over the font program. Resolves #4343.
     """
-    pytest.importorskip("fontTools", reason="Requires fontTools")
     writer, _ = _build_pdf_with_cff_font(
         _build_cff_font_program({65: "Z", 66: "Y"}),
         font_dictionaries=1,
@@ -1440,10 +1446,6 @@ def _build_symbolic_truetype_font(
     glyph name. The result carries no glyph names in its post table, like the subset fonts
     that store symbolic text without /Encoding and /ToUnicode.
     """
-    from fontTools.fontBuilder import FontBuilder  # noqa: PLC0415
-    from fontTools.ttLib.tables._c_m_a_p import CmapSubtable  # noqa: PLC0415
-    from fontTools.ttLib.tables._g_l_y_f import Glyph  # noqa: PLC0415
-
     font_builder = FontBuilder(unitsPerEm=1000, isTTF=True)
     font_builder.setupGlyphOrder(glyph_order)
     font_builder.setupGlyf({glyph_name: Glyph() for glyph_name in glyph_order})
@@ -1465,7 +1467,7 @@ def _build_symbolic_truetype_font(
     return buffer.getvalue()
 
 
-@pytest.mark.skipif(not HAS_FONTTOOLS, reason="Requires fontTools")
+@requires_fonttools
 def test__derive_encoding_from_truetype_font_file__standard_macintosh_glyph_order() -> None:
     """Check that a (1, 0) CMap in standard Macintosh glyph order is read as Mac OS Roman.
 
@@ -1485,7 +1487,7 @@ def test__derive_encoding_from_truetype_font_file__standard_macintosh_glyph_orde
     }
 
 
-@pytest.mark.skipif(not HAS_FONTTOOLS, reason="Requires fontTools")
+@requires_fonttools
 def test__derive_encoding_from_truetype_font_file__renumbered_glyphs_are_not_mac_roman() -> None:
     """Check that a (1, 0) CMap with renumbered glyphs is not read as Mac OS Roman.
 
@@ -1512,7 +1514,7 @@ def test__derive_encoding_from_truetype_font_file__renumbered_glyphs_are_not_mac
     assert 0xDF not in encoding
 
 
-@pytest.mark.skipif(not HAS_FONTTOOLS, reason="Requires fontTools")
+@requires_fonttools
 def test__derive_encoding_from_truetype_font_file__renumbered_glyphs_windows_symbol() -> None:
     """Check that a (3, 0) CMap with renumbered glyphs is read as WinAnsi, not as Mac OS Roman.
 
@@ -1528,7 +1530,7 @@ def test__derive_encoding_from_truetype_font_file__renumbered_glyphs_windows_sym
     assert _derive_encoding_from_truetype_font_file(font_data) == {0xC7: "Ç", 0xFC: "ü"}
 
 
-@pytest.mark.skipif(not HAS_FONTTOOLS, reason="Requires fontTools")
+@requires_fonttools
 def test__derive_encoding_from_truetype_font_file__windows_symbol_macintosh_glyph_order() -> None:
     """Check that a (3, 0) CMap of a font in standard Macintosh order is read as Mac OS Roman.
 
