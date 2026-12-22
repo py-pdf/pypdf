@@ -1,4 +1,5 @@
 """Test the pypdf_cmap module."""
+import re
 import sys
 from io import BytesIO
 from unittest import mock
@@ -86,7 +87,16 @@ def test_text_extraction_slow(caplog, url: str, name: str, strict: bool):
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)), strict=strict)
     for page in reader.pages:
         page.extract_text()
-    assert caplog.text == ""
+    if HAS_FONTTOOLS:
+        assert caplog.text == ""
+    else:
+        message = (
+            r"fontTools is required to fully parse the encoding of a CFF Type1 font or TrueType font in font dictionary"
+        )
+        text = "\n".join(
+            line for line in caplog.text.splitlines() if not re.search(message, line)
+        )
+        assert text == ""
 
 
 @pytest.mark.enable_socket
@@ -123,7 +133,16 @@ def test_text_extraction_fast(caplog, url: str, name: str, strict: bool):
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)), strict=strict)
     for page in reader.pages:
         page.extract_text()
-    assert caplog.text == ""
+    if HAS_FONTTOOLS:
+        assert caplog.text == ""
+    else:
+        message = (
+            r"fontTools is required to fully parse the encoding of a CFF Type1 font or TrueType font in font dictionary"
+        )
+        text = "\n".join(
+            line for line in caplog.text.splitlines() if not re.search(message, line)
+        )
+        assert text == ""
 
 
 @pytest.mark.enable_socket
@@ -1354,11 +1373,13 @@ def test_prepare_cm__rejects_oversized_structure_before_expand() -> None:
         prepare_cm(font)
 
 
+@requires_fonttools
 def test_derive_encoding_from_truetype_font_file(caplog: pytest.LogCaptureFixture):
     pdf_path = RESOURCE_ROOT / "issue-4591.pdf"
     reader = PdfReader(pdf_path)
     text = reader.pages[0].extract_text()
     assert text == "“décembre, crème, l'eau\nÀ côté : Être, ça, où, Noël”"
+
     with mock.patch("pypdf.generic._font.HAS_FONTTOOLS", False):
         text = reader.pages[0].extract_text()
     assert (
@@ -1366,8 +1387,6 @@ def test_derive_encoding_from_truetype_font_file(caplog: pytest.LogCaptureFixtur
         in caplog.text
     )
 
-    # Test with fontTools
-    pytest.importorskip("fontTools", reason="Requires fontTools")
     font_data = reader.pages[0]["/Resources"]["/Font"]["/F1"]["/FontDescriptor"]["/FontFile2"].get_data()
     crippled_font_data = BytesIO()
     expected_encoding = {
