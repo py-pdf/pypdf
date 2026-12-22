@@ -1,8 +1,4 @@
-"""
-Interpret content streams for text extraction.
-
-The entry point is interpret_content().
-"""
+"""Interpret content streams for text extraction."""
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
