@@ -573,15 +573,23 @@ def _glyph_name_to_unicode(glyph_name: str) -> str | None:
         return adobe_glyphs[glyph_name]
     except KeyError:
         if glyph_name.startswith("/uni"):
-            code_point = glyph_name[4:]
-        elif glyph_name.startswith("/u"):
+            code_points = glyph_name[4:]
+            if len(code_points) < 4 or len(code_points) % 4:
+                return None
+            try:
+                return "".join(
+                    chr(int(code_points[index:index + 4], 16))
+                    for index in range(0, len(code_points), 4)
+                )
+            except ValueError:
+                return None
+        if glyph_name.startswith("/u"):
             code_point = glyph_name[2:]
-        else:
-            return None
-        try:
-            return chr(int(code_point, 16))
-        except ValueError:  # pragma: no cover
-            return None
+            try:
+                return chr(int(code_point, 16))
+            except (ValueError, OverflowError):
+                return None
+        return None
 
 
 def _derive_encoding_from_cff_type1_font_file(font_data: bytes) -> dict[int, str]:
