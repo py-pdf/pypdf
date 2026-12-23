@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798046850446,
+  "lastUpdate": 1798047015449,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -193387,6 +193387,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.022689556519010178",
             "extra": "mean: 560.438771400004 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "sreejajnvkoppula@gmail.com",
+            "name": "Sreeja-Reddy-0612",
+            "username": "Sreeja-Reddy-0612"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "5ad19cf81a9c054f811b61dba7a5a2c597709097",
+          "message": "BUG: Fix TJ offset handling after TextState refactoring (#4708)",
+          "timestamp": "2026-12-23T18:25:43+01:00",
+          "tree_id": "33d8bd11fde164fcbc3a0ae5da82cc07644e200a",
+          "url": "https://github.com/py-pdf/pypdf/commit/5ad19cf81a9c054f811b61dba7a5a2c597709097"
+        },
+        "date": 1798047000443,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 38.60724916089076,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0133963529750253",
+            "extra": "mean: 25.90187132558003 msec\nrounds: 43"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 28.286011113944305,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00947140025367965",
+            "extra": "mean: 35.35316435999789 msec\nrounds: 25"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.1360521499704461,
+            "unit": "iter/sec",
+            "range": "stddev: 0.042178544246633976",
+            "extra": "mean: 880.2412812 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 39.88987783220007,
+            "unit": "iter/sec",
+            "range": "stddev: 0.018527126568126967",
+            "extra": "mean: 25.069016360656185 msec\nrounds: 61"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.25190125813528763,
+            "unit": "iter/sec",
+            "range": "stddev: 0.08446346370775235",
+            "extra": "mean: 3.9698094698000035 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.5016400776278673,
+            "unit": "iter/sec",
+            "range": "stddev: 0.02716331714666257",
+            "extra": "mean: 665.9385393999969 msec\nrounds: 5"
           }
         ]
       }
