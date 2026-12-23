@@ -28,6 +28,7 @@
 # POSSIBILITY OF SUCH DAMAGE.
 
 from collections.abc import Callable
+from copy import copy
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
@@ -73,6 +74,7 @@ class TextExtraction:
     def __init__(self) -> None:
         # The CTM and the text state, which q saves and Q restores, and the text matrix
         self.state = TextState()
+        self._state_stack: list[TextState] = []
 
         # Store the last modified matrices; can be an intermediate position
         self.cm_prev: list[float] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
@@ -327,11 +329,18 @@ class TextExtraction:
 
     def _handle_save_graphics_state(self, operands: list[Any]) -> None:
         """Handle q (Save graphics state) operation - Table 4.7 page 219."""
-        self.state.save()
+        # A shallow copy is enough: cm replaces the matrix instead of changing it.
+        self._state_stack.append(copy(self.state))
 
     def _handle_restore_graphics_state(self, operands: list[Any]) -> None:
         """Handle Q (Restore graphics state) operation - Table 4.7 page 219."""
-        self.state.restore()
+        if not self._state_stack:
+            self.state.cm_matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+            return
+        # Q does not restore the text matrix (ISO 32000-2:2020, 9.4.1).
+        tm_matrix = self.state.tm_matrix
+        self.state = self._state_stack.pop()
+        self.state.tm_matrix = tm_matrix
 
     def _handle_cm(self, operands: list[Any]) -> None:
         """Handle cm (Modify current matrix) operation - Table 4.7 page 219."""

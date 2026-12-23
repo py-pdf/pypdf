@@ -19,6 +19,16 @@ def _create_identity_matrix() -> list[float]:
     return [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
 
 
+def _create_initial_font() -> Font:
+    return Font(
+        name="NotInitialized",
+        sub_type="Unknown",
+        encoding=encoding_dict_from_named_encoding("cp1252"),  # WinAnsiEncoding
+        font_descriptor=FontDescriptor(),
+    )
+
+
+@dataclass(slots=True)
 class TextState:
     """
     The graphics state that text extraction uses, and the text matrix.
@@ -28,58 +38,18 @@ class TextState:
     matrix, which belongs to the text object (9.4.1).
     """
 
-    def __init__(self) -> None:
-        self.cm_matrix: list[float] = _create_identity_matrix()
-        self.tm_matrix: list[float] = _create_identity_matrix()
-        self.font_resource: DictionaryObject | None = None
-        self.font = Font(
-            name="NotInitialized",
-            sub_type="Unknown",
-            encoding=encoding_dict_from_named_encoding("cp1252"),  # WinAnsiEncoding
-            font_descriptor=FontDescriptor(),
-        )
-        # The font size has no initial value (ISO 32000-2:2020, Table 103).
-        # 12 is a fallback for malformed files that show text before a Tf has
-        # set the size.
-        self.font_size = 12.0  # Tfs
-        self.horizontal_scaling = 1.0  # Th, the operand of Tz divided by 100
-        self.character_spacing = 0.0  # Tc
-        self.word_spacing = 0.0  # Tw
-        self.leading = 0.0  # Tl
-        self._graphics_state_stack: list[
-            tuple[list[float], DictionaryObject | None, Font, float, float, float, float, float]
-        ] = []
-
-    def save(self) -> None:
-        """Save the graphics state, as q does."""
-        self._graphics_state_stack.append(
-            (
-                self.cm_matrix,
-                self.font_resource,
-                self.font,
-                self.font_size,
-                self.horizontal_scaling,
-                self.character_spacing,
-                self.word_spacing,
-                self.leading,
-            )
-        )
-
-    def restore(self) -> None:
-        """Restore the state that q saved; without one, reset the CTM."""
-        try:
-            (
-                self.cm_matrix,
-                self.font_resource,
-                self.font,
-                self.font_size,
-                self.horizontal_scaling,
-                self.character_spacing,
-                self.word_spacing,
-                self.leading,
-            ) = self._graphics_state_stack.pop()
-        except IndexError:
-            self.cm_matrix = _create_identity_matrix()
+    cm_matrix: list[float] = field(default_factory=_create_identity_matrix)
+    tm_matrix: list[float] = field(default_factory=_create_identity_matrix)
+    font_resource: DictionaryObject | None = None
+    font: Font = field(default_factory=_create_initial_font)
+    # The font size has no initial value (ISO 32000-2:2020, Table 103).
+    # 12 is a fallback for malformed files that show text before a Tf has
+    # set the size.
+    font_size: float = 12.0  # Tfs
+    horizontal_scaling: float = 1.0  # Th, the operand of Tz divided by 100
+    character_spacing: float = 0.0  # Tc
+    word_spacing: float = 0.0  # Tw
+    leading: float = 0.0  # Tl
 
 
 @dataclass
