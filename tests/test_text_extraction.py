@@ -1769,6 +1769,14 @@ def test_type3_font_widths_keep_words_whole(url: str | None, name: str, page_num
             "AA AA",
             id="rounded-advance-and-word-gap",
         ),
+        # A 1.49-unit advance cannot round to 2. The 0.51-unit gap is significant.
+        pytest.param(
+            596,
+            0.0005,
+            b"BT /F1 5 Tf 72 700 Td (A) Tj 2 0 Td (A) Tj ET",
+            "A A",
+            id="gap-beyond-rounding-tolerance",
+        ),
         # At font size 1, a half-unit gap is a real half-em space, even with a scaled text matrix.
         pytest.param(
             500,

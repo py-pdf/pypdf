@@ -417,8 +417,12 @@ class TextExtraction:
         if self.font.sub_type == "Type3" and ty == 0 and tx.is_integer() and 0 < str_widths < tx:
             gap = tx - str_widths
             space_width = self.compute_str_widths(self.font.space_width * self.font_size * self.char_scale)
-            # Allow nearest-integer rounding, but keep gaps wide enough for a space
-            # at the current font size, even when they are at most half a text-space unit.
+            # In #4663 the producer positions each glyph with an integer Td,
+            # while the Type3 FontMatrix gives a fractional advance. Rounding
+            # that advance to the nearest integer adds at most 0.5 text-space
+            # units. Account for this only at the move, since the font widths
+            # also apply to unrounded positions. Preserve a full space even
+            # when it is narrower than the rounding tolerance.
             if gap <= 0.5 and gap < space_width:
                 return tx
         return str_widths
