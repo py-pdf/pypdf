@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798052792000,
+  "lastUpdate": 1798052914153,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -193849,6 +193849,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.020755401877590472",
             "extra": "mean: 650.7494703999953 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "119275535+james-atticus@users.noreply.github.com",
+            "name": "James Fitzsimmons",
+            "username": "james-atticus"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "efd8b5e46d407b4bb1aa7249fb2c5ab724801126",
+          "message": "BUG: Preserve merge_page clipping rectangles across repeated writes (#4690)\n\nStore the four rectangle operands in a list so writing one copy of a\nmerged page does not exhaust the operands shared with another copy.\n\nAI assistance: Amp with GPT-6.3 Astra.\n\nCo-authored-by: Amp <amp@ampcode.com>",
+          "timestamp": "2026-12-23T20:04:25+01:00",
+          "tree_id": "2e7360b7beac9c4241b1486b3e21c87ced96d8b0",
+          "url": "https://github.com/py-pdf/pypdf/commit/efd8b5e46d407b4bb1aa7249fb2c5ab724801126"
+        },
+        "date": 1798052900664,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 42.782908101248175,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002363763718583352",
+            "extra": "mean: 23.373820162795933 msec\nrounds: 43"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 59.61394945256034,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0023499647286997403",
+            "extra": "mean: 16.774597374994944 msec\nrounds: 48"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.1536624018710173,
+            "unit": "iter/sec",
+            "range": "stddev: 0.03934643555911849",
+            "extra": "mean: 866.8047068000078 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 57.6845782861594,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0010026713644823086",
+            "extra": "mean: 17.33565590163872 msec\nrounds: 61"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.3551084115032624,
+            "unit": "iter/sec",
+            "range": "stddev: 0.42607070028191957",
+            "extra": "mean: 2.816041432999998 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.9721122945683653,
+            "unit": "iter/sec",
+            "range": "stddev: 0.017697610986982446",
+            "extra": "mean: 507.0705166000039 msec\nrounds: 5"
           }
         ]
       }
