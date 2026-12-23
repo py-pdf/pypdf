@@ -4,10 +4,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
+from .._codecs import encoding_dict_from_named_encoding
 from .._configuration import get_configuration
 from .._utils import _TraversalState, logger_warning
 from ..generic import ContentStream, DictionaryObject, NameObject, StreamObject
-from ..generic._font import Font
+from ..generic._font import Font, FontDescriptor
 from . import (
     _create_fonts,
     _get_content_stream_for_text,
@@ -18,6 +19,73 @@ from . import (
 
 if TYPE_CHECKING:
     from ._text_extractor import TextExtraction
+
+
+def _create_identity_matrix() -> list[float]:
+    return [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+
+
+class TextState:
+    """
+    The graphics state that text extraction uses, and the text matrix.
+
+    q saves and Q restores the current transformation matrix and the text
+    state parameters (ISO 32000-2:2020, 8.4.2 and 9.3.1), but not the text
+    matrix, which belongs to the text object (9.4.1).
+    """
+
+    def __init__(self) -> None:
+        self.cm_matrix: list[float] = _create_identity_matrix()
+        self.tm_matrix: list[float] = _create_identity_matrix()
+        self.font_resource: DictionaryObject | None = None
+        self.font = Font(
+            name="NotInitialized",
+            sub_type="Unknown",
+            encoding=encoding_dict_from_named_encoding("cp1252"),  # WinAnsiEncoding
+            font_descriptor=FontDescriptor(),
+        )
+        # The font size has no initial value (ISO 32000-2:2020, Table 103).
+        # 12 is a fallback for malformed files that show text before a Tf has
+        # set the size.
+        self.font_size = 12.0  # Tfs
+        self.horizontal_scaling = 1.0  # Th, the operand of Tz divided by 100
+        self.character_spacing = 0.0  # Tc
+        self.word_spacing = 0.0  # Tw
+        self.leading = 0.0  # Tl
+        self._graphics_state_stack: list[
+            tuple[list[float], DictionaryObject | None, Font, float, float, float, float, float]
+        ] = []
+
+    def save(self) -> None:
+        """Save the graphics state, as q does."""
+        self._graphics_state_stack.append(
+            (
+                self.cm_matrix,
+                self.font_resource,
+                self.font,
+                self.font_size,
+                self.horizontal_scaling,
+                self.character_spacing,
+                self.word_spacing,
+                self.leading,
+            )
+        )
+
+    def restore(self) -> None:
+        """Restore the state that q saved; without one, reset the CTM."""
+        try:
+            (
+                self.cm_matrix,
+                self.font_resource,
+                self.font,
+                self.font_size,
+                self.horizontal_scaling,
+                self.character_spacing,
+                self.word_spacing,
+                self.leading,
+            ) = self._graphics_state_stack.pop()
+        except IndexError:
+            self.cm_matrix = _create_identity_matrix()
 
 
 @dataclass
@@ -138,13 +206,13 @@ def _interpret_operators(
     visitor_operand_after = context.visitor_operand_after
     for operands, operator in text_content.content.operations:
         if visitor_operand_before is not None:
-            visitor_operand_before(operator, operands, extractor.cm_matrix, extractor.tm_matrix)
+            visitor_operand_before(operator, operands, extractor.state.cm_matrix, extractor.state.tm_matrix)
         if operator == b"Do" and operands:
             _handle_do(operands[0], resources, extractor, context)
         else:
             extractor.process_operation(operator, operands)
         if visitor_operand_after is not None:
-            visitor_operand_after(operator, operands, extractor.cm_matrix, extractor.tm_matrix)
+            visitor_operand_after(operator, operands, extractor.state.cm_matrix, extractor.state.tm_matrix)
 
 
 def _handle_do(
