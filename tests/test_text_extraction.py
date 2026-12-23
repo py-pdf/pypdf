@@ -2288,3 +2288,75 @@ def test_extract_text__code_without_to_unicode_entry_uses_the_encoding(extractio
     assert "Chibueze,1,2★" in authors
     assert "Heywood,7,8,9" in authors
     assert "Φ(𝐸 > 120 GeV) < 1.7" in abstract
+
+
+def _page_with_conflicting_simple_font() -> BytesIO:
+    """Build a page with a simple font whose encoding space conflicts with ToUnicode."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+
+    to_unicode = DecodedStreamObject()
+    to_unicode.set_data(
+        b"/CIDInit /ProcSet findresource begin\n"
+        b"12 dict begin\n"
+        b"begincmap\n"
+        b"1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+        b"3 beginbfchar\n"
+        b"<20> <0058>\n"
+        b"<41> <0041>\n"
+        b"<42> <0042>\n"
+        b"endbfchar\n"
+        b"endcmap\n"
+        b"CMapName currentdict /CMap defineresource pop\n"
+        b"end\nend"
+    )
+
+    widths = [278, *([500] * 32), 600, 600]
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Test"),
+        NameObject("/Encoding"): DictionaryObject({
+            NameObject("/BaseEncoding"): NameObject("/WinAnsiEncoding"),
+            NameObject("/Differences"): ArrayObject([
+                NumberObject(32), NameObject("/space"),
+                NumberObject(65), NameObject("/A"), NameObject("/B"),
+            ]),
+        }),
+        NameObject("/FirstChar"): NumberObject(32),
+        NameObject("/LastChar"): NumberObject(66),
+        NameObject("/Widths"): ArrayObject(
+            [NumberObject(width) for width in widths]
+        ),
+        NameObject("/ToUnicode"): writer._add_object(to_unicode),
+    })
+    font_resources = DictionaryObject({
+        NameObject("/F1"): writer._add_object(font),
+    })
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): font_resources,
+    })
+
+    content = DecodedStreamObject()
+    content.set_data(
+        b"BT /F1 12 Tf "
+        b"1 0 0 1 72 700 Tm (A) Tj "
+        b"1 0 0 1 80.74 700 Tm (B) Tj "
+        b"ET"
+    )
+    page[NameObject("/Contents")] = writer._add_object(content)
+
+    output = BytesIO()
+    writer.write(output)
+    output.seek(0)
+    return output
+
+
+@pytest.mark.parametrize("extraction_mode", ["plain", "layout"])
+def test_extract_text__conflicting_encoding_space_preserves_position_gap(
+    extraction_mode: str,
+) -> None:
+    """Regression for #4618: preserve a positioned word gap."""
+    page = PdfReader(_page_with_conflicting_simple_font()).pages[0]
+
+    assert page.extract_text(extraction_mode=extraction_mode) == "A B"

@@ -180,6 +180,7 @@ class TextStreamAppearance(BaseStreamAppearance):
         field_width: float,
         field_height: float,
         paragraphs: list[list[WidthWordGlyphs]],
+        space_glyph: str,
         min_font_size: float,
         font_size_step: float = 0.2
     ) -> tuple[list[WidthWordGlyphs], float]:
@@ -195,6 +196,7 @@ class TextStreamAppearance(BaseStreamAppearance):
             field_height: The height of the field in which to fit the text.
             paragraphs: The list of text paragraphs to fit with the field, where each paragraph is a list
                 of tuples of unscaled width, unencoded text, and glyphs (font-encoded text).
+            space_glyph: The font-encoded glyph for a Unicode space.
             min_font_size: The minimum font size at which to scale the text.
             font_size_step: The amount by which to decrement font size per step while scaling.
 
@@ -205,7 +207,16 @@ class TextStreamAppearance(BaseStreamAppearance):
         wrapped_lines = []
         current_line_words: list[WidthWordGlyphs] = []
         current_line_width: float = 0
-        space_width = font.space_width * font_size / TEXT_SPACE_TO_GLYPH_SPACE_FACTOR
+        space_glyph_width = (
+            font.character_widths.get(space_glyph)
+            if space_glyph and space_glyph != font.space_char
+            else None
+        )
+        space_width = (
+            (space_glyph_width if space_glyph_width is not None else font.space_width)
+            * font_size
+            / TEXT_SPACE_TO_GLYPH_SPACE_FACTOR
+        )
         for paragraph in paragraphs:
             for i, width_word_glyphs in enumerate(paragraph):
                 word_width = width_word_glyphs.width * font_size
@@ -215,7 +226,7 @@ class TextStreamAppearance(BaseStreamAppearance):
                         WidthWordGlyphs(
                             width=current_line_width,
                             word=" ".join(map(attrgetter("word"), current_line_words)),
-                            glyphs=font.space_char.join(map(attrgetter("glyphs"), current_line_words))
+                            glyphs=space_glyph.join(map(attrgetter("glyphs"), current_line_words))
                         )
                     )
                     current_line_words = [width_word_glyphs]
@@ -239,7 +250,7 @@ class TextStreamAppearance(BaseStreamAppearance):
                 wrapped_lines.append(WidthWordGlyphs(
                     width=current_line_width,
                     word=" ".join(map(attrgetter("word"), current_line_words)),
-                    glyphs=font.space_char.join(map(attrgetter("glyphs"), current_line_words))
+                    glyphs=space_glyph.join(map(attrgetter("glyphs"), current_line_words))
                 ))
                 current_line_words = []
                 current_line_width = 0
@@ -257,6 +268,7 @@ class TextStreamAppearance(BaseStreamAppearance):
                     field_width,
                     field_height,
                     paragraphs,
+                    space_glyph,
                     min_font_size,
                     font_size_step
                 )
@@ -363,6 +375,7 @@ class TextStreamAppearance(BaseStreamAppearance):
                     field_width,
                     field_height,
                     paragraphs,
+                    reverse_cmap.get(" ", ""),
                     min_font_size
                 )
             else:

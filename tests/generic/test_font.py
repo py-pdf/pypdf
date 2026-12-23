@@ -868,3 +868,53 @@ def test_font_get_advance(encoding: str | dict[int, str], data: bytes, expected:
     )
 
     assert advance == expected
+
+
+@pytest.mark.parametrize(
+    ("encoding", "character_map", "expected"),
+    [
+        pytest.param(
+            {32: " ", 65: "A"},
+            {"%": " "},
+            "%",
+            id="explicit-tounicode-space",
+        ),
+        pytest.param(
+            {32: " ", 65: "A"},
+            {},
+            " ",
+            id="valid-encoding-space",
+        ),
+        pytest.param(
+            {32: " ", 65: "A"},
+            {" ": "X"},
+            "",
+            id="code-20-conflicts-with-tounicode",
+        ),
+        pytest.param(
+            {32: " ", 128: " ", 65: "A"},
+            {" ": "X"},
+            "\x80",
+            id="later-encoding-space-is-valid",
+        ),
+        pytest.param(
+            {65: "A"},
+            {},
+            "",
+            id="no-space-candidate-returns-empty",
+        ),
+        pytest.param(
+            "utf-16-be",
+            {"\x00 ": " "},
+            "\x00 ",
+            id="composite-tounicode-space",
+        ),
+    ],
+)
+def test_font__get_space_char(
+    encoding: str | dict[int, str],
+    character_map: dict[str, str],
+    expected: str,
+) -> None:
+    """The space character is selected from valid font mappings."""
+    assert Font._get_space_char(encoding, character_map) == expected

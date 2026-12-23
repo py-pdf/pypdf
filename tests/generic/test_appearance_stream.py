@@ -9,7 +9,7 @@ from unittest import mock
 
 import pytest
 
-from pypdf import PdfWriter, Transformation
+from pypdf import PdfReader, PdfWriter, Transformation
 from pypdf.constants import FieldDictionaryAttributes
 from pypdf.generic import (
     ArrayObject,
@@ -34,6 +34,7 @@ from pypdf.generic._color import Color, DeviceCMYK, DeviceGray, DeviceRGB
 from pypdf.generic._font import HAS_FONTTOOLS, Font
 
 from .. import RESOURCE_ROOT, get_subprocess_environment
+from ..test_text_extraction import _page_with_conflicting_simple_font
 
 
 def test_comb() -> None:
@@ -960,3 +961,101 @@ def test_scale_text__multiline_descenders_stay_inside_field() -> None:
     helvetica_bbox_bottom = -225
     assert last_baseline + helvetica_bbox_bottom * font_size / TEXT_SPACE_TO_GLYPH_SPACE_FACTOR >= 0
     assert font_size == pytest.approx(10.4)
+
+
+
+
+def test_appearance_stream_preserves_spaces_when_wrapping_with_conflict() -> None:
+    """Regression for #4618: preserve spaces in wrapped appearance text."""
+    encoding = {32: " ", 65: "A", 66: "B", 67: "C", 68: "D"}
+    character_map = {" ": "X"}
+
+    font = Font(
+        name="Conflict",
+        encoding=encoding,
+        character_map=character_map,
+        sub_type="Type1",
+        character_widths={
+            "default": 500,
+            "A": 500,
+            "B": 500,
+            "C": 500,
+            "D": 500,
+            " ": 250,
+        },
+        space_char=Font._get_space_char(encoding, character_map),
+        space_width=250,
+    )
+
+    appearance_stream = TextStreamAppearance(
+        layout=BaseStreamConfig(
+            rectangle=RectangleObject((0, 0, 20, 30)),
+            border_width=0,
+        ),
+        text="A B C D",
+        font=font,
+        font_resource=DictionaryObject(
+            {NameObject("/Type"): NameObject("/Font")}
+        ),
+        font_size=0.0,
+        is_multiline=True,
+    )
+
+    data = appearance_stream.get_data()
+
+    assert b"(A B) Tj" in data
+    assert b"(C D) Tj" in data
+
+
+def test_appearance_stream_uses_mapped_space_glyph_width() -> None:
+    reader = PdfReader(_page_with_conflicting_simple_font())
+    resources = cast(DictionaryObject, reader.pages[0]["/Resources"])
+    fonts = cast(DictionaryObject, resources["/Font"])
+    font_resource = cast(DictionaryObject, fonts["/F1"])
+    font = Font.from_font_resource(font_resource)
+
+    # ToUnicode maps source code 0x20 to X, while /Widths assigns 278
+    # to that source-code key. The estimated space width is different.
+    assert font.character_map[" "] == "X"
+    assert font.character_widths[" "] == 278
+    assert font.space_width == 249
+
+    font_size = 12.0
+    rectangle = RectangleObject((0, 0, 21.5, 30))
+    layout = BaseStreamConfig(rectangle=rectangle, border_width=0)
+
+    # Match TextStreamAppearance's padding and automatic multiline sizing.
+    field_width = float(rectangle.width) - 4 * max(layout.border_width, 1)
+    field_height = float(rectangle.height) - 2 * layout.border_width
+    estimated_text_width = (
+        font.character_widths["A"] + font.space_width + font.character_widths["B"]
+    ) * font_size / 1000
+    actual_text_width = (
+        font.character_widths["A"] + font.character_widths[" "] + font.character_widths["B"]
+    ) * font_size / 1000
+    leading_factor = (
+        font.font_descriptor.bbox[3] - font.font_descriptor.bbox[1]
+    ) / 1000
+    two_line_height = font_size * (1 + leading_factor)
+
+    # At 12 pt, the estimate fits in the padded field but the mapped glyph width does not.
+    assert estimated_text_width <= field_width < actual_text_width
+    # Two lines still fit vertically, so automatic sizing need not shrink the font.
+    assert two_line_height <= field_height
+
+    appearance = TextStreamAppearance(
+        layout=layout,
+        text="A B",
+        font=font,
+        font_resource=font_resource,
+        font_name="/F1",
+        font_size=0.0,
+        is_multiline=True,
+    )
+    appearance_data = appearance.get_data()
+
+    assert appearance_data.count(b" Tj") == 2
+    assert re.search(
+    rb"\(A\) Tj\n0(?:\.0+)? -[0-9.]+ Td\n\(B\) Tj\n",
+    appearance_data,
+)

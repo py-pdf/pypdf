@@ -315,8 +315,12 @@ class Font:
 
         if isinstance(encoding, dict):
             for char_code, char_str in encoding.items():
-                if char_str == space_char:
-                    return chr(char_code)
+                if char_str != space_char:
+                    continue
+
+                code_char = chr(char_code)
+                if code_char not in character_map or character_map[code_char] == space_char:
+                    return code_char
 
         return ""
 
