@@ -1832,4 +1832,3 @@ def test__derive_encoding_from_truetype_font_file__windows_symbol_macintosh_glyp
         list(standardGlyphOrder),
     )
     assert _derive_encoding_from_truetype_font_file(font_data) == {0xC7: "«"}
-
