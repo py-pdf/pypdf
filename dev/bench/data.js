@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798051980347,
+  "lastUpdate": 1798052281649,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -193717,6 +193717,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.04414868872160703",
             "extra": "mean: 705.0131943999986 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "princenzmw@gmail.com",
+            "name": "Prince Nzamuwe",
+            "username": "princenzmw"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "2ad7ea5e49a7676655387863493366894a725203",
+          "message": "TST: Enable type checking for actions, annotations, and protocols tests (#4640)\n\n* TST: Enable type checking for actions, annotations, and protocols tests\n\n* TST: Simplify dict construction and string lookups in test_actions.py",
+          "timestamp": "2026-12-23T19:48:02+01:00",
+          "tree_id": "dd90bf19a93ee2a9c91470380775ea42511559cb",
+          "url": "https://github.com/py-pdf/pypdf/commit/2ad7ea5e49a7676655387863493366894a725203"
+        },
+        "date": 1798052266654,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 47.969948509029564,
+            "unit": "iter/sec",
+            "range": "stddev: 0.010960250751354232",
+            "extra": "mean: 20.84638468627429 msec\nrounds: 51"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 39.22001304392556,
+            "unit": "iter/sec",
+            "range": "stddev: 0.010372196541344582",
+            "extra": "mean: 25.49718682857198 msec\nrounds: 35"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.3814106369871102,
+            "unit": "iter/sec",
+            "range": "stddev: 0.03652681206051246",
+            "extra": "mean: 723.897712400003 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 41.63029927323928,
+            "unit": "iter/sec",
+            "range": "stddev: 0.016823366887346706",
+            "extra": "mean: 24.020965918033127 msec\nrounds: 61"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.28089727091878397,
+            "unit": "iter/sec",
+            "range": "stddev: 0.05010880494526864",
+            "extra": "mean: 3.5600203473999956 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.536689687023996,
+            "unit": "iter/sec",
+            "range": "stddev: 0.020755401877590472",
+            "extra": "mean: 650.7494703999953 msec\nrounds: 5"
           }
         ]
       }
