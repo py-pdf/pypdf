@@ -514,6 +514,64 @@ def test_replace_contents_with_none_keeps_shared_content_stream():
     assert ContentStream(contents, writer).get_data() == b"0 0 100 100 re f\n"
 
 
+def test_replace_contents_does_not_write_into_a_shared_content_stream():
+    """New contents must not reach the other pages sharing the released stream. See #4111."""
+    writer = PdfWriter()
+    for _ in range(2):
+        page = writer.add_blank_page(width=595, height=842)
+        # The single content stream is identical on both pages.
+        page[NameObject(PageAttributes.CONTENTS)] = writer._add_object(
+            _content_stream(b"0 0 100 100 re f\n")
+        )
+    source = BytesIO()
+    writer.write(source)
+
+    writer = PdfWriter(clone_from=BytesIO(source.getvalue()))
+    writer.compress_identical_objects()
+    assert len({page.raw_get(PageAttributes.CONTENTS).idnum for page in writer.pages}) == 1
+
+    writer.pages[0].replace_contents(_content_stream(b"0 0 200 200 re f\n"))
+
+    assert (
+        ContentStream(writer.pages[0][PageAttributes.CONTENTS], writer).get_data()
+        == b"0 0 200 200 re f\n"
+    )
+    assert (
+        ContentStream(writer.pages[1][PageAttributes.CONTENTS], writer).get_data()
+        == b"0 0 100 100 re f\n"
+    )
+
+
+def test_replace_contents_keeps_shared_content_streams_after_repeated_compression():
+    """Repeating the deduplication must not forget which objects it shared. See #4111."""
+    writer = PdfWriter()
+    for index in range(3):
+        page = writer.add_blank_page(width=595, height=842)
+        page[NameObject(PageAttributes.CONTENTS)] = ArrayObject([
+            writer._add_object(_content_stream(b"q\n")),
+            writer._add_object(_content_stream(b"0 0 %d 10 re f\nQ\n" % (10 + index))),
+        ])
+    source = BytesIO()
+    writer.write(source)
+
+    writer = PdfWriter(clone_from=BytesIO(source.getvalue()))
+    writer.compress_identical_objects()
+    shared = writer.pages[0][PageAttributes.CONTENTS][0].idnum
+    # The second run has nothing left to merge, which must not drop the known numbers.
+    writer.compress_identical_objects()
+    assert shared in writer._merged_objects
+
+    for page in writer.pages:
+        page.compress_content_streams()
+    output = BytesIO()
+    writer.write(output)
+
+    reader = PdfReader(output)
+    for index, page in enumerate(reader.pages):
+        contents = ContentStream(page[PageAttributes.CONTENTS].get_object(), reader)
+        assert contents.get_data() == b"q\n0 0 %d 10 re f\nQ\n" % (10 + index)
+
+
 def test_replace_contents_skips_direct_array_entries():
     """Entries of a `/Contents` array which are not indirect references must be skipped.
 

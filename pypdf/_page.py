@@ -1365,11 +1365,17 @@ class PageObject(DictionaryObject):
             self[NameObject(PageAttributes.CONTENTS)] = writer._add_object(content)
         else:
             assert content is not None, "mypy"
-            content.indirect_reference = self[
-                PageAttributes.CONTENTS
-            ].indirect_reference  # TODO: in the future may require generation management
-            assert content.indirect_reference is not None, "mypy"
-            writer._replace_object(indirect_reference=content.indirect_reference, obj=content)
+            contents_reference = self[PageAttributes.CONTENTS].indirect_reference
+            if contents_reference is not None and contents_reference.idnum in merged:
+                # Writing into the shared stream would change the other pages as well,
+                # so this page gets its own object for the new content.
+                self[NameObject(PageAttributes.CONTENTS)] = writer._add_object(content)
+            else:
+                content.indirect_reference = (
+                    contents_reference  # TODO: in the future may require generation management
+                )
+                assert content.indirect_reference is not None, "mypy"
+                writer._replace_object(indirect_reference=content.indirect_reference, obj=content)
         # forces recalculation of images
         self._content_stream_images = None
 

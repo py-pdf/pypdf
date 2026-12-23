@@ -1923,7 +1923,7 @@ class PdfWriter(PdfDocCommon):
 
         # generate the dict converting others to 1st
         cnv = {v[0]: v[1] for v in self._idnum_hash.values() if len(v[1]) > 0}
-        self._merged_objects = {reference.idnum for reference in cnv}
+        self._merged_objects |= {reference.idnum for reference in cnv}
         cnv_rev: dict[IndirectObject, IndirectObject] = {}
         for k, v in cnv.items():
             cnv_rev.update(zip(v, (k,) * len(v), strict=True))
