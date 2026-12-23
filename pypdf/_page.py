@@ -1094,13 +1094,14 @@ class PageObject(DictionaryObject):
             pdf = None
             is_pdf_writer = False
 
-        def compute_unique_key(base_key: str) -> tuple[str, bool]:
+        def compute_unique_key(base_key: str, value: PdfObject) -> tuple[str, bool]:
             """
             Find a key that either doesn't already exist or has the same value
             (indicated by the bool)
 
             Args:
                 base_key: An index is added to this to get the computed key
+                value: The resource to look for
 
             Returns:
                 A tuple (computed key, bool) where the boolean indicates
@@ -1108,10 +1109,6 @@ class PageObject(DictionaryObject):
                 value.
 
             """
-            value = page2_type_resources.raw_get(base_key)
-            # TODO: a possible improvement for writer, the indirect_reference
-            # cannot be found because translated
-
             # try the current key first (e.g. "foo"), but otherwise iterate
             # through "foo-0", "foo-1", etc. new_res can contain only finitely
             # many keys, thus this'll eventually end, even if it's been crafted
@@ -1137,7 +1134,12 @@ class PageObject(DictionaryObject):
         )
         rename_mapping = {}
         for key in page2_type_resources:
-            unique_key, same_value = compute_unique_key(key)
+            value = page2_type_resources.raw_get(key)
+            if is_pdf_writer and isinstance(value, IndirectObject):
+                # The merged resources refer to objects of the writer,
+                # so a reference to the source would never be equal.
+                value = value.clone(pdf)
+            unique_key, same_value = compute_unique_key(key, value)
             new_name = NameObject(unique_key)
             if key != unique_key:
                 # we have to use a different name for this
@@ -1145,11 +1147,11 @@ class PageObject(DictionaryObject):
 
             if not same_value:
                 if is_pdf_writer:
-                    merged_type_resources[new_name] = page2_type_resources.raw_get(key).clone(pdf)
+                    merged_type_resources[new_name] = value.clone(pdf)
                     with contextlib.suppress(AttributeError):
                         merged_type_resources[new_name] = merged_type_resources[new_name].indirect_reference
                 else:
-                    merged_type_resources[new_name] = page2_type_resources.raw_get(key)
+                    merged_type_resources[new_name] = value
             lst = sorted(merged_type_resources.items())
             merged_type_resources.clear()
             for el in lst:

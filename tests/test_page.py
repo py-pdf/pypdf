@@ -1417,6 +1417,42 @@ def test_merge_resources(apage1, apage2, expected_result, expected_renames):
         assert renames == expected_renames
 
 
+def test_merge_page__shared_resources_are_added_once() -> None:
+    def font(name: str) -> DictionaryObject:
+        return DictionaryObject({
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject(name),
+        })
+
+    source = PdfWriter()
+    stamp = source.add_blank_page(100, 100)
+    stamp[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({
+            NameObject("/F1"): source._add_object(font("/Courier")),
+        }),
+    })
+    contents = DecodedStreamObject()
+    contents.set_data(b"BT /F1 12 Tf (Stamp) Tj ET")
+    stamp[NameObject("/Contents")] = source._add_object(contents)
+
+    writer = PdfWriter()
+    resources = writer._add_object(DictionaryObject({
+        NameObject("/Font"): DictionaryObject({
+            NameObject("/F1"): writer._add_object(font("/Helvetica")),
+        }),
+    }))
+    for _ in range(3):
+        page = writer.add_blank_page(100, 100)
+        page[NameObject("/Resources")] = resources
+        page.merge_page(stamp)
+
+    fonts = resources["/Font"]
+    assert {name: fonts[name]["/BaseFont"] for name in fonts} == {"/F1": "/Helvetica", "/F1-0": "/Courier"}
+    for page in writer.pages:
+        assert ["/F1-0", 12] in [operands for operands, operator in page.get_contents().operations if operator == b"Tf"]
+
+
 def test_merge_page_resources_smoke_test():
     # Arrange
     page1 = PageObject.create_blank_page(width=100, height=100)
