@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798039890964,
+  "lastUpdate": 1798039986776,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -193255,6 +193255,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.021808762350726967",
             "extra": "mean: 542.5683218000017 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "info@martin-thoma.de",
+            "name": "Martin Thoma",
+            "username": "MartinThoma"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b9dcca46279d991e9beaa192483b776cfe50b41d",
+          "message": "MAINT: Keep the graphics and text state of text extraction in TextState (#4697)\n\nTextExtraction kept the current transformation matrix, the text matrix,\nthe font, the text state parameters and a stack of eight-element tuples for\nq and Q as attributes of its own, next to the attributes that build the\ntext. Which of its attributes q saved could only be read from the tuple,\nand which attributes were state and which were text could only be told by\nreading every handler.\n\nTextState in _text_extraction/_interpreter.py holds them now, with save()\nand restore() for q and Q, and TextExtraction.state is one. The handlers\nchange the state as before: Td and T* change the text matrix in place,\nand cm, Tm and BT replace it; q saves the same eight values.\n\nThe text state parameters are named like the parameters of\nFont.get_advance(): char_scale is now horizontal_scaling, char_spacing is\ncharacter_spacing, and TL is leading. A comment says that the font size 12\nis a fallback, as the specification has no initial font size.\n\nA Q without a saved state still resets the current transformation matrix.\nrestore() catches only the IndexError of the empty stack, instead of every\nexception, which removes one broad except with its BLE001 TODO.\n\nThe plain text and every visitor_text, visitor_operand_before and\nvisitor_operand_after call are the same as before, compared call by call\nwith the matrices on the first 5 pages of 434 PDFs of resources/,\nsample-files and the test cache, with all orientations, with\norientations=(0,) and without visitors. The matrices a visitor got are\nalso the same at the end of each page, so a visitor still gets the lists\nthat the state holds.\n\nNew tests check what Q restores: the current transformation matrix, the\nfont, the font size and the operands of Tc, Tw, Tz and TL. Before, the\ntests only noticed when the matrix or the font was not restored.\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-23T16:29:11+01:00",
+          "tree_id": "e2394736fd79420942a7a012aa288d9a053d333b",
+          "url": "https://github.com/py-pdf/pypdf/commit/b9dcca46279d991e9beaa192483b776cfe50b41d"
+        },
+        "date": 1798039975142,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 55.16895367933758,
+            "unit": "iter/sec",
+            "range": "stddev: 0.011070839166094954",
+            "extra": "mean: 18.126136772728568 msec\nrounds: 66"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 40.44754244215968,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00825340893377761",
+            "extra": "mean: 24.723380942859713 msec\nrounds: 35"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.568709903849385,
+            "unit": "iter/sec",
+            "range": "stddev: 0.03749551376088258",
+            "extra": "mean: 637.4664923999944 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 51.47698538624436,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01721308147974851",
+            "extra": "mean: 19.426157000002163 msec\nrounds: 83"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.3000515619165808,
+            "unit": "iter/sec",
+            "range": "stddev: 0.05571200053490965",
+            "extra": "mean: 3.3327605216000054 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.7843162376185182,
+            "unit": "iter/sec",
+            "range": "stddev: 0.022689556519010178",
+            "extra": "mean: 560.438771400004 msec\nrounds: 5"
           }
         ]
       }
