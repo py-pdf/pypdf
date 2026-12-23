@@ -1721,6 +1721,59 @@ def test_text_leading_is_not_scaled_by_font_size() -> None:
     assert text == "Line one\nLine two\nLine three"
 
 
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        # Helvetica at 12 pt: "AB" is 16.008 wide, "A B" is 19.344 wide and half a space is 1.668.
+        pytest.param(
+            b"BT 72 700 Td (A) Tj ET q 1 0 0 1 0 -50 cm Q BT 80.004 700 Td (B) Tj ET",
+            "AB",
+            id="current-transformation-matrix",
+        ),
+        pytest.param(
+            b"q 5 Tc Q BT 1 0 0 1 72 700 Tm (AB) Tj 1 0 0 1 93 700 Tm (C) Tj ET", "AB C", id="character-spacing"
+        ),
+        pytest.param(
+            b"q 5 Tw Q BT 1 0 0 1 72 700 Tm (A B) Tj 1 0 0 1 96 700 Tm (C) Tj ET", "A B C", id="word-spacing"
+        ),
+        pytest.param(
+            b"q 200 Tz Q BT 1 0 0 1 72 700 Tm (AB) Tj 1 0 0 1 93 700 Tm (C) Tj ET", "AB C", id="horizontal-scaling"
+        ),
+        pytest.param(b"14 TL q 0 TL Q BT 72 700 Td (A) Tj T* (B) Tj ET", "A\nB", id="leading"),
+    ],
+)
+def test_extract_text__restored_graphics_state(content: bytes, expected: str) -> None:
+    """
+    Text after a Q is placed with the graphics state from before the matching q.
+
+    ISO 32000-2:2020, 8.4.2 (graphics state stack) and 9.3.1 (text state parameters).
+    """
+    page = PdfReader(_page_with_helvetica(b"/F1 12 Tf " + content)).pages[0]
+    assert page.extract_text() == expected
+
+
+def test_extract_text__restored_font() -> None:
+    """
+    Text after a Q is shown in the font and font size from before the matching q.
+
+    ISO 32000-2:2020, 8.4.2 (graphics state stack) and 9.3.1 (text state parameters).
+    """
+    page = PdfReader(_page_with_helvetica(b"/F1 12 Tf q /F2 24 Tf Q BT 72 700 Td (A) Tj ET")).pages[0]
+    symbol = DictionaryObject()
+    symbol[NameObject("/Type")] = NameObject("/Font")
+    symbol[NameObject("/Subtype")] = NameObject("/Type1")
+    symbol[NameObject("/BaseFont")] = NameObject("/Symbol")
+    page["/Resources"]["/Font"][NameObject("/F2")] = symbol
+    shown = []
+
+    def visitor_text(text, cm, tm, font_resource, font_size) -> None:
+        if text.strip():
+            shown.append((text, font_resource["/BaseFont"], font_size))
+
+    page.extract_text(visitor_text=visitor_text)
+    assert shown == [("A", "/Helvetica", 12.0)]
+
+
 def test_line_breaks_with_scaled_current_matrix() -> None:
     """Tests for #2262: the line height has to be compared in the same space."""
     # The lines are 240 units apart in text space, which the CTM scales down to
