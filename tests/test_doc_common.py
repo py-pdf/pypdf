@@ -1578,7 +1578,9 @@ def test_outline__reads_a_well_formed_outline():
     ]
 
 
-def _generate_reader_with_outline_action(action: PdfObject) -> PdfReader:
+def _generate_reader_with_outline_action(
+    action: PdfObject, dest: PdfObject | None = None
+) -> PdfReader:
     """A reader whose single outline item carries the given /A action."""
     writer = PdfWriter()
     writer.add_blank_page(width=72, height=72)
@@ -1586,6 +1588,8 @@ def _generate_reader_with_outline_action(action: PdfObject) -> PdfReader:
     item = DictionaryObject()
     item[NameObject("/Title")] = TextStringObject("Item")
     item[NameObject("/A")] = writer._add_object(action)
+    if dest is not None:
+        item[NameObject("/Dest")] = dest
     item_ref = writer._add_object(item)
 
     outlines = DictionaryObject()
@@ -1667,6 +1671,16 @@ def test_outline__null_action(strict, caplog):
 
     assert [item.title for item in reader.outline] == ["Item"]
     assert "outline action" not in caplog.text
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_outline__null_action_with_dest(strict):
+    """A null /A must not hide the item's /Dest."""
+    dest = ArrayObject([NumberObject(0), NameObject("/Fit")])
+    reader = _generate_reader_with_outline_action(NullObject(), dest)
+    reader.strict = strict
+
+    assert [item.dest_array for item in reader.outline] == [dest]
 
 
 @pytest.mark.parametrize(
