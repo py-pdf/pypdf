@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798021408881,
+  "lastUpdate": 1798022699580,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -138803,6 +138803,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0024962105567441356",
             "extra": "mean: 448.5234186000042 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "agireesh2002@gmail.com",
+            "name": "GIRI PRASAD A",
+            "username": "Giriprasada"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "3dc427cf4c347189d5b54c066115bd3ad7def347",
+          "message": "ENH: Inherit field flags, type, alignment, MaxLen, and MK in appearance streams (#4679)",
+          "timestamp": "2026-12-23T11:43:28+01:00",
+          "tree_id": "5ffbeaf9c28c4e6f6fc8005d3edf79392ebd6df9",
+          "url": "https://github.com/py-pdf/pypdf/commit/3dc427cf4c347189d5b54c066115bd3ad7def347"
+        },
+        "date": 1798022689276,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 15.438002115229724,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007857356411398548",
+            "extra": "mean: 64.77522107692234 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 33.5697161995207,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007091125717748273",
+            "extra": "mean: 29.788753472222613 msec\nrounds: 36"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.6328369203965895,
+            "unit": "iter/sec",
+            "range": "stddev: 0.03620965651187251",
+            "extra": "mean: 1.5801859337999986 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 40.250753886882485,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0009713260750926609",
+            "extra": "mean: 24.844255161290157 msec\nrounds: 31"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.24798353270350437,
+            "unit": "iter/sec",
+            "range": "stddev: 0.07447355485290687",
+            "extra": "mean: 4.032525825799999 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 2.8957462237970715,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00672241373682256",
+            "extra": "mean: 345.33412899999973 msec\nrounds: 5"
           }
         ]
       }
