@@ -191,7 +191,9 @@ class TextExtraction:
             if operator == b"Tj" and self._pending_move is not None:
                 pending_move = self._pending_move
                 self._pending_move = None
-                self._post_process_text_operation(pending_move.str_widths, pending_move.font_state)
+                self._post_process_text_operation(
+                    pending_move.str_widths, pending_move.font_state, self._starts_with_space(operands)
+                )
             str_widths = handler(operands)
 
             # Post-process operations that affect text positioning. A move only matters once
@@ -211,8 +213,15 @@ class TextExtraction:
             elif operator == b"Tj":
                 self._post_process_text_operation(str_widths or 0.0)
 
-    def process_tj_offset(self, offset: float) -> None:
-        """Add a space for a word gap in a TJ array and count the offset in the text width."""
+    def process_tj_offset(self, offset: float, following: list[Any]) -> None:
+        """
+        Add a space for a word gap in a TJ array and count the offset in the text width.
+
+        Args:
+            offset: The offset, in thousandths of a text space unit.
+            following: The element of the array after the offset, or nothing if it is the last one.
+
+        """
         if self._pending_move is not None:
             # No glyph has been shown since the last Td, Tm or T*, so the offset only moves where the
             # next glyph starts, and whether that is a word gap is decided when the glyph is shown. A Tm
@@ -229,7 +238,13 @@ class TextExtraction:
         # A Tf just before this TJ has already moved the text to the output.
         previous = self.text or self.output
         # A positive offset moves the next glyph back (kerning), so only a negative one can be a gap.
-        if -offset >= self._synthetic_space_threshold and previous and previous[-1] not in " \n":
+        if (
+            -offset >= self._synthetic_space_threshold
+            and previous
+            and previous[-1] not in " \n"
+            # The PDF has its own space at this gap, so adding one would double it.
+            and not self._starts_with_space(following)
+        ):
             self.process_operation(b"Tj", [" "])
         self._actual_str_size["str_widths"] = str_widths
 
@@ -246,7 +261,19 @@ class TextExtraction:
             self._actual_str_size["str_height"],
         )
 
-    def _post_process_text_operation(self, str_widths: float, font_state: _FontState | None = None) -> None:
+    def _starts_with_space(self, operands: list[Any]) -> bool:
+        """Return whether the first character that Tj shows with these operands is a space."""
+        if not operands:
+            return False
+        operand = operands[0]
+        if isinstance(operand, bytes):
+            font = self.state.font
+            return "".join(font.get_unicode_characters(font.decode(operand)[:1])).startswith(" ")
+        return isinstance(operand, str) and operand.startswith(" ")
+
+    def _post_process_text_operation(
+        self, str_widths: float, font_state: _FontState | None = None, next_is_space: bool = False
+    ) -> None:
         """Handle common post-processing for text positioning operations."""
         text_was_empty = self.text == ""
         if font_state is None:
@@ -266,6 +293,7 @@ class TextExtraction:
                 self.compute_str_widths(font_state.synthetic_space_threshold * font_state.font_size),
                 font_state.str_height,
                 self._line_span,
+                next_is_space,
             )
             if text_was_empty or self.text == "":
                 self.memo_cm = self.state.cm_matrix.copy()
@@ -478,12 +506,12 @@ class TextExtraction:
         """Handle TJ: show strings and the gaps between them (9.4.3)."""
         if not operands or not isinstance(operands[0], ArrayObject):
             return
-        for element in operands[0]:
+        for index, element in enumerate(operands[0]):
             # A name is a str too, but not text to show
             if isinstance(element, (str, bytes)) and not isinstance(element, NameObject):
                 self.process_operation(b"Tj", [element])
             if isinstance(element, (int, float, NumberObject, FloatObject)):
-                self.process_tj_offset(float(element))
+                self.process_tj_offset(float(element), operands[0][index + 1 : index + 2])
 
     def _handle_move_and_show(self, operands: list[Any]) -> None:
         """Handle ': move to the next line and show text (9.4.3)."""

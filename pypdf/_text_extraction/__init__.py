@@ -125,6 +125,7 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
     spacewidth: float,
     str_height: float,
     line_span: tuple[int, float, float] | None,
+    next_is_space: bool,
 ) -> tuple[str, str, list[float], list[float], tuple[int, float, float] | None]:
     cm_prev = cmtm_prev[0]
     tm_prev = cmtm_prev[1]
@@ -191,6 +192,8 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
         if (
             (moved_to_other_baseline or moved_width >= (spacewidth + str_widths) * scale_prev_x)
             and last not in ("", " ")
+            # The PDF has its own space at this gap, so adding one would double it.
+            and not next_is_space
         ):
             text += " "
         if last in ("", "\n") or line_span is None or line_span[0] != axis_index:

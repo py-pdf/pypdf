@@ -2288,3 +2288,33 @@ def test_extract_text__code_without_to_unicode_entry_uses_the_encoding(extractio
     assert "Chibueze,1,2★" in authors
     assert "Heywood,7,8,9" in authors
     assert "Φ(𝐸 > 120 GeV) < 1.7" in abstract
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        pytest.param(b"(A) Tj 14 0 Td ( B) Tj", "A B", id="move-before-a-space"),
+        pytest.param(b"(A) Tj 14 0 Td (B) Tj", "A B", id="move-before-a-letter"),
+        pytest.param(b"[(A) -500 ( B)] TJ", "A B", id="offset-before-a-space"),
+        pytest.param(b"[(A) -500 (B)] TJ", "A B", id="offset-before-a-letter"),
+        pytest.param(b"(A) Tj 14 0 Td (  B) Tj", "A  B", id="two-spaces-of-the-pdf-are-kept"),
+    ],
+)
+def test_no_space_is_added_before_a_space_of_the_pdf(content: bytes, expected: str) -> None:
+    """A word gap in front of a space character of the PDF does not add a second space."""
+    page = PdfReader(_page_with_helvetica(b"BT /F1 12 Tf 72 700 Td " + content + b" ET")).pages[0]
+    assert page.extract_text() == expected
+
+
+@pytest.mark.enable_socket
+@pytest.mark.parametrize(
+    ("name", "page_index", "expected"),
+    [
+        pytest.param("Vitocal.pdf", 2, "Leistungszahl ε (COP) 4,60 4,64 4,84 4,60 4,52", id="move"),
+        pytest.param("issue-3508.pdf", 36, "– install igniter box (refer to 9.2.7.2).", id="offset"),
+    ],
+)
+def test_no_space_is_added_before_a_space_of_the_pdf__real_files(name: str, page_index: int, expected: str) -> None:
+    """Word gaps in front of a space character do not double the space in real documents."""
+    reader = PdfReader(BytesIO(get_data_from_url(name=name)))
+    assert expected in reader.pages[page_index].extract_text()
