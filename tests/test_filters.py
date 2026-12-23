@@ -1079,14 +1079,13 @@ def test_brotli_decode_stream_data():
 
 
 @pytest.mark.samples
-def test_brotli_decode_image_predictor_matches_flate():
+def test_brotli_decode__image_predictor_matches_flate():
     """
-    Regression test for issue #4384 using ``033-brotli-predictors/brotli-predictors.pdf``
-    from ``py-pdf/sample-files``.
+    Regression test for issue #4384.
 
     The PDF embeds the same 256x250 RGB test image (five 50-row bands covering PNG
     predictors None, Sub, Up, Average, and Paeth) twice on page 0: ``/Reference``
-    with /FlateDecode and ``/Candidate`` with /BrotliDecode, both using /Predictor 15.
+    with ``/FlateDecode`` and ``/Candidate`` with ``/BrotliDecode``, both using ``/Predictor 15``.
     Both images must yield identical decoded bytes.
     """
     pytest.importorskip("brotli", reason="Requires brotli")
