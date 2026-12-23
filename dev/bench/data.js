@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798027619841,
+  "lastUpdate": 1798027734498,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -193123,6 +193123,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.023767017494657042",
             "extra": "mean: 643.9507154000012 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "71480025+Harshil26202@users.noreply.github.com",
+            "name": "Harshil Kaneria",
+            "username": "Harshil26202"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "6aa7e18dc88b30c166669e5b77536198d7d5b982",
+          "message": "BUG: Treat a TJ offset right after a move as part of the move (#4497)\n\n* BUG: Treat a TJ offset right after a move as part of the move\n\nSome producers move back to the start of the line with Tm and then\nreach the next glyph with a TJ array that starts with a large negative\noffset, like [-3045.6 (es)] TJ after (ddr). process_tj_offset took\nthat offset as a word gap and added a space inside the word\n(\"addr ess\", \"Do cument\").\n\nWhen no glyph has been shown since the last Td, Tm or T*, keep the\noffsets before the first glyph of the TJ array with the pending move,\nand decide about a word gap when that glyph is shown, from where it\nstarts. The offsets then count as advance as before.\n\n* Drop a TJ offset when another move follows it\n\nA TJ offset only moves the text matrix, and each Td, Tm and T* starts\nagain from the text line matrix, so an offset shown since the previous\nmove no longer applies. Found by rahul05ranjan.\n\n* Fold a TJ offset after a move into the pending move's width\n\nAs PJBrs suggested: the offset counts as advance from the text line\nmatrix and shortens the text shown before the move for the word-gap\ncheck, instead of being tracked separately and applied as a shift of\nthe text matrix. A move that follows the offset cancels it, since the\nmove's width then includes it.",
+          "timestamp": "2026-12-23T13:04:59+01:00",
+          "tree_id": "7ef28f76004b6e984b364f3b2cd50273a89cc686",
+          "url": "https://github.com/py-pdf/pypdf/commit/6aa7e18dc88b30c166669e5b77536198d7d5b982"
+        },
+        "date": 1798027722522,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 50.07084316410026,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01230091665630111",
+            "extra": "mean: 19.971702827584473 msec\nrounds: 58"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 34.939334587678864,
+            "unit": "iter/sec",
+            "range": "stddev: 0.010417931663000068",
+            "extra": "mean: 28.62103734375765 msec\nrounds: 32"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.5364162186443497,
+            "unit": "iter/sec",
+            "range": "stddev: 0.025074744748905888",
+            "extra": "mean: 650.8652980000079 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 52.84480011575951,
+            "unit": "iter/sec",
+            "range": "stddev: 0.016007479803279247",
+            "extra": "mean: 18.92333773255729 msec\nrounds: 86"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.29693009949708293,
+            "unit": "iter/sec",
+            "range": "stddev: 0.06845915926443709",
+            "extra": "mean: 3.3677959954000016 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.8430858563257844,
+            "unit": "iter/sec",
+            "range": "stddev: 0.021808762350726967",
+            "extra": "mean: 542.5683218000017 msec\nrounds: 5"
           }
         ]
       }
