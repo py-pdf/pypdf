@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798016966850,
+  "lastUpdate": 1798017116401,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -192331,6 +192331,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.022369886300061915",
             "extra": "mean: 924.2827923999926 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "info@martin-thoma.de",
+            "name": "Martin Thoma",
+            "username": "MartinThoma"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a9178664fa61816b185db9fc35fa192be21c9ecf",
+          "message": "BUG: Decode PNG predictors of images with fewer than 8 bits per component (#4698)\n\nImages with 1, 2 or 4 bits per component that use a PNG predictor were\nextracted with wrong pixels, without an exception or a warning. In the\nPDF of #4308, 6,779 of the 12,800 pixels of a 1-bit image were wrong.\n\nThe PNG filters Sub, Average and Paeth use the byte one pixel to the\nleft. If a pixel is smaller than a byte, that is the previous byte: the\nsize of a pixel is rounded up to whole bytes (ISO/IEC 15948:2004, 9.2,\nwhich ISO 32000-2:2020, 7.4.4.4 refers to). pypdf divided the length of\na row by the number of columns and rounded down. That gave 0 for a pixel\nof fewer than 8 bits, and 1 instead of 2 for the 12 bits of a 4-bit RGB\npixel.\n\nThe distance is now calculated from the colors and the bits per\ncomponent. Images whose pixels take a whole number of bytes are decoded\nas before.\n\nThe images of the PDF of #4308 and of sample 032 are now decoded like\nmutool and qpdf do. The strict xfails for sample 032 are removed, and new\ntests cover 1-, 2- and 4-bit gray and 2- and 4-bit RGB.\n\nAk4shh fixed the same bug first in #4325, by calculating the distance in\nthe same way. This is that fix for pypdf/_codecs/_predictors.py, where\nthe predictors have moved since.\n\nFixes #4308\nSupersedes #4325\n\nCo-authored-by: Ak4shh <63337279+Ak4shh@users.noreply.github.com>\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-23T10:07:50+01:00",
+          "tree_id": "7cc5e7cb093334ec5bfe2fbcb3db62f35e1c745f",
+          "url": "https://github.com/py-pdf/pypdf/commit/a9178664fa61816b185db9fc35fa192be21c9ecf"
+        },
+        "date": 1798017103352,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 46.56686530601464,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0014782471819737527",
+            "extra": "mean: 21.474496799999088 msec\nrounds: 45"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 58.71073396905955,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0028443829778168144",
+            "extra": "mean: 17.032660510205822 msec\nrounds: 49"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.1943273795865859,
+            "unit": "iter/sec",
+            "range": "stddev: 0.03961755698426818",
+            "extra": "mean: 837.2913633999985 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 55.558417610601964,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0011970648250552028",
+            "extra": "mean: 17.99907274193451 msec\nrounds: 62"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.3643481947055655,
+            "unit": "iter/sec",
+            "range": "stddev: 0.40402461102024856",
+            "extra": "mean: 2.7446272948 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.9820985830917452,
+            "unit": "iter/sec",
+            "range": "stddev: 0.014901958338140174",
+            "extra": "mean: 504.5157736000021 msec\nrounds: 5"
           }
         ]
       }
