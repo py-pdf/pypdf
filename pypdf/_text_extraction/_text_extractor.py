@@ -421,6 +421,17 @@ class TextExtraction:
         self.state.tm_matrix[5] += tx * self.state.tm_matrix[1] + ty * self.state.tm_matrix[3]
         str_widths = self.compute_str_widths(self._actual_str_size["str_widths"])
         self._actual_str_size["str_widths"] = 0.0
+        if self.font.sub_type == "Type3" and ty == 0 and tx.is_integer() and 0 < str_widths < tx:
+            gap = tx - str_widths
+            space_width = self.compute_str_widths(self.font.space_width * self.font_size * self.char_scale)
+            # In #4663 the producer positions each glyph with an integer Td,
+            # while the Type3 FontMatrix gives a fractional advance. Rounding
+            # that advance to the nearest integer adds at most 0.5 text-space
+            # units. Account for this only at the move, since the font widths
+            # also apply to unrounded positions. Preserve a full space even
+            # when it is narrower than the rounding tolerance.
+            if gap <= 0.5 and gap < space_width:
+                return tx
         return str_widths
 
     def _handle_td_with_leading(self, operands: list[Any]) -> None:
