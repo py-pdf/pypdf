@@ -219,7 +219,7 @@ class TextExtraction:
             # back to the start of the line followed by [-3045.6 (es)] TJ can continue a word. The offset
             # counts as advance from the text line matrix, and for the word-gap check it shortens the
             # text shown before the move by as much.
-            advance = -offset * self.font_size * self.char_scale
+            advance = -offset * self.state.font_size * self.state.horizontal_scaling
             self._actual_str_size["str_widths"] += advance
             self._pending_move.str_widths -= self.compute_str_widths(advance)
             return
