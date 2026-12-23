@@ -51,6 +51,7 @@ from ._text_extraction import (
     _get_font_resources,
     _get_page_resources,
     _layout_mode,
+    get_font_cache,
 )
 from ._text_extraction._interpreter import TextExtractionContext, interpret_content
 from ._text_extraction._text_extractor import TextExtraction
@@ -2008,7 +2009,7 @@ class PageObject(DictionaryObject):
                 closely adheres to the rendered layout in the source pdf.
 
         """
-        fonts = _create_fonts(_get_font_resources(_get_page_resources(self)))
+        fonts = _create_fonts(_get_font_resources(_get_page_resources(self)), get_font_cache(self.pdf))
         if debug_path:  # pragma: no cover
             import json  # noqa: PLC0415
 

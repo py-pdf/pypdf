@@ -49,6 +49,7 @@ else:
 from ._configuration import apply_legacy_configuration, get_configuration
 from ._doc_common import PdfDocCommon, convert_to_int
 from ._encryption import Encryption, PasswordType
+from ._text_extraction import FontCache
 from ._utils import (
     WHITESPACES_AS_BYTES,
     StrByteType,
@@ -158,6 +159,8 @@ class PdfReader(PdfDocCommon):
 
         # Map page indirect_reference number to page number
         self._page_id2num: dict[Any, Any] | None = None
+        # The fonts that text extraction has created, see get_font_cache()
+        self._font_cache = FontCache()
 
         self._validated_root: DictionaryObject | None = None
 

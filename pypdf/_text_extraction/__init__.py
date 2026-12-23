@@ -7,7 +7,7 @@ Some parts are still in _page.py. In doubt, they will stay there.
 import math
 import re
 from collections.abc import Callable, Mapping
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from .._utils import RTL_CHARACTER_RANGES, is_char_neutral, is_char_rtl, logger_warning
 from ..constants import PageAttributes, Resources
@@ -390,13 +390,64 @@ def _get_font_resources(resources: Any) -> DictionaryObject:
     return fonts
 
 
-def _create_fonts(font_resources: DictionaryObject) -> dict[str, Font]:
+class FontCache:
+    """
+    The Font of each font dictionary that text extraction has read.
+
+    Pages and form XObjects mostly share a few font dictionaries, and creating
+    a Font parses the /ToUnicode, /Encoding and widths of its dictionary. A
+    Font from the cache is shared, so it must not be changed.
+    """
+
+    # How many characters and widths the fonts kept for the next extraction
+    # may have in total; 1 million take about 120 MB.
+    MAXIMUM_SIZE = 1_000_000
+
+    def __init__(self) -> None:
+        # By the id of the font dictionary, which is kept so that its id stays unique
+        self._fonts: dict[int, tuple[DictionaryObject, Font]] = {}
+        self._size = 0
+
+    def get_font(self, font_dictionary: DictionaryObject) -> Font:
+        """Get the Font of a font dictionary, which is created at the first use."""
+        entry = self._fonts.get(id(font_dictionary))
+        if entry is not None:
+            return entry[1]
+        font = Font.from_font_resource(font_dictionary)
+        self._fonts[id(font_dictionary)] = (font_dictionary, font)
+        self._size += len(font.character_map) + len(font.character_widths)
+        return font
+
+    def limit_size(self) -> None:
+        """Remove all fonts if they are too large to be kept for the next extraction."""
+        if self._size > self.MAXIMUM_SIZE:
+            self._fonts.clear()
+            self._size = 0
+
+
+def get_font_cache(pdf: Any) -> FontCache:
+    """
+    Get the font cache for the extraction of a page of pdf.
+
+    The objects of a reader do not change, so it keeps its fonts for all pages.
+    Those of a writer can change between two extractions, so its fonts are only
+    kept for one.
+    """
+    font_cache = getattr(pdf, "_font_cache", None)
+    if font_cache is None:
+        return FontCache()
+    # Not while a page is extracted: it could then create the same font many times
+    font_cache.limit_size()
+    return cast(FontCache, font_cache)
+
+
+def _create_fonts(font_resources: DictionaryObject, font_cache: FontCache) -> dict[str, Font]:
     """
     Create a Font for every entry of a /Font resource dictionary.
 
     Both text extraction modes use this, so that they read the same fonts. An
     entry that is not a font dictionary, or whose Font cannot be created, is
-    skipped.
+    skipped. The fonts come from the cache, so they must not be changed.
 
     Returns:
         The Font objects, keyed by font name.
@@ -408,7 +459,7 @@ def _create_fonts(font_resources: DictionaryObject) -> dict[str, Font]:
         if not isinstance(font_dictionary, DictionaryObject):
             continue
         try:
-            fonts[font_name] = Font.from_font_resource(font_dictionary)
+            fonts[font_name] = font_cache.get_font(font_dictionary)
         except (AttributeError, TypeError):
             continue
     return fonts

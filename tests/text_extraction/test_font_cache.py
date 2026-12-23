@@ -1,0 +1,128 @@
+"""Tests for the fonts that text extraction keeps between pages and form XObjects."""
+
+from typing import Any, Literal
+from unittest import mock
+
+import pytest
+
+from pypdf import PdfReader, PdfWriter
+from pypdf._text_extraction import FontCache
+from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, NameObject, NumberObject
+from pypdf.generic._font import Font
+from tests import RESOURCE_ROOT
+
+
+def _create_font_dictionary() -> DictionaryObject:
+    """Create a Helvetica font dictionary that shows a B for the code of A."""
+    differences = ArrayObject([NumberObject(65), NameObject("/B")])
+    return DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+        NameObject("/Encoding"): DictionaryObject({NameObject("/Differences"): differences}),
+    })
+
+
+def _count_created_fonts() -> Any:
+    """Patch Font.from_font_resource() with a mock that still creates the Font."""
+    return mock.patch.object(Font, "from_font_resource", wraps=Font.from_font_resource)
+
+
+@pytest.mark.parametrize("extraction_mode", [pytest.param("plain", id="plain"), pytest.param("layout", id="layout")])
+def test_font_cache__reader_creates_each_font_once(extraction_mode: Literal["plain", "layout"]) -> None:
+    """
+    The pages of a reader share the fonts that text extraction creates.
+
+    The 4 pages of the document use 3 font dictionaries through their resource
+    dictionaries (ISO 32000-2:2020, 7.8.3).
+    """
+    path = RESOURCE_ROOT / "pdflatex-outline.pdf"
+    expected = [PdfReader(path).pages[i].extract_text(extraction_mode=extraction_mode) for i in range(4)]
+    reader = PdfReader(path)
+
+    with _count_created_fonts() as from_font_resource:
+        texts = [page.extract_text(extraction_mode=extraction_mode) for page in reader.pages]
+
+    assert texts == expected
+    assert from_font_resource.call_count == 3
+
+
+def test_font_cache__form_xobject_painted_again_shares_its_fonts() -> None:
+    """
+    A form XObject that is painted several times has its fonts created once.
+
+    Each Do paints the form with the fonts of its own resource dictionary
+    (ISO 32000-2:2020, 8.10.1).
+    """
+    writer = PdfWriter()
+    page = writer.add_blank_page(200, 200)
+    form = DecodedStreamObject()
+    form.set_data(b"BT /F1 12 Tf (A) Tj ET")
+    fonts = DictionaryObject({NameObject("/F1"): writer._add_object(_create_font_dictionary())})
+    form.update({
+        NameObject("/Type"): NameObject("/XObject"),
+        NameObject("/Subtype"): NameObject("/Form"),
+        NameObject("/BBox"): ArrayObject([NumberObject(0), NumberObject(0), NumberObject(200), NumberObject(200)]),
+        NameObject("/Resources"): DictionaryObject({NameObject("/Font"): fonts}),
+    })
+    xobjects = DictionaryObject({NameObject("/X1"): writer._add_object(form)})
+    page[NameObject("/Resources")] = DictionaryObject({NameObject("/XObject"): xobjects})
+    content = DecodedStreamObject()
+    content.set_data(b"/X1 Do /X1 Do /X1 Do")
+    page[NameObject("/Contents")] = writer._add_object(content)
+
+    with _count_created_fonts() as from_font_resource:
+        text = page.extract_text()
+
+    assert text.split() == ["B", "B", "B"]
+    assert from_font_resource.call_count == 1
+
+
+def test_font_cache__writer_reads_a_changed_font_again() -> None:
+    """
+    Text extraction from a writer uses the font dictionary as it is now.
+
+    Here the /Differences of the encoding (ISO 32000-2:2020, 9.6.5) change
+    between two extractions.
+    """
+    writer = PdfWriter()
+    page = writer.add_blank_page(200, 200)
+    font_dictionary = _create_font_dictionary()
+    fonts = DictionaryObject({NameObject("/F1"): writer._add_object(font_dictionary)})
+    page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): fonts})
+    content = DecodedStreamObject()
+    content.set_data(b"BT /F1 12 Tf (A) Tj ET")
+    page[NameObject("/Contents")] = writer._add_object(content)
+    assert page.extract_text() == "B"
+
+    font_dictionary["/Encoding"]["/Differences"][1] = NameObject("/C")
+
+    assert page.extract_text() == "C"
+
+
+def test_font_cache__space_width_applies_to_one_extraction_only() -> None:
+    """
+    An overridden space width does not change the text of later extractions.
+
+    The reader keeps its fonts, so the override must not stay in them.
+    """
+    path = RESOURCE_ROOT / "pdflatex-outline.pdf"
+    expected = PdfReader(path).pages[0].extract_text()
+    page = PdfReader(path).pages[0]
+
+    assert page.extract_text(space_width=10_000.0) != expected
+    assert page.extract_text() == expected
+
+
+def test_font_cache__large_fonts_are_not_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fonts of earlier pages are released once they exceed the size limit."""
+    font_dictionary = _create_font_dictionary()
+    font_cache = FontCache()
+    font = font_cache.get_font(font_dictionary)
+
+    font_cache.limit_size()
+    assert font_cache.get_font(font_dictionary) is font
+
+    monkeypatch.setattr(FontCache, "MAXIMUM_SIZE", 10)
+    font_cache.limit_size()
+    assert font_cache.get_font(font_dictionary) is not font

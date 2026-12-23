@@ -1,7 +1,7 @@
 """Interpret content streams for text extraction."""
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from .._codecs import encoding_dict_from_named_encoding
@@ -17,7 +17,15 @@ from ..generic import (
     StreamObject,
 )
 from ..generic._font import Font, FontDescriptor
-from . import _create_fonts, _get_content_stream_for_text, _get_font_resources, _get_page_resources, mult
+from . import (
+    FontCache,
+    _create_fonts,
+    _get_content_stream_for_text,
+    _get_font_resources,
+    _get_page_resources,
+    get_font_cache,
+    mult,
+)
 
 if TYPE_CHECKING:
     from ._text_extractor import TextExtraction
@@ -115,6 +123,7 @@ class TextExtractionContext:
             XObject that paints itself (a cycle).
         traversal_state: How many form XObjects were read so far, against
             the xform_maximum_invocations_per_extraction limit.
+        font_cache: The fonts that were already created for pdf.
 
     """
 
@@ -125,6 +134,10 @@ class TextExtractionContext:
     has_visitor: bool = False
     known_ids: set[int] = field(default_factory=set)
     traversal_state: _TraversalState = field(default_factory=_TraversalState)
+    font_cache: FontCache = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.font_cache = get_font_cache(self.pdf)
 
 
 class _TextContent(NamedTuple):
@@ -181,16 +194,16 @@ def _read_text_content(
         return None
 
     all_font_resources = _get_font_resources(resources)
-    fonts = _create_fonts(all_font_resources)
+    fonts = _create_fonts(all_font_resources, context.font_cache)
     # Only fonts that could be created, so that Tf never resolves an entry
     # that _create_fonts had to skip.
     font_resources = {
         font_name: cast(DictionaryObject, all_font_resources[font_name]) for font_name in fonts
     }
-    # Override space width, if the user supplied a space_width value
+    # Override space width, if the user supplied a space_width value; in copies,
+    # as the fonts of the cache are shared
     if isinstance(context.space_width, (float, int)):
-        for font in fonts.values():
-            font.space_width = context.space_width
+        fonts = {font_name: replace(font, space_width=context.space_width) for font_name, font in fonts.items()}
 
     content = _get_content_stream_for_text(obj, context.pdf, content_key, has_visitor=context.has_visitor)
     if content is None:
