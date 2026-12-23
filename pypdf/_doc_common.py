@@ -775,7 +775,7 @@ class PdfDocCommon(ABC):
             self._write_field(fileobj, field, field_attributes)
             fileobj.write("\n")
         retval[key] = Field(field)
-        obj = retval[key].indirect_reference.get_object()  # to get the full object
+        obj = field
         if obj.get(FieldDictionaryAttributes.FT, "") == "/Ch" and obj.get(NameObject(FieldDictionaryAttributes.Opt)):
             retval[key][NameObject("/_States_")] = obj[NameObject(FieldDictionaryAttributes.Opt)]
         if obj.get(FieldDictionaryAttributes.FT, "") == "/Btn" and "/AP" in obj:
@@ -1619,11 +1619,15 @@ class PdfDocCommon(ABC):
             page = p
 
         if not isinstance(page, int):
-            try:
-                page = self.flattened_pages.index(page)
-            except ValueError:
-                logger_warning("Cannot find page in pages", source=__name__)
-                return
+            # Pages with the same content are equal, but only one of them is the page that was passed.
+            found = next((i for i, candidate in enumerate(self.flattened_pages) if candidate is page), None)
+            if found is None:
+                try:
+                    found = self.flattened_pages.index(page)
+                except ValueError:
+                    logger_warning("Cannot find page in pages", source=__name__)
+                    return
+            page = found
         if not (0 <= page < len(self.flattened_pages)):
             logger_warning("Page number is out of range", source=__name__)
             return
@@ -1739,7 +1743,7 @@ class PdfDocCommon(ABC):
                 continue
             assert field is not None, "mypy"
 
-            decoded_data = field.get_data()
+            decoded_data = field._get_data_without_caching()
             accumulated_length += len(decoded_data)
 
             if accumulated_length > decoding_work_maximum_length:
