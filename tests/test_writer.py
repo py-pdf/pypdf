@@ -1528,37 +1528,35 @@ def test_named_destination_index__titles_which_are_not_strings():
     ],
 )
 def test_resolve_links__named_destinations(catalog_dests):
-    source = PdfWriter()
-    source.add_blank_page(width=100, height=100)
-    source.add_blank_page(width=100, height=100)
-    source.add_named_destination("Target", 1)
-    link = DictionaryObject({
-        NameObject("/Type"): NameObject("/Annot"),
-        NameObject("/Subtype"): NameObject("/Link"),
-        NameObject("/Rect"): RectangleObject([0, 0, 10, 10]),
-        NameObject("/Dest"): TextStringObject("Target"),
-    })
-    source.pages[0][NameObject("/Annots")] = ArrayObject([source._add_object(link) for _ in range(3)])
-    stream = BytesIO()
-    source.write(stream)
-    reader = PdfReader(stream)
-
     writer = PdfWriter()
     if catalog_dests:
         # Takes precedence when reading the named destinations, but new ones are added to /Names.
         writer.root_object[NameObject("/Dests")] = DictionaryObject()
-    for page in reader.pages:
-        writer.add_page(page)
+    sources = []
+    for title in ("a", "b"):
+        source = PdfWriter(clone_from=_build_reader_with_named_destinations(titles=[title]))
+        link = DictionaryObject({
+            NameObject("/Type"): NameObject("/Annot"),
+            NameObject("/Subtype"): NameObject("/Link"),
+            NameObject("/Rect"): RectangleObject([0, 0, 10, 10]),
+            NameObject("/Dest"): TextStringObject(title),
+        })
+        source.pages[0][NameObject("/Annots")] = ArrayObject([source._add_object(link) for _ in range(3)])
+        writer.add_page(source.pages[0])
+        sources.append(source)
     with mock.patch.object(
         PdfWriter, "_get_named_destinations", autospec=True, side_effect=PdfWriter._get_named_destinations
     ) as get_named_destinations:
         writer.write(BytesIO())
 
-    # Collecting the named destinations is expensive, thus it is done once for all links.
-    assert get_named_destinations.call_count == 1
+    # Collecting the named destinations is expensive, thus it is done once per PDF for all links.
+    collected = [call.args[0] for call in get_named_destinations.call_args_list]
+    assert [collected.count(pdf) for pdf in (*sources, writer)] == [1, 1, 1]
     # Each name is added once, even if it cannot be read back.
-    assert writer.get_named_dest_root()[::2] == ["Target"]
-    assert writer.get_named_dest_root()[1]["/D"][0] == writer.pages[1].indirect_reference
+    names = writer.get_named_dest_root()
+    assert names[::2] == ["a", "b"]
+    # Each link is looked up in the named destinations of its own source.
+    assert [names[1]["/D"][0], names[3]["/D"][0]] == [page.indirect_reference for page in writer.pages]
 
 
 def test_append_with_direct_dests_dictionary():
