@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798021102148,
+  "lastUpdate": 1798021307613,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -138737,6 +138737,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.002951667009096913",
             "extra": "mean: 359.98310499999775 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "44606898+giuliapl@users.noreply.github.com",
+            "name": "giulia_p_lib",
+            "username": "giuliapl"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "809818480c88503d789f587e56c037f760437904",
+          "message": "ROB: Ignore data after %%EOF when its last line ends with % (#4645)\n\n* ROB: Ignore data after %%EOF when its last line ends with %\n\nCloses #4644\n\n* Stop at any valid offset and cover the scan limits\n\n* TST: Rename _blank_pdf_bytes to _make_blank_pdf_bytes\n\n* MAINT: Address review comments on the %%EOF marker handling\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n\n---------\n\nCo-authored-by: Stefan <96178532+stefan6419846@users.noreply.github.com>\nCo-authored-by: Claude Sonnet 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-23T11:16:44+01:00",
+          "tree_id": "10e2cb968c3f902ecac5513c834f60e8b64b3fed",
+          "url": "https://github.com/py-pdf/pypdf/commit/809818480c88503d789f587e56c037f760437904"
+        },
+        "date": 1798021293598,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 11.76617239039481,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004995596953165942",
+            "extra": "mean: 84.98940579999825 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 28.866830324017418,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007005376375737685",
+            "extra": "mean: 34.64183593333393 msec\nrounds: 30"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.5240033758691116,
+            "unit": "iter/sec",
+            "range": "stddev: 0.013796127337855063",
+            "extra": "mean: 1.9083846518000016 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 28.51750264057955,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0013274004401529623",
+            "extra": "mean: 35.06618418181647 msec\nrounds: 22"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.1746434315946151,
+            "unit": "iter/sec",
+            "range": "stddev: 0.03902064263345916",
+            "extra": "mean: 5.725952535799999 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 2.2295379873839,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0024962105567441356",
+            "extra": "mean: 448.5234186000042 msec\nrounds: 5"
           }
         ]
       }
