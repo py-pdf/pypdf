@@ -2507,3 +2507,51 @@ def test_named_destinations__names_limit(key: str) -> None:
             match=r"^Maximum named destination entry limit exceeded: 4 > 2\.$",
     ):
         _ = writer.named_destinations
+
+
+def test_get_fields__direct_dictionary_fields() -> None:
+    """Direct DictionaryObject entries in /AcroForm /Fields should not crash get_fields()."""
+    reader = PdfReader(RESOURCE_ROOT / "FormTestFromOo.pdf")
+    expected = reader.get_fields()
+    assert expected is not None
+
+    acro_form = reader.root_object["/AcroForm"]
+    assert isinstance(acro_form, DictionaryObject)
+    raw_fields = acro_form["/Fields"]
+    assert isinstance(raw_fields, ArrayObject)
+    acro_form[NameObject("/Fields")] = ArrayObject(
+        DictionaryObject(field.get_object()) for field in raw_fields
+    )
+
+    fields = reader.get_fields()
+    assert fields == expected
+    assert fields is not None
+    assert all(field.indirect_reference is None for field in fields.values())
+
+
+def test_xfa__does_not_retain_decoded_cache() -> None:
+    """Reading compressed XFA streams must not retain decoded_self on the stream."""
+    xml_bytes = b"<template>xfa-content</template>"
+    xfa_stream = EncodedStreamObject()
+    xfa_stream[NameObject("/Filter")] = NameObject("/FlateDecode")
+    xfa_stream._data = FlateDecode.encode(xml_bytes)
+
+    reader = _generate_reader_with_xfa(ArrayObject([TextStringObject("template"), xfa_stream]))
+    resolved_stream = reader.root_object["/AcroForm"]["/XFA"][1].get_object()
+    assert isinstance(resolved_stream, EncodedStreamObject)
+
+    with apply_configuration(xfa_decoding_work_maximum_length=5), pytest.raises(
+            expected_exception=LimitReachedError,
+            match=r"^XFA decoding exceeded the maximum accumulated decoding work of 5 bytes\.$",
+    ):
+        _ = reader.xfa
+    assert resolved_stream.decoded_self is None
+
+    assert reader.xfa == {"template": xml_bytes}
+    assert resolved_stream.decoded_self is None
+
+    assert resolved_stream.get_data() == xml_bytes
+    existing_cache = resolved_stream.decoded_self
+    assert existing_cache is not None
+    assert reader.xfa == {"template": xml_bytes}
+    assert resolved_stream.decoded_self is existing_cache

@@ -43,8 +43,8 @@ class RectangleObject(ArrayObject):
         return f"RectangleObject({list(self)!r})"
 
     @property
-    def left(self) -> FloatObject:
-        value: FloatObject = self[0]
+    def left(self) -> FloatObject | NumberObject:
+        value: FloatObject | NumberObject = self[0]
         return value
 
     @left.setter
@@ -52,8 +52,8 @@ class RectangleObject(ArrayObject):
         self[0] = FloatObject(f)
 
     @property
-    def bottom(self) -> FloatObject:
-        value: FloatObject = self[1]
+    def bottom(self) -> FloatObject | NumberObject:
+        value: FloatObject | NumberObject = self[1]
         return value
 
     @bottom.setter
@@ -61,8 +61,8 @@ class RectangleObject(ArrayObject):
         self[1] = FloatObject(f)
 
     @property
-    def right(self) -> FloatObject:
-        value: FloatObject = self[2]
+    def right(self) -> FloatObject | NumberObject:
+        value: FloatObject | NumberObject = self[2]
         return value
 
     @right.setter
@@ -70,8 +70,8 @@ class RectangleObject(ArrayObject):
         self[2] = FloatObject(f)
 
     @property
-    def top(self) -> FloatObject:
-        value: FloatObject = self[3]
+    def top(self) -> FloatObject | NumberObject:
+        value: FloatObject | NumberObject = self[3]
         return value
 
     @top.setter
