@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798027057386,
+  "lastUpdate": 1798027157735,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -192991,6 +192991,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.016657512652448365",
             "extra": "mean: 504.5736359999978 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "PJBrs@users.noreply.github.com",
+            "name": "PJBrs",
+            "username": "PJBrs"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "84506fcbd36375efcd978aa8b8c47608feb8cccd",
+          "message": "BUG: Font: Set Font.space_char to \"\" for fonts that don't specify a space character (#4692)\n\n* BUG: Fix wrong space width for CID fonts with unresolvable space glyph (#3978)\n\nFor composite (CID-keyed) fonts, Font._get_space_char fell back to a\nliteral \" \" (chr(32)) whenever the space glyph could not be resolved\nfrom /Encoding or /ToUnicode. That sentinel was then used as a lookup\nkey into the CID-indexed character_widths map, so if the font's /W\narray happened to define a width for CID 32 - a coincidence, since CID\n32 has no special meaning - text extraction would use that unrelated\nglyph's width as the space width, frequently causing word spaces to\ndisappear entirely.\n\n_get_space_char now returns \"\" when no space glyph can be identified,\nso that all downstream consumers of Font.space_char no long risk an\naccidental CID collision.\n\nCo-Authored-By: Claude Sonnet 5 <noreply@anthropic.com>\nCo-authored-by: PJBrs <pjbrs@users.noreply.github.com>\n\n* MAINT: test_base: Override space width for test\n\nThe document used in test_text_string_object__wrongly_detected_bom\nuses a font that does not include a space character. Previously,\nwe would (wrongly) read the width of chr(32) to get space width,\neven though, in the font here, this character does not code an\nactual space. However, by happy coincidence, the associated width\nthat we then used for deciding a synthetic space threshold yielded\na pretty accurate text extraction.\n\nNow, we set space_char to \"\" if the font doesn't define a space\ncharacter, which means that space_width is calculated as half\nthe width of the average character. This changes the synthetic\nspace threshold and causes more spaces to appear in the extraction\ntest in test_text_string_object__wrongly_detected_bom. This patch\noverrides space_width for the test to something more sensible.\n\nIncidentally, this points to an underlying bug in how we\napproximate space width for asian fonts, which need not set that\nthey are fixed width, but they usually do have a space width equal\nto the average character instead of half the average character.\n\n* MAINT: test_base: Align test output with new space width logic\n\ntest_base.py::test_text_string_object__wrongly_detected_bom output\nchanged because the space width we approximate for the associated\nfont is incorrect. However, previously we set the _wrong_ space\nwidth entirely, so in terms of correctness this is better, even\nthough the output is worse.\n\nI previously override space_width to fix the test output, but\nthat basically removes our ability to detect changes for the better\nlater on.\n\nThis also reverts commit 319b1d56a2bfe597e67cc98df3be23eea74dcc93.\n\n---------\n\nCo-authored-by: Joe Bylund <joseph.bylund@gmail.com>\nCo-authored-by: Claude Sonnet 5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-23T12:55:17+01:00",
+          "tree_id": "732429469a1958a36df9f0c86216377be41c024c",
+          "url": "https://github.com/py-pdf/pypdf/commit/84506fcbd36375efcd978aa8b8c47608feb8cccd"
+        },
+        "date": 1798027142943,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 50.736016283743034,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00974622794761226",
+            "extra": "mean: 19.709864377357956 msec\nrounds: 53"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 39.81277865660324,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007948388938223023",
+            "extra": "mean: 25.117563600001144 msec\nrounds: 35"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.391990261751945,
+            "unit": "iter/sec",
+            "range": "stddev: 0.02935743748374667",
+            "extra": "mean: 718.3958303999987 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 42.7384400428062,
+            "unit": "iter/sec",
+            "range": "stddev: 0.015743478741363243",
+            "extra": "mean: 23.39813991803198 msec\nrounds: 61"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.290927135737681,
+            "unit": "iter/sec",
+            "range": "stddev: 0.022541656053678298",
+            "extra": "mean: 3.4372867882000038 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.5529138738184842,
+            "unit": "iter/sec",
+            "range": "stddev: 0.023767017494657042",
+            "extra": "mean: 643.9507154000012 msec\nrounds: 5"
           }
         ]
       }
