@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798017116401,
+  "lastUpdate": 1798019816921,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -138605,6 +138605,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.005996013299368394",
             "extra": "mean: 367.481157200001 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "39011904+Goldloli@users.noreply.github.com",
+            "name": "小卡塔克",
+            "username": "Goldloli"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "11b66ace4e0d41f3b8fb95def53e16f8d27c0e89",
+          "message": "ENH: Apply predictor parameters to BrotliDecode streams (#4544)\n\n* BUG: Apply predictor parameters to BrotliDecode streams\n\n* Reformat\n\n* Remove dedicated variable\n\n---------\n\nCo-authored-by: Stefan <96178532+stefan6419846@users.noreply.github.com>",
+          "timestamp": "2026-12-23T10:55:15+01:00",
+          "tree_id": "19860bdb798e80cf942b14202ff9f4cc80c2a8fb",
+          "url": "https://github.com/py-pdf/pypdf/commit/11b66ace4e0d41f3b8fb95def53e16f8d27c0e89"
+        },
+        "date": 1798019805204,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 14.963616926567708,
+            "unit": "iter/sec",
+            "range": "stddev: 0.008785016861297379",
+            "extra": "mean: 66.82876238461525 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 29.959165806801856,
+            "unit": "iter/sec",
+            "range": "stddev: 0.012736030159010127",
+            "extra": "mean: 33.37876649999922 msec\nrounds: 34"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.5433335860772665,
+            "unit": "iter/sec",
+            "range": "stddev: 0.03563798536137408",
+            "extra": "mean: 1.8404899414 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 39.414367143805705,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0010708621672954556",
+            "extra": "mean: 25.371458999999657 msec\nrounds: 30"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.22817702372536586,
+            "unit": "iter/sec",
+            "range": "stddev: 0.028902992737569973",
+            "extra": "mean: 4.382562204000001 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 2.6022595546703418,
+            "unit": "iter/sec",
+            "range": "stddev: 0.011684677844895087",
+            "extra": "mean: 384.28142120000075 msec\nrounds: 5"
           }
         ]
       }
