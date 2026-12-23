@@ -803,10 +803,23 @@ class TextStreamAppearance(BaseStreamAppearance):
                 field_type == "/Ch" and
                 field_flags & FieldDictionaryAttributes.FfBits.Combo == 0
         ):
-            text = "\n".join(annotation.get_inherited(FieldDictionaryAttributes.Opt, []))
+            # An option is either its text or an array of its export value and the text to display
+            # (Section 12.7.5.4 "Choice fields" of the PDF 2.0 specification).
+            display_texts = {}
+            options = []
+            for entry in annotation.get_inherited(FieldDictionaryAttributes.Opt, []):
+                option = entry.get_object()
+                if isinstance(option, ArrayObject):
+                    export_value, display_text = (item.get_object() for item in option)
+                    display_texts[export_value] = display_text
+                    options.append(display_text)
+                else:
+                    options.append(option)
+            text = "\n".join(options)
             selection = field.get_inherited("/V", [])
             if not isinstance(selection, list):
                 selection = [selection]
+            selection = [display_texts.get(value, value) for value in selection]
         else:  # /Tx
             text = field.get_inherited("/V", "")
             selection = []
