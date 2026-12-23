@@ -48,19 +48,19 @@ from . import get_subprocess_environment, is_sublist
 
 
 @pytest.mark.parametrize(
-    ("stream", "expected"),
+    ("data", "expected"),
     [
-        (io.BytesIO(b"foo"), False),
-        (io.BytesIO(b""), False),
-        (io.BytesIO(b" "), True),
-        (io.BytesIO(b"  "), True),
-        (io.BytesIO(b"  \n"), True),
-        (io.BytesIO(b"    \n"), True),
-        (io.BytesIO(b"\f"), True),
+        pytest.param(b"foo", False, id="text"),
+        pytest.param(b"", False, id="empty"),
+        pytest.param(b" ", True, id="space"),
+        pytest.param(b"  ", True, id="two-spaces"),
+        pytest.param(b"  \n", True, id="spaces-and-newline"),
+        pytest.param(b"    \n", True, id="four-spaces-and-newline"),
+        pytest.param(b"\f", True, id="form-feed"),
     ],
 )
-def test_skip_over_whitespace(stream, expected):
-    assert skip_over_whitespace(stream) == expected
+def test_skip_over_whitespace(data, expected):
+    assert skip_over_whitespace(io.BytesIO(data)) == expected
 
 
 @pytest.mark.parametrize(
@@ -103,15 +103,16 @@ def test_read_until_whitespace__performance():
 
 
 @pytest.mark.parametrize(
-    ("stream", "remainder"),
+    ("data", "remainder"),
     [
-        (io.BytesIO(b"% foobar\n"), b""),
-        (io.BytesIO(b""), b""),
-        (io.BytesIO(b" "), b" "),
-        (io.BytesIO(b"% foo%\nbar"), b"bar"),
+        pytest.param(b"% foobar\n", b"", id="comment-only"),
+        pytest.param(b"", b"", id="empty"),
+        pytest.param(b" ", b" ", id="no-comment"),
+        pytest.param(b"% foo%\nbar", b"bar", id="comment-then-text"),
     ],
 )
-def test_skip_over_comment(stream, remainder):
+def test_skip_over_comment(data, remainder):
+    stream = io.BytesIO(data)
     skip_over_comment(stream)
     assert stream.read() == remainder
 
@@ -294,10 +295,11 @@ def test_matrix_multiply(a, b, expected):
     assert matrix_multiply(a, b) == expected
 
 
-def test_mark_location():
+def test_mark_location(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     stream = io.BytesIO(b"abde" * 6000)
     mark_location(stream)
-    Path("pypdf_pdfLocation.txt").unlink()  # cleanup
+    assert (tmp_path / "pypdf_pdfLocation.txt").is_file()
 
 
 def test_deprecate_no_replacement():
@@ -390,7 +392,7 @@ def test_read_previous_line2():
 
 
 def test_get_max_pdf_version_header():
-    with pytest.raises(ValueError) as exc:
+    with pytest.raises(ValueError, match=r"^Neither b'' nor b'PDF-1\.2' are proper headers$") as exc:
         _get_max_pdf_version_header(b"", b"PDF-1.2")
     assert exc.value.args[0] == "Neither b'' nor b'PDF-1.2' are proper headers"
 
@@ -634,7 +636,7 @@ def test_parse_datetime_edge_cases(text, expected):
 
 
 def test_parse_datetime_err():
-    with pytest.raises(ValueError) as ex:
+    with pytest.raises(ValueError, match=r"^Can not convert date: D:20210408T054711Z$") as ex:
         parse_iso8824_date("D:20210408T054711Z")
     assert ex.value.args[0] == "Can not convert date: D:20210408T054711Z"
     assert parse_iso8824_date("D:20210408054711").tzinfo is None
@@ -738,7 +740,7 @@ def test_version_compare_equal_str():
 
 def test_version_compare_lt_str():
     a = Version("1.0")
-    with pytest.raises(ValueError) as exc:
+    with pytest.raises(TypeError, match=r"^Version cannot be compared against <class 'str'>$") as exc:
         a < "1.0"  # noqa: B015
     assert exc.value.args[0] == "Version cannot be compared against <class 'str'>"
 

@@ -12,12 +12,12 @@ import pytest
 
 import pypdf
 import pypdf._crypt_providers._fallback
-from pypdf import PasswordType, PdfReader, PdfWriter
-from pypdf._crypt_providers import crypt_provider
+from pypdf import PasswordType, PdfReader, PdfWriter, Transformation
+from pypdf._crypt_providers import aes_cbc_encrypt, crypt_provider
 from pypdf._crypt_providers._fallback import _DEPENDENCY_ERROR_STR
 from pypdf._encryption import AlgV5, CryptAES, CryptRC4, EncryptAlgorithm, Encryption, _saslprep
 from pypdf.errors import DependencyError, PdfReadError, PdfStreamError, WrongPasswordError
-from pypdf.generic import ByteStringObject, DictionaryObject, NameObject, NullObject, NumberObject
+from pypdf.generic import ByteStringObject, DecodedStreamObject, DictionaryObject, NameObject, NullObject, NumberObject
 from tests import RESOURCE_ROOT, SAMPLE_ROOT, get_data_from_url
 
 USE_CRYPTOGRAPHY = crypt_provider[0] == "cryptography"
@@ -28,50 +28,49 @@ HAS_AES = USE_CRYPTOGRAPHY or USE_PYCRYPTODOME
 @pytest.mark.parametrize(
     ("name", "requires_aes"),
     [
-        # unencrypted pdf
-        ("unencrypted.pdf", False),
+        pytest.param("unencrypted.pdf", False, id="unencrypted"),
         # created by:
         # qpdf --encrypt "" "" 40 -- unencrypted.pdf r2-empty-password.pdf
-        ("r2-empty-password.pdf", False),
+        pytest.param("r2-empty-password.pdf", False, id="r2-empty-password"),
         # created by:
         # qpdf --encrypt "" "" 128 -- unencrypted.pdf r3-empty-password.pdf
-        ("r3-empty-password.pdf", False),
+        pytest.param("r3-empty-password.pdf", False, id="r3-empty-password"),
         # created by:
         # qpdf --encrypt "asdfzxcv" "" 40 -- unencrypted.pdf r2-user-password.pdf
-        ("r2-user-password.pdf", False),
+        pytest.param("r2-user-password.pdf", False, id="r2-user-password"),
         # created by:
         # qpdf --encrypt "" "asdfzxcv" 40 -- unencrypted.pdf r2-owner-password.pdf
-        ("r2-owner-password.pdf", False),
+        pytest.param("r2-owner-password.pdf", False, id="r2-owner-password"),
         # created by:
         # qpdf --encrypt "asdfzxcv" "" 128 -- unencrypted.pdf r3-user-password.pdf
-        ("r3-user-password.pdf", False),
+        pytest.param("r3-user-password.pdf", False, id="r3-user-password"),
         # created by:
         # qpdf --encrypt "asdfzxcv" "" 128 --force-V4 -- unencrypted.pdf r4-user-password.pdf
-        ("r4-user-password.pdf", False),
+        pytest.param("r4-user-password.pdf", False, id="r4-user-password"),
         # created by:
         # qpdf --encrypt "" "asdfzxcv" 128 --force-V4 -- unencrypted.pdf r4-owner-password.pdf
-        ("r4-owner-password.pdf", False),
+        pytest.param("r4-owner-password.pdf", False, id="r4-owner-password"),
         # created by:
         # qpdf --encrypt "asdfzxcv" "" 128 --use-aes=y -- unencrypted.pdf r4-aes-user-password.pdf
-        ("r4-aes-user-password.pdf", True),
+        pytest.param("r4-aes-user-password.pdf", True, id="r4-aes-user-password"),
         # created by:
         # qpdf --encrypt "" "" 256 --force-R5 -- unencrypted.pdf r5-empty-password.pdf
-        ("r5-empty-password.pdf", True),
+        pytest.param("r5-empty-password.pdf", True, id="r5-empty-password"),
         # created by:
         # qpdf --encrypt "asdfzxcv" "" 256 --force-R5 -- unencrypted.pdf r5-user-password.pdf
-        ("r5-user-password.pdf", True),
+        pytest.param("r5-user-password.pdf", True, id="r5-user-password"),
         # created by:
         # qpdf --encrypt "" "asdfzxcv" 256 --force-R5 -- unencrypted.pdf r5-owner-password.pdf
-        ("r5-owner-password.pdf", True),
+        pytest.param("r5-owner-password.pdf", True, id="r5-owner-password"),
         # created by:
         # qpdf --encrypt "" "" 256 -- unencrypted.pdf r6-empty-password.pdf
-        ("r6-empty-password.pdf", True),
+        pytest.param("r6-empty-password.pdf", True, id="r6-empty-password"),
         # created by:
         # qpdf --encrypt "asdfzxcv" "" 256 -- unencrypted.pdf r6-user-password.pdf
-        ("r6-user-password.pdf", True),
+        pytest.param("r6-user-password.pdf", True, id="r6-user-password"),
         # created by:
         # qpdf --encrypt "" "asdfzxcv" 256 -- unencrypted.pdf r6-owner-password.pdf
-        ("r6-owner-password.pdf", True),
+        pytest.param("r6-owner-password.pdf", True, id="r6-owner-password"),
     ],
 )
 def test_encryption(name, requires_aes):
@@ -117,7 +116,7 @@ def test_encryption(name, requires_aes):
     [
         # created by
         # qpdf --encrypt "foo" "bar" 256 -- unencrypted.pdf r6-both-passwords.pdf
-        ("r6-both-passwords.pdf", "foo", "bar"),
+        pytest.param("r6-both-passwords.pdf", "foo", "bar", id="r6-both-passwords"),
     ],
 )
 @pytest.mark.skipif(not HAS_AES, reason="No AES implementation")
@@ -159,8 +158,8 @@ def test_aesv2_without_length_in_encrypt_dict():
 @pytest.mark.parametrize(
     ("pdffile", "password"),
     [
-        ("crazyones-encrypted-256.pdf", "password"),
-        ("crazyones-encrypted-256.pdf", b"password"),
+        pytest.param("crazyones-encrypted-256.pdf", "password", id="str-password"),
+        pytest.param("crazyones-encrypted-256.pdf", b"password", id="bytes-password"),
     ],
 )
 @pytest.mark.skipif(not HAS_AES, reason="No AES implementation")
@@ -178,13 +177,14 @@ def test_read_page_from_encrypted_file_aes_256(pdffile, password):
 @pytest.mark.parametrize(
     "names",
     [
-        (
+        pytest.param(
             [
                 "unencrypted.pdf",
                 "r3-user-password.pdf",
                 "r4-aes-user-password.pdf",
                 "r5-user-password.pdf",
-            ]
+            ],
+            id="unencrypted-r3-r4-aes-r5",
         ),
     ],
 )
@@ -210,7 +210,7 @@ def test_merge_encrypted_pdfs(names):
 @pytest.mark.parametrize(
     "cryptcls",
     [
-        CryptRC4,
+        pytest.param(CryptRC4, id="rc4"),
     ],
 )
 def test_encrypt_decrypt_with_cipher_class(cryptcls):
@@ -221,7 +221,14 @@ def test_encrypt_decrypt_with_cipher_class(cryptcls):
     assert crypt.decrypt(crypt.encrypt(message)) == message
 
 
-@pytest.mark.parametrize(("idnum", "low_three_bytes"), [(2**31, 0), (2**32 + 1, 1), (0x01020304, 0x020304)])
+@pytest.mark.parametrize(
+    ("idnum", "low_three_bytes"),
+    [
+        pytest.param(2**31, 0, id="above-signed-32-bit-range"),
+        pytest.param(2**32 + 1, 1, id="above-unsigned-32-bit-range"),
+        pytest.param(0x01020304, 0x020304, id="fourth-byte-dropped"),
+    ],
+)
 def test_make_crypt_filter_large_object_number(idnum, low_three_bytes):
     """Object numbers above the signed 32-bit range use only their low-order three bytes."""
     reader = PdfReader(RESOURCE_ROOT / "encryption" / "r3-user-password.pdf", password="asdfzxcv")
@@ -253,12 +260,12 @@ def test_alg_v5_generate_values():
     """
     key = b"0123456789123451"
     values = AlgV5.generate_values(
-        R=5,
+        revision=5,
         user_password=b"foo",
         owner_password=b"bar",
         key=key,
-        p=0,
-        metadata_encrypted=True,
+        permissions=0,
+        encrypt_metadata=True,
     )
     assert values == {
         "/U": values["/U"],
@@ -272,12 +279,12 @@ def test_alg_v5_generate_values():
 @pytest.mark.parametrize(
     ("alg", "requires_aes"),
     [
-        ("RC4-40", False),
-        ("RC4-128", False),
-        ("AES-128", True),
-        ("AES-256-R5", True),
-        ("AES-256", True),
-        ("ABCD", False),
+        pytest.param("RC4-40", False, id="rc4-40"),
+        pytest.param("RC4-128", False, id="rc4-128"),
+        pytest.param("AES-128", True, id="aes-128"),
+        pytest.param("AES-256-R5", True, id="aes-256-r5"),
+        pytest.param("AES-256", True, id="aes-256"),
+        pytest.param("ABCD", False, id="unknown-algorithm"),
     ],
 )
 def test_pdf_encrypt(pdf_file_path, alg, requires_aes):
@@ -293,7 +300,7 @@ def test_pdf_encrypt(pdf_file_path, alg, requires_aes):
 
     # test with invalid algorithm name
     if alg == "ABCD":
-        with pytest.raises(ValueError) as exc:
+        with pytest.raises(ValueError, match=r"^Algorithm 'ABCD' NOT supported$") as exc:
             writer.encrypt(
                 user_password=user_password,
                 owner_password=owner_password,
@@ -331,8 +338,82 @@ def test_pdf_encrypt(pdf_file_path, alg, requires_aes):
 
 
 @pytest.mark.parametrize(
+    "encrypt_before_merging",
+    [
+        pytest.param(False, id="encrypt-after-merging"),
+        pytest.param(True, id="encrypt-before-merging"),
+    ],
+)
+@pytest.mark.parametrize(
+    "algorithm",
+    [
+        pytest.param(None, id="default-rc4-128"),
+        pytest.param("AES-256", marks=pytest.mark.skipif(not HAS_AES, reason="No AES implementation"), id="aes-256"),
+    ],
+)
+def test_encrypt_keeps_merged_page_content(algorithm, encrypt_before_merging):
+    """
+    Encrypting a stamped page preserves the stamp and the original text.
+
+    This is a regression test for issue #4476, based on the maintainer's reproducer.
+    """
+    stamp_page = PdfReader(RESOURCE_ROOT / "jpeg.pdf").pages[0]
+    original = PdfReader(RESOURCE_ROOT / "crazyones.pdf")
+    original_text = original.pages[0].extract_text()
+    writer = PdfWriter(clone_from=original)
+    if encrypt_before_merging:
+        writer.encrypt("", algorithm=algorithm)
+    writer.pages[0].merge_transformed_page(stamp_page, Transformation().scale(0.5))
+    if not encrypt_before_merging:
+        writer.encrypt("", algorithm=algorithm)
+    output = BytesIO()
+    writer.write(output)
+
+    reader = PdfReader(output, password="")
+    assert reader.is_encrypted
+    page = reader.pages[0]
+    assert b"Do" in [operator for _, operator in page.get_contents().operations]
+    text = page.extract_text()
+    assert original_text in text
+    assert stamp_page.extract_text().strip() in text
+
+
+@pytest.mark.parametrize(
+    "algorithm",
+    [
+        pytest.param(None, id="default-rc4-128"),
+        pytest.param("AES-256", marks=pytest.mark.skipif(not HAS_AES, reason="No AES implementation"), id="aes-256"),
+    ],
+)
+def test_encrypt_preserves_stream_encoding(algorithm):
+    """Encrypting an encoded stream preserves its filter and encoded bytes."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(100, 100)
+    content = DecodedStreamObject()
+    content.set_data(b"q\n10 10 20 20 re\nf\nQ\n")
+    encoded = content.flate_encode()
+    page[NameObject("/Contents")] = writer._add_object(encoded)
+    writer.encrypt("password", algorithm=algorithm)
+    output = BytesIO()
+    writer.write(output)
+
+    reader = PdfReader(output, password="password")
+    result = reader.pages[0]["/Contents"]
+    assert result["/Filter"] == "/FlateDecode"
+    assert result._data == encoded._data
+    assert result.get_data() == content.get_data()
+
+
+@pytest.mark.parametrize(
     "count",
-    [1, 2, 3, 4, 5, 10],
+    [
+        pytest.param(1, id="once-without-owner-password"),
+        pytest.param(2, id="twice"),
+        pytest.param(3, id="3-times"),
+        pytest.param(4, id="4-times"),
+        pytest.param(5, id="5-times"),
+        pytest.param(10, id="10-times"),
+    ],
 )
 def test_pdf_encrypt_multiple(pdf_file_path, count):
     user_password = secrets.token_urlsafe(10)
@@ -404,7 +485,10 @@ def test_aes_decrypt__wrong_padding(caplog):
         assert aes.decrypt(broken, strict=False) != original
         assert caplog.messages != []
         assert re.match(
-            r"^Ignoring padding error: (Invalid padding bytes|(PKCS#7 p|P)adding is incorrect)\.$",
+            (
+                r"^Ignoring padding error( and keeping the data unchanged, as \d+ is not a valid padding length)?: "
+                r"(Invalid padding bytes|(PKCS#7 p|P)adding is incorrect)\.$"
+            ),
             caplog.messages[0]
         )
         caplog.clear()
@@ -421,8 +505,41 @@ def test_aes_decrypt__wrong_padding(caplog):
     assert aes.decrypt(encrypted[:-2], strict=False) != original
     assert caplog.messages[0] == "Adding missing padding."
     assert re.match(
-        r"^Ignoring padding error: (Invalid padding bytes|(PKCS#7 p|P)adding is incorrect)\.$",
+        (
+            r"^Ignoring padding error( and keeping the data unchanged, as \d+ is not a valid padding length)?: "
+            r"(Invalid padding bytes|(PKCS#7 p|P)adding is incorrect)\.$"
+        ),
         caplog.messages[1]
+    )
+
+
+@pytest.mark.skipif(not HAS_AES, reason="No AES implementation")
+@pytest.mark.parametrize(
+    "last_byte",
+    [
+        pytest.param(0x00, id="zero"),
+        pytest.param(0x11, id="block-size-plus-one"),
+        pytest.param(0x2F, id="multiple-blocks"),
+        pytest.param(0xFF, id="max-byte-value"),
+    ],
+)
+def test_aes_decrypt__padding_length_out_of_range(last_byte, caplog):
+    # The last byte cannot be a PKCS#7 padding length, for example with zero padding.
+    key = b"\xe8\xcd\xaeAG\xc8cMnLI\xaah\x97\x90@"
+    iv = b"\x00" * 16
+    original = b"BT /F1 12 Tf 72 712 Td (Hello) Tj ET" + b"\x00" * 11 + bytes([last_byte])
+    encrypted = iv + aes_cbc_encrypt(key, iv, original)
+
+    with pytest.raises(PdfStreamError):
+        CryptAES(key).decrypt(encrypted)
+
+    assert CryptAES(key).decrypt(encrypted, strict=False) == original
+    assert re.match(
+        (
+            rf"^Ignoring padding error and keeping the data unchanged, as {last_byte} is not a valid padding length: "
+            r"(Invalid padding bytes|(PKCS#7 p|P)adding is incorrect)\.$"
+        ),
+        caplog.messages[0]
     )
 
 
@@ -538,7 +655,10 @@ def test_reader__decryption_error_handling(caplog) -> None:
     assert len(reader.pages) == 7
     assert caplog.messages != []
     assert re.match(
-        r"^Ignoring padding error: (Invalid padding bytes|(PKCS#7 p|P)adding is incorrect)\.$",
+        (
+            r"^Ignoring padding error and keeping the data unchanged, as 46 is not a valid padding length: "
+            r"(Invalid padding bytes|(PKCS#7 p|P)adding is incorrect)\.$"
+        ),
         caplog.messages[0]
     )
 
@@ -547,45 +667,54 @@ def test_reader__decryption_error_handling(caplog) -> None:
         _ = list(reader.pages)
 
 
-@pytest.mark.parametrize(("password", "expected"), [
-    ("password", "password"),          # plain ASCII unchanged
-    ("USER", "USER"),                  # case preserved (RFC 4013 example 3)
-    ("I\u00adX", "IX"),                # B.1 soft hyphen mapped to nothing (RFC 4013 example 1)
-    ("a\u00a0b", "a b"),               # C.1.2 non-ASCII space mapped to U+0020
-    ("\u00aa", "a"),                   # NFKC normalization (RFC 4013 example 4)
-    ("\u2168", "IX"),                  # NFKC normalization (RFC 4013 example 5)
-    ("pässwört", "pässwört"),          # normal unicode passthrough after NFKC
-    ("", ""),                          # empty string passes through
-    ("\u0627\u0628", "\u0627\u0628"),  # pure RandALCat at both edges passes
-])
+@pytest.mark.parametrize(
+    ("password", "expected"),
+    [
+        pytest.param("password", "password", id="ascii-unchanged"),
+        pytest.param("USER", "USER", id="case-kept"),  # RFC 4013 example 3
+        pytest.param("I\u00adX", "IX", id="soft-hyphen-removed"),  # RFC 4013 example 1, table B.1
+        pytest.param("a\u00a0b", "a b", id="non-ascii-space-to-space"),  # table C.1.2
+        pytest.param("\u00aa", "a", id="nfkc-ordinal-indicator"),  # RFC 4013 example 4
+        pytest.param("\u2168", "IX", id="nfkc-roman-numeral"),  # RFC 4013 example 5
+        pytest.param("pässwört", "pässwört", id="non-ascii-letters-unchanged"),
+        pytest.param("", "", id="empty"),
+        pytest.param("\u0627\u0628", "\u0627\u0628", id="randalcat-only"),
+    ],
+)
 def test_saslprep_valid(password: str, expected: str) -> None:
     assert _saslprep(password) == expected
 
 
-@pytest.mark.parametrize(("password", "match"), [
-    ("\u0007", "ASCII control character"),                            # RFC 4013 example 6
-    ("\u06dd", "non-ASCII control character"),                        # U+06DD ARABIC END OF AYAH
-    ("\ue000", "private use character"),
-    ("\ufdd0", "non-character code point"),
-    ("\ufffd", "inappropriate for plain text"),                       # U+FFFD REPLACEMENT CHARACTER
-    ("\u2ff0", "inappropriate for canonical representation"),
-    ("\u200e", "change display properties"),
-    ("\U000e0001", "tagging character"),
-    ("\u0627a\u0628", r"RandALCat.*must not.*LCat"),                  # RFC 4013 example 7
-    ("\u0627\u0628\u0030", "must start and end"),                     # RandALCat not at edges
-])
+@pytest.mark.parametrize(
+    ("password", "match"),
+    [
+        pytest.param("\u0007", "ASCII control character", id="ascii-control"),  # RFC 4013 example 6
+        pytest.param("\u06dd", "non-ASCII control character", id="arabic-end-of-ayah"),
+        pytest.param("\ue000", "private use character", id="private-use"),
+        pytest.param("\ufdd0", "non-character code point", id="non-character"),
+        pytest.param("\ufffd", "inappropriate for plain text", id="replacement-character"),
+        pytest.param("\u2ff0", "inappropriate for canonical representation", id="ideographic-description"),
+        pytest.param("\u200e", "change display properties", id="left-to-right-mark"),
+        pytest.param("\U000e0001", "tagging character", id="language-tag"),
+        pytest.param("\u0627a\u0628", r"RandALCat.*must not.*LCat", id="randalcat-mixed-with-lcat"),  # RFC 4013 ex. 7
+        pytest.param("\u0627\u0628\u0030", "must start and end", id="randalcat-not-at-end"),
+    ],
+)
 def test_saslprep_invalid(password: str, match: str) -> None:
     with pytest.raises(ValueError, match=match):
         _saslprep(password)
 
 
-@pytest.mark.parametrize(("alg", "password", "expected"), [
-    (EncryptAlgorithm.AES_256, b"raw bytes", b"raw bytes"),           # bytes passthrough, V5
-    (EncryptAlgorithm.AES_128, b"raw bytes", b"raw bytes"),           # bytes passthrough, V4
-    (EncryptAlgorithm.AES_256, "pässwört", "pässwört".encode()),      # normal unicode SASLprepped + UTF-8, V5
-    (EncryptAlgorithm.AES_128, "pässwört", "pässwört".encode("latin-1")),  # V4 uses latin-1
-    (EncryptAlgorithm.AES_128, "\u4e2d", "\u4e2d".encode()),          # V4 non-latin-1 falls back to UTF-8
-])
+@pytest.mark.parametrize(
+    ("alg", "password", "expected"),
+    [
+        pytest.param(EncryptAlgorithm.AES_256, b"raw bytes", b"raw bytes", id="v5-bytes-unchanged"),
+        pytest.param(EncryptAlgorithm.AES_128, b"raw bytes", b"raw bytes", id="v4-bytes-unchanged"),
+        pytest.param(EncryptAlgorithm.AES_256, "pässwört", "pässwört".encode(), id="v5-saslprep-utf-8"),
+        pytest.param(EncryptAlgorithm.AES_128, "pässwört", "pässwört".encode("latin-1"), id="v4-latin-1"),
+        pytest.param(EncryptAlgorithm.AES_128, "\u4e2d", "\u4e2d".encode(), id="v4-non-latin-1-utf-8"),
+    ],
+)
 def test_encode_password_valid(alg: EncryptAlgorithm, password, expected: bytes) -> None:
     enc = Encryption.make(alg, -1, b"\x00" * 16)
     assert enc._encode_password(password, strict=True) == expected
@@ -693,9 +822,9 @@ def test_read_rc4_pdf_with_48_bit_key(caplog, monkeypatch) -> None:
 @pytest.mark.parametrize(
     ("algorithm", "requires_aes"),
     [
-        ("RC4-128", False),
-        ("AES-128", True),
-        ("AES-256", True),
+        pytest.param("RC4-128", False, id="rc4-128"),
+        pytest.param("AES-128", True, id="aes-128"),
+        pytest.param("AES-256", True, id="aes-256"),
     ],
 )
 def test_xmp_metadata_of_encrypted_document(algorithm, requires_aes):
@@ -737,71 +866,83 @@ def _read_mutated_pdf(name: str, replacements: list[tuple[bytes, bytes]]) -> Byt
 @pytest.mark.parametrize(
     ("name", "replacements", "message"),
     [
-        (
+        pytest.param(
             "r2-user-password.pdf",
             [(b"/O <", b"/Q <")],
             "/O entry of the encryption dictionary is missing",
+            id="o-missing",
         ),
-        (
+        pytest.param(
             "r2-user-password.pdf",
             [(b"/U <", b"/Q <")],
             "/U entry of the encryption dictionary is missing",
+            id="u-missing",
         ),
-        (
+        pytest.param(
             "r2-user-password.pdf",
             [(b"/R 2", b"/Z 2")],
             "/R entry of the encryption dictionary is missing",
+            id="r-missing",
         ),
-        (
+        pytest.param(
             "r2-user-password.pdf",
             [(b"/P -4", b"/Q -4")],
             "/P entry of the encryption dictionary is missing",
+            id="p-missing",
         ),
-        (
+        pytest.param(
             "r2-user-password.pdf",
             [(b"/R 2", b"/R /")],
             "/R entry of the encryption dictionary is not a number",
+            id="r-not-a-number",
         ),
-        (
+        pytest.param(
             "r2-user-password.pdf",
             [(
                 b"<6e49439a53d94cc0dcc7261742621c471290a24e838d3ba4d07db663d1383944>",
                 b"1111111111" + b" " * 56,
             )],
             "/O entry of the encryption dictionary is not a string",
+            id="o-not-a-string",
         ),
-        (
+        pytest.param(
             "r4-user-password.pdf",
             [(b"/Length 128", b"/Length /x8")],
             "/Length entry of the encryption dictionary is not a number",
+            id="length-not-a-number",
         ),
-        (
+        pytest.param(
             "r4-user-password.pdf",
             [(b"/CF <<", b"/CX <<")],
             "Crypt filter /StdCF is missing from /CF or not a dictionary",
+            id="cf-missing",
         ),
-        (
+        pytest.param(
             "r4-user-password.pdf",
             [(b"<< /StdCF <<", b"<< /SxdCF <<")],
             "Crypt filter /StdCF is missing from /CF or not a dictionary",
+            id="stdcf-missing-from-cf",
         ),
-        (
+        pytest.param(
             "r4-user-password.pdf",
             [(
                 b"/CF << /StdCF << /AuthEvent /DocOpen /CFM /V2 /Length 16 >> >>",
                 b"/CF 1" + b" " * 57,
             )],
             "/CF entry of the encryption dictionary is not a dictionary",
+            id="cf-not-a-dictionary",
         ),
-        (
+        pytest.param(
             "r4-user-password.pdf",
             [(b"/StmF /StdCF", b"/StmF [0 42]")],
             "/StmF entry of the encryption dictionary is not a name",
+            id="stmf-not-a-name",
         ),
-        (
+        pytest.param(
             "r2-user-password.pdf",
             [(b"/Encrypt 15 0 R", b"/Encrypt 99 0 R")],
             "/Encrypt entry of the trailer is not a dictionary",
+            id="encrypt-not-a-dictionary",
         ),
     ],
 )
@@ -833,23 +974,26 @@ def test_v4_encryption_without_crypt_filters():
 @pytest.mark.parametrize(
     ("replacements", "message"),
     [
-        (
+        pytest.param(
             [(
                 b"[<fce2fe96b7e142b4a0576f61e2e9c441><2f9c80ae273b77a6104492a487b87336>]",
                 b"[]" + b" " * 68,
             )],
             "Ignoring malformed /ID entry of the trailer",
+            id="id-empty-array",
         ),
-        (
+        pytest.param(
             [(
                 b"[<fce2fe96b7e142b4a0576f61e2e9c441><2f9c80ae273b77a6104492a487b87336>]",
                 b"123" + b" " * 67,
             )],
             "Ignoring malformed /ID entry of the trailer",
+            id="id-not-an-array",
         ),
-        (
+        pytest.param(
             [(b"<fce2fe96b7e142b4a0576f61e2e9c441>", b" " + b"1" * 32 + b" ")],
             "Ignoring non-string first /ID entry of the trailer",
+            id="first-id-not-a-string",
         ),
     ],
 )
@@ -876,12 +1020,12 @@ def test_read_non_boolean_encrypt_metadata(caplog):
     """A non-boolean /EncryptMetadata falls back to the default, a null one is treated as absent."""
     entry = _build_minimal_encryption_dictionary()
     entry[NameObject("/EncryptMetadata")] = NameObject("/Yes")
-    assert Encryption.read(entry, b"").EncryptMetadata is True
+    assert Encryption.read(entry, b"").encrypt_metadata is True
     assert "Ignoring non-boolean /EncryptMetadata entry of the encryption dictionary" in caplog.messages
 
     caplog.clear()
     entry[NameObject("/EncryptMetadata")] = NullObject()
-    assert Encryption.read(entry, b"").EncryptMetadata is True
+    assert Encryption.read(entry, b"").encrypt_metadata is True
     assert caplog.messages == []
 
 
@@ -895,10 +1039,10 @@ def test_read_non_string_oe_entry():
 @pytest.mark.parametrize(
     ("function_name", "args"),
     [
-        ("aes_ecb_encrypt", (b"k" * 16, b"d" * 16)),
-        ("aes_ecb_decrypt", (b"k" * 16, b"d" * 16)),
-        ("aes_cbc_encrypt", (b"k" * 16, b"i" * 16, b"d" * 16)),
-        ("aes_cbc_decrypt", (b"k" * 16, b"i" * 16, b"d" * 16)),
+        pytest.param("aes_ecb_encrypt", (b"k" * 16, b"d" * 16), id="aes-ecb-encrypt"),
+        pytest.param("aes_ecb_decrypt", (b"k" * 16, b"d" * 16), id="aes-ecb-decrypt"),
+        pytest.param("aes_cbc_encrypt", (b"k" * 16, b"i" * 16, b"d" * 16), id="aes-cbc-encrypt"),
+        pytest.param("aes_cbc_decrypt", (b"k" * 16, b"i" * 16, b"d" * 16), id="aes-cbc-decrypt"),
     ],
 )
 def test_fallback_provider__aes_requires_dependency(function_name, args):
@@ -911,10 +1055,10 @@ def test_fallback_provider__aes_requires_dependency(function_name, args):
 @pytest.mark.parametrize(
     ("key", "plaintext", "ciphertext"),
     [
-        (b"Key", b"Plaintext", "bbf316e8d940af0ad3"),
-        (b"Wiki", b"pedia", "1021bf0420"),
-        (b"Secret", b"Attack at dawn", "45a01f645fc35b383552544b9bf5"),
-        (b"mykey", b"", ""),
+        pytest.param(b"Key", b"Plaintext", "bbf316e8d940af0ad3", id="key-plaintext"),
+        pytest.param(b"Wiki", b"pedia", "1021bf0420", id="wiki-pedia"),
+        pytest.param(b"Secret", b"Attack at dawn", "45a01f645fc35b383552544b9bf5", id="secret-attack-at-dawn"),
+        pytest.param(b"mykey", b"", "", id="empty-plaintext"),
     ],
 )
 def test_fallback_provider__rc4_known_values(key, plaintext, ciphertext):

@@ -26,11 +26,13 @@
 # ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 
+import contextlib
 from typing import (
     Any,
     cast,
 )
 
+from .._utils import deprecate_no_replacement
 from ..constants import PageAttributes
 from ._base import BooleanObject, NameObject, NumberObject, PdfObject, is_null_or_none
 from ._data_structures import ArrayObject, DictionaryObject
@@ -53,10 +55,8 @@ class ViewerPreferences(DictionaryObject):
         super().__init__(self)
         if not is_null_or_none(obj):
             self.update(obj.items())  # type: ignore[union-attr]
-        try:
+        with contextlib.suppress(AttributeError):
             self.indirect_reference = obj.indirect_reference  # type: ignore[union-attr]
-        except AttributeError:
-            pass
 
     def _resolve(self, key: str, default: PdfObject | None) -> PdfObject | None:
         # Any of these entries may be an indirect reference, which dict.get
@@ -88,13 +88,11 @@ class ViewerPreferences(DictionaryObject):
 
     def _set_arr(self, key: str, v: ArrayObject | None) -> None:
         if v is None:
-            try:
+            with contextlib.suppress(KeyError):
                 del self[NameObject(key)]
-            except KeyError:
-                pass
             return
         if not isinstance(v, ArrayObject):
-            raise ValueError("ArrayObject is expected")
+            raise TypeError("ArrayObject is expected")
         if key == "/PrintPageRange" and len(v) % 2:
             # The array holds first/last page pairs, so an odd length leaves a
             # range without its end.
@@ -112,7 +110,15 @@ class ViewerPreferences(DictionaryObject):
         self[NameObject(key)] = NumberObject(v)
 
     @property
-    def PRINT_SCALING(self) -> NameObject:
+    def PRINT_SCALING(self) -> NameObject:  # noqa: N802
+        """
+        The ``/PrintScaling`` name.
+
+        .. deprecated:: 7.3.0
+            ``ViewerPreferences.PRINT_SCALING`` is deprecated and will be removed
+            in pypdf 8.0.0. Use ``NameObject("/PrintScaling")`` instead.
+        """
+        deprecate_no_replacement("ViewerPreferences.PRINT_SCALING", "8.0.0")
         return NameObject("/PrintScaling")
 
     def __new__(cls: Any, value: Any = None) -> "ViewerPreferences":  # noqa: PYI034

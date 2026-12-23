@@ -1,5 +1,6 @@
 """Test the pypdf._reader module."""
 import io
+import re
 import struct
 import sys
 import time
@@ -10,9 +11,10 @@ from unittest import mock
 
 import pytest
 
-from pypdf import PdfReader, PdfWriter
+from pypdf import PdfReader, PdfWriter, apply_configuration
 from pypdf._crypt_providers import crypt_provider
 from pypdf._reader import convert_to_int
+from pypdf._utils import get_stream_data
 from pypdf.constants import ImageAttributes, PageAttributes, UserAccessPermissions
 from pypdf.errors import (
     EmptyFileError,
@@ -22,11 +24,12 @@ from pypdf.errors import (
     PdfStreamError,
     WrongPasswordError,
 )
-from pypdf.filters import FlateDecode
+from pypdf.filters import FlateDecode, decode_stream_data
 from pypdf.generic import (
     ArrayObject,
     Destination,
     DictionaryObject,
+    EncodedStreamObject,
     IndirectObject,
     NameObject,
     NullObject,
@@ -256,7 +259,7 @@ def test_get_images(src, expected_images):
     images_extracted = page.images
 
     assert len(images_extracted) == len(expected_images)
-    for image, expected_image in zip(images_extracted, expected_images):
+    for image, expected_image in zip(images_extracted, expected_images, strict=True):
         assert image.name == expected_image
         assert (
             image.name.split(".")[-1].upper()
@@ -458,6 +461,33 @@ def test_startxref_same_line_garbage_raises_pdfreaderror(value):
 
 
 @pytest.mark.parametrize(
+    ("trailer_value", "object_type"),
+    [
+        (b"0", "NumberObject"),
+        (b"[1 2 3]", "ArrayObject"),
+    ],
+    ids=["number", "array"],
+)
+def test_non_dictionary_trailer_raises_pdfreaderror(trailer_value, object_type):
+    """A trailer that is not a dictionary must raise PdfReadError, not AttributeError."""
+    xref_offset = len(b"%PDF-1.4\n")
+    data = (
+        b"%PDF-1.4\n"
+        b"xref\n"
+        b"0 1\n"
+        b"0000000000 65535 f \n"
+        b"trailer\n" + trailer_value + b"\n"
+        b"startxref\n" + str(xref_offset).encode() + b"\n"
+        b"%%EOF\n"
+    )
+    with pytest.raises(
+        PdfReadError,
+        match=f"^Expected a dictionary object in the trailer, got {object_type}$",
+    ):
+        PdfReader(BytesIO(data))
+
+
+@pytest.mark.parametrize(
     ("value", "expected"),
     [(b"123", 123), (b"+123", 123), (b"-123", -123), (b"0", 0), (b"1_234", 1234)],
 )
@@ -641,6 +671,88 @@ def test_eof_marker_not_at_line_start(
     assert len(reader.pages) == 1
     assert reader._startxref == expected
     assert [warning for warning in normalize_warnings(caplog.text) if warning] == expected_warnings
+
+
+def _make_blank_pdf_bytes() -> bytes:
+    writer = PdfWriter()
+    writer.add_blank_page(200, 200)
+    buffer = BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(
+    "make_data",
+    [
+        pytest.param(lambda data: data + b"%PDF-1.4\r\n%\xe2\xe3\xcf\xd3\r\n%", id="header-after-marker"),
+        pytest.param(lambda data: data[:-1] + b"%PDF-1.4\r\n%\xe2\xe3\xcf\xd3\r\n%", id="header-glued-to-marker"),
+        pytest.param(lambda data: data + b"x\r\n%", id="one-line-between"),
+        pytest.param(lambda data: data + b"\r\n%", id="directly-below"),
+    ],
+)
+@pytest.mark.parametrize("strict", [False, True], ids=["non-strict", "strict"])
+def test_data_after_eof_marker_ending_with_percent(caplog, make_data, strict):
+    """A last line ending with % below a complete %%EOF is not a truncated marker (#4644)."""
+    data = _make_blank_pdf_bytes()
+    expected = PdfReader(BytesIO(data))._startxref
+
+    caplog.clear()
+    reader = PdfReader(BytesIO(make_data(data)), strict=strict)
+    assert len(reader.pages) == 1
+    assert reader._startxref == expected
+    assert caplog.messages == ["Ignoring data after %%EOF marker"]
+
+
+@pytest.mark.parametrize(
+    "pdf_data",
+    [
+        # More lines after %%EOF than the bounded backward scan looks at.
+        _make_blank_pdf_bytes() + b"a\nb\nc\nd\ne\nf\n%",
+        # The backward scan reaches the start of the stream.
+        b"%PDF-1.7\nx\n%",
+    ],
+    ids=["beyond-scan-limit", "start-of-stream"],
+)
+def test_data_after_eof_marker_without_complete_marker_raises(pdf_data):
+    """Without a complete %%EOF close above, a last line ending with % is still a truncated marker."""
+    with pytest.raises(PdfReadError, match=r"^startxref not found$"):
+        PdfReader(BytesIO(pdf_data))
+
+
+@pytest.mark.parametrize("cut", [3, 4, 5], ids=["marker-cut-to-%%E", "marker-cut-to-%%", "marker-cut-to-%"])
+@pytest.mark.parametrize("incremental", [False, True], ids=["single-revision", "incremental"])
+def test_truncated_eof_marker_still_detected(caplog, cut, incremental):
+    """A really truncated %%EOF marker is still accepted (#2853)."""
+    data = _make_blank_pdf_bytes()
+    if incremental:
+        # The complete %%EOF of the first revision must not be used instead.
+        writer = PdfWriter(BytesIO(data), incremental=True)
+        writer.add_blank_page(200, 200)
+        buffer = BytesIO()
+        writer.write(buffer)
+        data = buffer.getvalue()
+    expected = PdfReader(BytesIO(data))._startxref
+
+    caplog.clear()
+    reader = PdfReader(BytesIO(data[:-cut]))
+    assert reader._startxref == expected
+    assert caplog.messages == ["EOF marker seems truncated"]
+
+
+@pytest.mark.parametrize("spelling", ["{}", "+{}", " {} ", "0{}"], ids=["plain", "sign", "spaces", "leading-zero"])
+def test_truncated_eof_marker_below_offset_is_not_skipped(caplog, spelling):
+    """An offset above a truncated marker is used, even with a %%EOF further above."""
+    data = _make_blank_pdf_bytes()
+    expected = PdfReader(BytesIO(data))._startxref
+
+    offset = spelling.format(expected).encode()
+    caplog.clear()
+    reader = PdfReader(BytesIO(data + b"%%EOF\n" + offset + b"\n%%"))
+    assert reader._startxref == expected
+    assert caplog.messages == [
+        "EOF marker seems truncated",
+        "found startxref pointing to a previous revision after a corrupt one",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -870,6 +982,57 @@ def test_circular_xref_prev_reference(caplog):
     assert "Circular xref chain detected" in caplog.text
 
 
+def _build_pdf_with_trailer_entries(entries: bytes) -> bytes:
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] >>",
+    ]
+    pdf = b"%PDF-1.4\n"
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(pdf))
+        pdf += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    xref_offset = len(pdf)
+    pdf += b"xref\n0 4\n0000000000 65535 f \n"
+    pdf += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    pdf += b"trailer\n<< /Size 4 /Root 1 0 R %s >>\nstartxref\n%d\n%%%%EOF\n" % (entries, xref_offset)
+    return pdf
+
+
+@pytest.mark.parametrize(
+    ("entries", "message"),
+    [
+        (b"/Prev 999 0 R", "/Prev in the trailer is not an integer: 999 0 R"),
+        (b"/Prev 2 0 R", "/Prev in the trailer is not an integer: 2 0 R"),
+        (b"/Prev /Name", "/Prev in the trailer is not an integer: '/Name'"),
+        (b"/XRefStm 999 0 R", "/XRefStm in the trailer is not an integer: 999 0 R"),
+    ],
+)
+def test_trailer_offset_not_an_integer(entries, message, caplog):
+    """A trailer /Prev or /XRefStm that is not an integer is ignored, not resolved."""
+    pdf_data = _build_pdf_with_trailer_entries(entries)
+
+    reader = PdfReader(BytesIO(pdf_data))
+    assert len(reader.pages) == 1
+    assert caplog.messages == [f"{message}, ignoring it"]
+
+    with pytest.raises(PdfReadError, match=f"^{re.escape(message)}$"):
+        PdfReader(BytesIO(pdf_data), strict=True)
+
+
+@pytest.mark.parametrize("key", ["/Prev", "/XRefStm"])
+def test_xref_stream_offset_not_an_integer(key, caplog):
+    """A /Prev or /XRefStm in a cross-reference stream that is not an integer is ignored."""
+    encoded = FlateDecode.encode(b"\x02\x02")
+    pdf_data = _generate_pdf15_xref_stream_pdf_file(size=22, encoded=encoded, index="[20 2]")
+    pdf_data = pdf_data.replace(b"/Root 1 0 R ", b"/Root 1 0 R " + key.encode() + b" 999 0 R ")
+
+    reader = PdfReader(BytesIO(pdf_data))
+    assert list(reader.xref_objStm) == [20, 21]
+    assert caplog.messages == [f"{key} in the trailer is not an integer: 999 0 R, ignoring it"]
+
+
 def test_cyclic_pages_tree():
     """Circular /Pages reference (multi-hop cycle) must raise PdfReadError, not recurse infinitely (#3847)."""
     # Page tree: root /Pages (obj 2) -> /Pages obj 3 -> /Pages obj 4 -> /Pages obj 5 -> obj 3 (cycle)
@@ -1054,6 +1217,39 @@ def test_get_destination_page_number():
     for outline_item in outline:
         if not isinstance(outline_item, list):
             reader.get_destination_page_number(outline_item)
+
+
+def test_get_destination_page_number__page_as_direct_object_in_kids():
+    """
+    A page written as a direct object in /Kids has no indirect reference.
+
+    Building the page number map skips such pages when resolving an
+    outline destination.
+    """
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R /Outlines 3 0 R >>",
+        b"<< /Type /Pages /Kids [<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>] /Count 1 >>",
+        b"<< /Type /Outlines /First 4 0 R /Last 4 0 R /Count 1 >>",
+        b"<< /Title (Chapter 1) /Parent 3 0 R /Dest [0 /Fit] >>",
+    ]
+    pdf_data = b"%PDF-1.7\n"
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(pdf_data))
+        pdf_data += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    xref = len(pdf_data)
+    pdf_data += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    pdf_data += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    pdf_data += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (
+        len(objects) + 1,
+        xref,
+    )
+
+    reader = PdfReader(BytesIO(pdf_data))
+    assert len(reader.pages) == 1
+    # The inline page cannot be addressed by an indirect reference, thus the
+    # destination cannot be resolved to a page number - but it must not crash.
+    assert reader.get_destination_page_number(reader.outline[0]) is None
 
 
 def test_do_not_get_stuck_on_large_files_without_start_xref():
@@ -1345,7 +1541,7 @@ def _make_form_topname_reader(font_id: int = 6, generation: int = 0, compressed:
     entries[1] = (1, xref_offset, 0)
     size = max(entries) + 1
     free_ids = [number for number in range(size) if number not in entries]
-    for number, following in zip(free_ids, [*free_ids[1:], 0]):
+    for number, following in zip(free_ids, [*free_ids[1:], 0], strict=True):
         entries[number] = (0, following, 65535 if number == 0 else 0)
     xref = b"".join(struct.pack(">BIH", *entries[number]) for number in range(size))
     data.extend(b"1 0 obj\n" + make_stream(xref, b"/Type /XRef /Root 2 0 R /Size %d /W [1 4 2]" % size) + b"\nendobj\n")
@@ -1630,7 +1826,7 @@ def get_outline_property(outline, attribute_name: str):
             else:
                 results.append(get_outline_property(outline_item, attribute_name))
     else:
-        raise ValueError(f"got {type(outline)}")
+        raise TypeError(f"got {type(outline)}")
     return results
 
 
@@ -1850,6 +2046,43 @@ def test_named_destination__fallback_without_pages(caplog):
     assert destination["/Type"] == "/Fit"
     assert isinstance(destination["/Page"], NullObject)
     assert "Unknown destination: '/Dest1'" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "corrupt_id",
+    [b"/ID /Bogus", b"/ID 42", b"/ID (bare-string)"],
+)
+def test_trailer_id__non_array_raises(corrupt_id):
+    """A non-array trailer /ID must fail with the standard PdfReadError."""
+    data = _build_minimal_pdf(
+        [
+            ("1", "<< /Type /Catalog /Pages 2 0 R >>"),
+            ("2", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            ("3", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>"),
+        ]
+    )
+    data = data.replace(b"<< /Size 3 /Root", b"<< /Size 3 " + corrupt_id + b" /Root")
+    reader = PdfReader(BytesIO(data))
+    with pytest.raises(PdfReadError, match=r"^Trailer /ID entry does not point to an array$"):
+        reader._file_identifiers
+
+
+def test_writer__clone_from__non_array_id_raises():
+    """Cloning from a document with a non-array trailer /ID must fail with
+    the standard PdfReadError instead of copying the non-array entry into
+    the output trailer.
+    """
+    data = _build_minimal_pdf(
+        [
+            ("1", "<< /Type /Catalog /Pages 2 0 R >>"),
+            ("2", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            ("3", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>"),
+        ]
+    )
+    data = data.replace(b"<< /Size 3 /Root", b"<< /Size 3 /ID 42 /Root")
+    reader = PdfReader(BytesIO(data))
+    with pytest.raises(PdfReadError, match=r"^Trailer /ID entry does not point to an array$"):
+        PdfWriter(clone_from=reader)
 
 
 @pytest.mark.enable_socket
@@ -2781,6 +3014,50 @@ def test_objstm_cache_hit_returns_target():
     assert result is reader.cache_get_indirect_object(0, second_id)
 
 
+def test_get_object_from_stream__does_not_retain_decoded_object_stream():
+    """Resolving objects from an object stream does not keep its decoded data cached."""
+    reader = PdfReader(RESOURCE_ROOT / "crazyones.pdf")
+    object_stream_ids = {stream_id for stream_id, _ in reader.xref_objStm.values()}
+    assert object_stream_ids
+
+    for idnum in reader.xref_objStm:
+        assert reader.get_object(idnum) is not None
+
+    for stream_id in object_stream_ids:
+        object_stream = reader.get_object(stream_id)
+        assert isinstance(object_stream, EncodedStreamObject)
+        assert object_stream.decoded_self is None
+
+
+def test_get_object_from_stream__decodes_object_stream_once():
+    """All objects of an object stream are parsed from a single decode of the stream."""
+    reader = PdfReader(RESOURCE_ROOT / "crazyones.pdf")
+    object_stream_ids = {stream_id for stream_id, _ in reader.xref_objStm.values()}
+
+    with mock.patch(
+        "pypdf.filters.decode_stream_data", wraps=decode_stream_data
+    ) as decode:
+        for idnum in reader.xref_objStm:
+            assert reader.get_object(idnum) is not None
+        decoded_ids = [call.args[0].indirect_reference.idnum for call in decode.call_args_list]
+
+    assert sorted(decoded_ids) == sorted(object_stream_ids)
+
+
+def test_get_object_from_stream__preserves_existing_decoded_cache():
+    """A decoded cache created before by the user is kept."""
+    reader = PdfReader(RESOURCE_ROOT / "crazyones.pdf")
+    idnum, (stream_id, _) = next(iter(reader.xref_objStm.items()))
+    object_stream = reader.get_object(stream_id)
+    assert isinstance(object_stream, EncodedStreamObject)
+    object_stream.get_data()
+    cache = object_stream.decoded_self
+    assert cache is not None
+
+    assert reader.get_object(idnum) is not None
+    assert object_stream.decoded_self is cache
+
+
 def test_objstm_skips_cache_for_overridden_objects():
     """Objects removed from xref_objStm should not be cached during batch parse."""
     reader = PdfReader(RESOURCE_ROOT / "crazyones.pdf")
@@ -3130,6 +3407,73 @@ def test_load_recovery_cache():
         assert reader._load_recovery_cache(b"") == {1: (10, 0), 2: (30, 0), 3: (42, 1)}
 
 
+def test_get_object__missing_ids_scan_stream_once(caplog):
+    writer = PdfWriter()
+    writer.add_blank_page(72, 72)
+    buffer = BytesIO()
+    writer.write(buffer)
+
+    buffer.seek(0)
+    reader = PdfReader(buffer)
+    with mock.patch("pypdf._reader.get_stream_data", wraps=get_stream_data) as mocked:
+        for number in range(90001, 90006):
+            reader.get_object(number)
+        assert mocked.call_count == 1
+
+    missing_warnings = [
+        message
+        for message in caplog.messages
+        if message.startswith("Object ") and message.endswith(" not defined.")
+    ]
+    assert missing_warnings == [
+        "Object 90001 0 not defined.",
+        "Object 90002 0 not defined.",
+        "Object 90003 0 not defined.",
+        "Object 90004 0 not defined.",
+        "Object 90005 0 not defined.",
+    ]
+
+
+def test_get_object__recovers_object_missing_from_xref(caplog):
+    writer = PdfWriter()
+    writer.add_blank_page(72, 72)
+    orphan = writer._add_object(
+        DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Action"),
+                NameObject("/S"): NameObject("/JavaScript"),
+                NameObject("/JS"): TextStringObject("1"),
+            }
+        )
+    )
+    orphan_id = orphan.idnum
+    buffer = BytesIO()
+    writer.write(buffer)
+
+    buffer.seek(0)
+    reader = PdfReader(buffer)
+    for generation_map in reader.xref.values():
+        generation_map.pop(orphan_id, None)
+
+    recovered = reader.get_object(orphan_id)
+    assert isinstance(recovered, DictionaryObject)
+    assert recovered.get("/Type") == "/Action"
+    assert f"Object {orphan_id} 0 found" in caplog.messages
+    assert reader.get_object(orphan_id) is recovered
+
+
+def test_get_object__missing_id__strict_raises():
+    writer = PdfWriter()
+    writer.add_blank_page(72, 72)
+    buffer = BytesIO()
+    writer.write(buffer)
+
+    buffer.seek(0)
+    reader = PdfReader(buffer, strict=True)
+    with pytest.raises(expected_exception=PdfReadError, match=r"^Could not find object\.$"):
+        reader.get_object(90001)
+
+
 def test_flatten_rejects_typeless_non_page_kid_strict():
     """A /Kids entry resolving to a typeless non-page dictionary (here a
     linearization parameter dictionary) must not be counted as a page in strict
@@ -3289,7 +3633,7 @@ def test_rebuild_xref_table__object_stream__long_offset():
                 5: 5,
             },
             5,
-            r"^Circular object-stream reference detected: 5 -> 5$",
+            r"^Object stream 5 referenced by object 5 cannot be stored in another object stream\.$",
         ),
         (
             {
@@ -3297,7 +3641,7 @@ def test_rebuild_xref_table__object_stream__long_offset():
                 6: 5,
             },
             5,
-            r"^Circular object-stream reference detected: 5 -> 6 -> 5$",
+            r"^Object stream 6 referenced by object 5 cannot be stored in another object stream\.$",
         ),
         (
             {
@@ -3306,7 +3650,7 @@ def test_rebuild_xref_table__object_stream__long_offset():
                 7: 5,
             },
             5,
-            r"^Circular object-stream reference detected: 5 -> 6 -> 7 -> 5$",
+            r"^Object stream 6 referenced by object 5 cannot be stored in another object stream\.$",
         ),
         (
             {
@@ -3317,15 +3661,15 @@ def test_rebuild_xref_table__object_stream__long_offset():
                 9: 5,
             },
             5,
-            r"^Circular object-stream reference detected: 5 -> 6 -> 7 -> 8 -> 9 -> 5$",
+            r"^Object stream 6 referenced by object 5 cannot be stored in another object stream\.$",
         ),
     ],
-    ids=["direct", "intermediate-1", "intermediate-2", "intermediate-4"]
+    ids=["direct", "intermediate-1", "intermediate-2", "intermediate-4"],
 )
 def test_get_object_from_stream__circular_reference(
-        xref_obj_stm: dict[int, int],
-        root_object: int,
-        expected_message: str,
+    xref_obj_stm: dict[int, int],
+    root_object: int,
+    expected_message: str,
 ) -> None:
     def xref_entry(kind: int, field2: int, field3: int) -> bytes:
         """Encode one entry for /W [1 4 2]."""
@@ -3400,9 +3744,64 @@ def test_get_object_from_stream__circular_reference(
         + b"%%EOF\n"
     )
 
-    reader = PdfReader(BytesIO(data))
+    reader = PdfReader(BytesIO(data), strict=True)
     with pytest.raises(expected_exception=PdfReadError, match=expected_message):
         _ = list(reader.pages)
+    assert reader._object_stream_resolution_stack == []
+
+    reader = PdfReader(BytesIO(data), strict=False)
+    with pytest.raises(expected_exception=PdfReadError, match=r"^Cannot find Root object in pdf$"):
+        _ = list(reader.pages)
+    assert reader._object_stream_resolution_stack == []
+
+
+def test_get_object_from_stream__circular_reference_via_indirect_object() -> None:
+    reader = PdfReader(RESOURCE_ROOT / "crazyones.pdf")
+    reader._object_stream_resolution_stack = []
+    reader.xref_objStm = {5: (6, 0)}
+
+    def resolve_cyclic_stream() -> PdfObject:
+        return reader._get_object_from_stream(IndirectObject(5, 0, reader))
+
+    with (
+        mock.patch("pypdf._reader.IndirectObject.get_object", side_effect=resolve_cyclic_stream),
+        pytest.raises(
+            expected_exception=PdfReadError,
+            match=r"^Circular object-stream reference detected: 5 -> 5$",
+        ),
+    ):
+        reader._get_object_from_stream(IndirectObject(5, 0, reader))
+    assert reader._object_stream_resolution_stack == []
+
+
+@pytest.mark.enable_socket
+def test_get_object_from_stream__nested_object_stream_file(caplog: pytest.LogCaptureFixture) -> None:
+    url = (
+        "https://raw.githubusercontent.com/LaurenzV/hayro/"
+        "5e3da0af829f1b508379e789e7e7e7657f47032d/tests/pdfs/load/nested_object_streams.pdf"
+    )
+    data = get_data_from_url(url=url, name="hayro-nested-object-streams.pdf")
+
+    reader = PdfReader(BytesIO(data), strict=True)
+    with pytest.raises(
+        expected_exception=PdfReadError,
+        match=r"^Object stream 2 referenced by object 1 cannot be stored in another object stream\.$",
+    ):
+        _ = list(reader.pages)
+    assert reader._object_stream_resolution_stack == []
+
+    reader = PdfReader(BytesIO(data), strict=False, root_object_recovery_limit=5)
+    assert isinstance(reader.get_object(1), NullObject)
+    assert (
+        "Object stream 2 referenced by object 1 cannot be stored in another object stream; ignoring it."
+        in caplog.messages
+    )
+    with pytest.raises(
+        expected_exception=LimitReachedError,
+        match=r"^Maximum Root object recovery limit reached\.$",
+    ):
+        _ = list(reader.pages)
+    assert reader._object_stream_resolution_stack == []
 
 
 def test_get_object_from_stream__read_object_raises_and_warns(caplog):
@@ -3757,6 +4156,53 @@ def test_read_xref__hybrid_pdf__limit():
         PdfReader(BytesIO(pdf), xref_stream_maximum_entries=1)
 
 
+def test_read_xref__w_too_short() -> None:
+    entries = b"\x00\x00\x01\x0a"
+    pdf = (
+        b"%PDF-1.5\n"
+        b"1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj\n"
+        b"2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj\n"
+        b"3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 3 3] >>endobj\n"
+    )
+    pdf += (
+        b"4 0 obj\n<< /Type /XRef /Size 5 /Root 1 0 R /W [1 1] /Length 4 >>\nstream\n"
+        + entries
+        + b"\nendstream\nendobj\n"
+    )
+    pdf += b"startxref\n%d\n%%%%EOF\n" % pdf.find(b"4 0 obj")
+    with pytest.raises(
+        PdfReadError,
+        match=r"^Trailer cannot be read: XRef stream /W must have at least 3 entries, got \[1, 1\]\.$",
+    ):
+        PdfReader(BytesIO(pdf), strict=False)
+
+
+def test_read_xref__negative_xref_stm_is_ignored(caplog: pytest.LogCaptureFixture) -> None:
+    pdf = bytearray(b"%PDF-1.5\n")
+    objects = [
+        b"1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj\n",
+        b"2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj\n",
+        b"3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 3 3] >>endobj\n",
+    ]
+    offsets = []
+    for obj in objects:
+        offsets.append(len(pdf))
+        pdf.extend(obj)
+    xref = len(pdf)
+    pdf.extend(b"xref\n0 4\n")
+    pdf.extend(b"0000000000 65535 f \n")
+    for offset in offsets:
+        pdf.extend(b"%010d 00000 n \n" % offset)
+    pdf.extend(b"trailer\n<< /Size 4 /Root 1 0 R /XRefStm -5 >>\n")
+    pdf.extend(b"startxref\n%d\n%%%%EOF\n" % xref)
+
+    reader = PdfReader(BytesIO(pdf), strict=False)
+    assert len(reader.pages) == 1
+    assert caplog.messages == [
+        "XRef object at -5 can not be read, some object may be missing"
+    ]
+
+
 def _build_pdf_with_resources_in_objstm(objstm_num: int) -> bytes:
     """
     One page whose /Resources (object 4) is, according to the xref stream,
@@ -3822,3 +4268,290 @@ def test_get_object_from_stream__invalid_object_stream(objstm_num, strict_messag
     reader = PdfReader(BytesIO(data), strict=True)
     with pytest.raises(PdfReadError, match=strict_message):
         reader.get_object(4)
+
+
+@pytest.mark.enable_socket
+def test_read_xref__unreadable_xref_stm(caplog: pytest.LogCaptureFixture) -> None:
+    """
+    A trailer whose /XRefStm points to an unreadable cross-reference stream is read with a warning.
+
+    The stream at offset 1008 has a damaged /Length key.
+    ISO 32000-2:2020, 7.5.8.4, Table 19: /XRefStm is the offset of a cross-reference
+    stream in a hybrid-reference file.
+    """
+    url = "https://github.com/py-pdf/pypdf/files/5536984/test.pdf"
+    name = "pypdf-5536984.pdf"
+    reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)), strict=True)
+    assert len(reader.pages) == 5
+    assert "XRef object at 1008 can not be read, some object may be missing" in caplog.messages
+
+
+def test_read_xref__invalid_subsection_header(caplog: pytest.LogCaptureFixture) -> None:
+    """
+    A xref subsection header that does not start with an object number raises a
+    PdfReadError in strict mode and is repaired by rebuilding the xref table
+    with a warning in non-strict mode.
+    """
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    buffer = BytesIO()
+    writer.write(buffer)
+    # The xref subsection header "0 N" with its first number replaced by a name.
+    broken = buffer.getvalue().replace(b"xref\n0 ", b"xref\n/0 ", 1)
+
+    with pytest.raises(
+        PdfReadError,
+        match=r"^Invalid xref subsection header: expected an object number, got '/0'$",
+    ):
+        PdfReader(BytesIO(broken), strict=True)
+
+    reader = PdfReader(BytesIO(broken), strict=False)
+    assert len(reader.pages) == 1
+    assert (
+        "Invalid xref subsection header: expected an object number, got /0. "
+        "Rebuilding xref table."
+    ) in caplog.messages
+
+
+@pytest.mark.samples
+def test_read_xref__prev_pointing_to_nowhere() -> None:
+    """
+    A /Prev offset that points to no cross-reference table raises a PdfReadError in strict mode.
+
+    The /Prev offset 2815238 points into the middle of an object.
+    ISO 32000-2:2020, 7.5.5, Table 15: /Prev is the offset of the previous cross-reference section.
+    """
+    with pytest.raises(PdfReadError, match=r"^Could not find xref table at specified location$"):
+        PdfReader(SAMPLE_ROOT / "017-unreadable-meta-data" / "unreadablemetadata.pdf", strict=True)
+
+
+@pytest.mark.enable_socket
+def test_get_object__expected_object_not_found_with_non_zero_indexed_xref(caplog: pytest.LogCaptureFixture) -> None:
+    """
+    An object whose cross-reference entry points to another object raises a PdfReadError in strict mode.
+
+    The cross-reference table starts at object 1 instead of 0, and object 8 is not found.
+    ISO 32000-2:2020, 7.5.4: the first subsection starts with object number 0.
+    """
+    url = "https://github.com/py-pdf/pypdf/files/14628314/iss2516.pdf"
+    name = "iss2516.pdf"
+    reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)), strict=True)
+    assert caplog.messages == ["Xref table not zero-indexed. ID numbers for objects will be corrected."]
+    with pytest.raises(
+        PdfReadError,
+        match=(
+            r"^Expected object ID \(8 0\) does not match actual \(-1 -1\); "
+            r"xref table not zero-indexed\.$"
+        ),
+    ):
+        reader.get_object(8)
+
+
+def test_decrypt__not_encrypted() -> None:
+    """
+    Decrypting a document that is not encrypted raises a PdfReadError.
+
+    ISO 32000-2:2020, 7.6.2: without an /Encrypt entry in the trailer, the document is not encrypted.
+    """
+    reader = PdfReader(RESOURCE_ROOT / "crazyones.pdf")
+    with pytest.raises(PdfReadError, match=r"^Not encrypted file$"):
+        reader.decrypt("password")
+
+
+@pytest.mark.xfail(
+    reason="An object that a newer cross-reference section marks as free is read from an older section.",
+    strict=True,
+)
+@pytest.mark.enable_socket
+def test_get_object__object_deleted_in_incremental_update() -> None:
+    """
+    An object deleted by an incremental update is read as the null object.
+
+    The stamp annotation 17 is marked free by a later update of the file, and no object refers to it any more.
+    ISO 32000-2:2020, 7.5.6: an incremental update deletes an object by marking it free.
+    """
+    url = "https://github.com/py-pdf/pypdf/files/10671366/graph_letter.pdf"
+    name = "graph_letter.pdf"
+    reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
+    assert reader.get_object(17) == NullObject()
+
+
+def test_rebuild_xref_table__maximum_entries() -> None:
+    """Rebuilding a broken xref must honor the discovered-object budget."""
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] >>",
+        4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] >>",
+        5: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] >>",
+    }
+    pdf_data = bytearray(b"%PDF-1.7\n")
+    for number, obj in objects.items():
+        pdf_data += b"%d 0 obj\n" % number + obj + b"\nendobj\n"
+    pdf_data += b"startxref\n0\n%%%%EOF\n"
+
+    writer = PdfWriter()
+    writer.add_blank_page(72, 72)
+    valid = BytesIO()
+    writer.write(valid)
+    reader = PdfReader(BytesIO(valid.getvalue()), xref_rebuild_maximum_entries=2)
+    with pytest.raises(
+        LimitReachedError,
+        match=r"^Maximum xref rebuild entry limit exceeded: 3 > 2\.$",
+    ):
+        reader._rebuild_xref_table(BytesIO(bytes(pdf_data)))
+
+
+def test_rebuild_xref_table__maximum_input_length() -> None:
+    """Rebuilding must refuse oversized inputs before loading the whole file."""
+    writer = PdfWriter()
+    writer.add_blank_page(72, 72)
+    valid = BytesIO()
+    writer.write(valid)
+    reader = PdfReader(BytesIO(valid.getvalue()))
+
+    oversized = b"%PDF-1.7\n" + (b"%xxxxxxxx\n" * 5) + b"startxref\n0\n%%%%EOF\n"
+    assert len(oversized) > 10
+    with apply_configuration(maximum_declared_stream_length=10), pytest.raises(
+        LimitReachedError,
+        match=rf"^Maximum xref rebuild input length exceeded: {len(oversized)} > 10\.$",
+    ):
+        reader._rebuild_xref_table(BytesIO(oversized))
+
+
+def test_rebuild_xref_table__maximum_entries_from_objstm() -> None:
+    """ObjStm members must also consume the xref rebuild entry budget."""
+    # Two top-level objects stay under the budget; the first ObjStm member
+    # pushes entry_count over the limit during the second recovery pass.
+    payload = b"10 0\n<< /Type /Page >>"
+    objstm = (
+        b"<< /Type /ObjStm /N 1 /First 4 /Length %d >>\nstream\n%s\nendstream"
+        % (len(payload), payload)
+    )
+    pdf_data = bytearray(b"%PDF-1.7\n")
+    pdf_data += b"1 0 obj\n<< /Type /Catalog >>\nendobj\n"
+    pdf_data += b"2 0 obj\n" + objstm + b"\nendobj\n"
+    pdf_data += b"startxref\n0\n%%%%EOF\n"
+
+    writer = PdfWriter()
+    writer.add_blank_page(72, 72)
+    valid = BytesIO()
+    writer.write(valid)
+    reader = PdfReader(BytesIO(valid.getvalue()), xref_rebuild_maximum_entries=2)
+    with pytest.raises(
+        LimitReachedError,
+        match=r"^Maximum xref rebuild entry limit exceeded: 3 > 2\.$",
+    ):
+        reader._rebuild_xref_table(BytesIO(bytes(pdf_data)))
+
+
+
+def test_reader_does_not_copy_the_stream() -> None:
+    """This test is a regression test for issue #4369."""
+    # tracemalloc is not available on PyPy (its `_tracemalloc` C module is
+    # missing), so this test is skipped there.
+    tracemalloc = pytest.importorskip("tracemalloc", reason="Requires tracemalloc")
+    writer = PdfWriter()
+    writer.add_blank_page(100, 100)
+    # Pad well past PdfReader's ~3 KB fixed overhead so a full-stream copy stands out.
+    writer.add_metadata({"/Padding": "x" * 100_000})
+    buffer = BytesIO()
+    writer.write(buffer)
+    data = buffer.getvalue()
+
+    # Trigger any one-time lazy imports before starting tracemalloc.
+    PdfReader(BytesIO(data))
+
+    stream = BytesIO(data)
+    tracemalloc.start()
+    try:
+        before, _ = tracemalloc.get_traced_memory()
+        reader = PdfReader(stream)
+        after, _ = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert len(reader.pages) == 1
+    # Without copying, retained memory is a few KB; a getbuffer() copy retains >= len(data),
+    # so len(data) // 2 cleanly separates normal overhead from a copied stream.
+    assert after - before < len(data) // 2
+
+
+_XREF_TABLE_PDF_BODY = (
+    b"%PDF-1.7\n"
+    b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
+    b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n"
+    b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>\nendobj\n"
+)
+
+
+def _build_xref_table_pdf(entries: list[bytes], first: int = 0) -> bytes:
+    """Build a one-page PDF whose xref table lists the given 20-byte entries."""
+    body = _XREF_TABLE_PDF_BODY
+    return (
+        body
+        + b"xref\n%d %d\n" % (first, len(entries))
+        + b"".join(entries)
+        + b"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % len(body)
+    )
+
+
+def _create_xref_entries(overrides: dict[int, bytes] | None = None) -> list[bytes]:
+    entries = {0: b"0000000000 65535 f \n"}
+    for number in (1, 2, 3):
+        offset = _XREF_TABLE_PDF_BODY.index(b"%d 0 obj" % number)
+        entries[number] = b"%010d 00000 n \n" % offset
+    entries.update(overrides or {})
+    return [entries[number] for number in sorted(entries)]
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_read_standard_xref_table__negative_offset(strict, caplog):
+    """A negative offset in an xref entry must not leak a ValueError from a negative seek."""
+    entries = _create_xref_entries({2: b"-000003773 00000 n \n"})
+    assert all(len(entry) == 20 for entry in entries)
+    data = _build_xref_table_pdf(entries)
+
+    reader = PdfReader(BytesIO(data), strict=strict)
+    assert reader.xref[0][2] == data.index(b"2 0 obj")
+    assert 2 not in {number for generation, table in reader.xref.items() if generation != 0 for number in table}
+    assert len(reader.pages) == 1
+    assert caplog.messages == ["entry 2 in Xref table invalid but object found"]
+
+    writer = PdfWriter(BytesIO(data), incremental=True)
+    assert len(writer.pages) == 1
+
+
+def test_read_xref_table__rebuilt_while_fixing_the_xref_index(caplog):
+    """Rebuilding the xref table while correcting a non-zero start index must stop the correction."""
+    offset_of_page = _XREF_TABLE_PDF_BODY.index(b"3 0 obj")
+    entries = _create_xref_entries({1: b"0000000003 00000 n \n", 3: b"%010d 00007 n \n" % offset_of_page})
+    assert all(len(entry) == 20 for entry in entries)
+    data = _build_xref_table_pdf(entries, first=3)
+
+    reader = PdfReader(BytesIO(data))
+    assert len(reader.pages) == 1
+    assert caplog.messages == ["parsing for Object Streams"]
+
+
+def test_read_standard_xref_table__entry_pointing_to_no_object(caplog):
+    """An xref entry that points to the wrong place is dropped, and the object is found again."""
+    entries = _create_xref_entries({2: b"0000000003 00000 n \n"})
+    assert all(len(entry) == 20 for entry in entries)
+    data = _build_xref_table_pdf(entries)
+
+    reader = PdfReader(BytesIO(data))
+    assert caplog.messages == ["Ignoring wrong pointing object 2 0 (offset 3)"]
+    assert 2 not in reader.xref[0]
+    assert len(reader.pages) == 1
+
+
+def test_get_object__found_by_recovery_with_unknown_generation(caplog):
+    """An object missing from the xref table is found by scanning, even for a generation the table lacks."""
+    data = _build_xref_table_pdf(_create_xref_entries({})) + b"4 5 obj\n(hello)\nendobj\n"
+
+    reader = PdfReader(BytesIO(data))
+    assert 5 not in reader.xref
+    assert reader.get_object(IndirectObject(4, 5, reader)) == "hello"
+    assert caplog.messages == ["Object 4 5 found"]
+    assert reader.xref[5][4] == data.index(b"4 5 obj")
