@@ -47,8 +47,12 @@ from typing import (
 from ._configuration import get_configuration
 from ._protocols import PdfCommonDocProtocol
 from ._text_extraction import (
+    _create_fonts,
+    _get_font_resources,
+    _get_page_resources,
     _layout_mode,
 )
+from ._text_extraction._interpreter import TextExtractionContext, interpret_content
 from ._text_extraction._text_extractor import TextExtraction
 from ._utils import (
     CompressedTransformationMatrix,
@@ -86,7 +90,6 @@ from .generic import (
     StreamObject,
     is_null_or_none,
 )
-from .generic._font import Font
 
 try:
     from PIL.Image import Image
@@ -97,70 +100,6 @@ except ImportError:
     pil_not_imported = True  # error will be raised only when using images
 
 MERGE_CROP_BOX = "cropbox"  # DEPRECATED: Use pypdf.Configuration.
-
-
-def _get_page_resources(obj: Any, inherit: bool = True) -> DictionaryObject:
-    """
-    Return the /Resources, or an empty dictionary if missing or malformed.
-
-    With ``inherit=False``, only the /Resources set on the page itself are used,
-    not those inherited from its parents.
-    """
-    if inherit:
-        resources = obj.get_inherited(key=PageAttributes.RESOURCES, default=DictionaryObject())
-    else:
-        resources = obj.get(PageAttributes.RESOURCES)
-    if is_null_or_none(resources):
-        return DictionaryObject()
-    resources = resources.get_object()
-    if not isinstance(resources, DictionaryObject):
-        logger_warning(
-            "Page resources are not a dictionary: %(resources)s",
-            source=__name__,
-            resources=resources,
-        )
-        return DictionaryObject()
-    return resources
-
-
-def _get_font_resources(resources: Any) -> DictionaryObject:
-    """Return the /Font resources, or an empty dictionary if missing or malformed."""
-    fonts = resources.get(Resources.FONT)
-    if is_null_or_none(fonts):
-        return DictionaryObject()
-    fonts = fonts.get_object()
-    if not isinstance(fonts, DictionaryObject):
-        logger_warning(
-            "Font resources are not a dictionary: %(fonts)s",
-            source=__name__,
-            fonts=fonts,
-        )
-        return DictionaryObject()
-    return fonts
-
-
-def _create_fonts(font_resources: DictionaryObject) -> dict[str, Font]:
-    """
-    Create a Font for every entry of a /Font resource dictionary.
-
-    Both text extraction modes use this, so that they read the same fonts. An
-    entry that is not a font dictionary, or whose Font cannot be created, is
-    skipped.
-
-    Returns:
-        The Font objects, keyed by font name.
-
-    """
-    fonts: dict[str, Font] = {}
-    for font_name in font_resources:
-        font_dictionary = font_resources[font_name]
-        if not isinstance(font_dictionary, DictionaryObject):
-            continue
-        try:
-            fonts[font_name] = Font.from_font_resource(font_dictionary)
-        except (AttributeError, TypeError):
-            continue
-    return fonts
 
 
 def _get_rectangle(self: Any, name: str, defaults: Iterable[str]) -> RectangleObject:
@@ -2019,178 +1958,21 @@ class PageObject(DictionaryObject):
                 default = "/Content"
 
         """
-        if known_ids is None:
-            known_ids = set()
-        if traversal_state is None:
-            traversal_state = _TraversalState()
-
-        resources_dict = _get_page_resources(obj)
-        if not resources_dict:
-            # No resources means no text is possible (no font); we consider the
-            # file as not damaged, no need to check for TJ or Tj
-            return ""
-
-        font_resources = _get_font_resources(resources_dict)
-        fonts = _create_fonts(font_resources)
-        # Only fonts that could be created, so that Tf never resolves an entry
-        # that _create_fonts had to skip.
-        font_dictionaries = {
-            font_name: cast(DictionaryObject, font_resources[font_name]) for font_name in fonts
-        }
-        # Override space width, if the user supplied a space_width value
-        if isinstance(space_width, (float, int)):
-            for font in fonts.values():
-                font.space_width = space_width
-
-        from ._text_extraction import _get_content_stream_for_text  # noqa: PLC0415
-
-        content = _get_content_stream_for_text(
-            obj,
+        extractor = TextExtraction()
+        extractor.initialize_extraction(orientations, visitor_text)
+        context = TextExtractionContext(
             pdf,
-            content_key,
+            space_width,
+            visitor_operand_before,
+            visitor_operand_after,
             has_visitor=any(
                 visitor is not None for visitor in (visitor_operand_before, visitor_operand_after, visitor_text)
             ),
+            known_ids=known_ids if known_ids is not None else set(),
+            traversal_state=traversal_state if traversal_state is not None else _TraversalState(),
         )
-        if content is None:
-            return ""
-        # We check all strings are TextStringObjects. ByteStringObjects
-        # are strings where the byte->string encoding was unknown, so adding
-        # them to the text here would be gibberish.
-
-        # Initialize the extractor with the necessary parameters
-        extractor = TextExtraction()
-        extractor.initialize_extraction(orientations, visitor_text, font_dictionaries, fonts)
-
-        for operands, operator in content.operations:
-            if visitor_operand_before is not None:
-                visitor_operand_before(operator, operands, extractor.cm_matrix, extractor.tm_matrix)
-            if operator == b"Do" and operands:
-                extractor.output += extractor.text
-                if visitor_text is not None:
-                    visitor_text(
-                        extractor.text,
-                        extractor.memo_cm,
-                        extractor.memo_tm,
-                        extractor.font_resource,
-                        extractor.font_size,
-                    )
-                try:
-                    if extractor.output[-1] != "\n":
-                        extractor.output += "\n"
-                        if visitor_text is not None:
-                            visitor_text(
-                                "\n",
-                                extractor.memo_cm,
-                                extractor.memo_tm,
-                                extractor.font_resource,
-                                extractor.font_size,
-                            )
-                except IndexError:
-                    pass
-                try:
-                    xform_text = self._extract_text__xform(
-                        resources_dict=resources_dict,
-                        operands=operands,
-                        orientations=orientations,
-                        space_width=space_width,
-                        visitor_operand_before=visitor_operand_before,
-                        visitor_operand_after=visitor_operand_after,
-                        visitor_text=visitor_text,
-                        known_ids=known_ids,
-                        traversal_state=traversal_state
-                    )
-                    if xform_text is not None:
-                        text = xform_text
-                        extractor.output += text
-                        # Nothing else to do: each text piece inside the form has
-                        # already been reported via visitor_text while the form was
-                        # being extracted recursively (issue #4079).
-                except MemoryError:  # pragma: no cover  # TODO: BLE001
-                    raise
-                except Exception as exception:
-                    logger_warning(
-                        "Impossible to decode XFormObject %(operand)s: %(exception)s",
-                        source=__name__,
-                        operand=operands[0],
-                        exception=exception,
-                    )
-                finally:
-                    extractor.text = ""
-                    extractor.memo_cm = extractor.cm_matrix.copy()
-                    extractor.memo_tm = extractor.tm_matrix.copy()
-            else:
-                extractor.process_operation(operator, operands)
-            if visitor_operand_after is not None:
-                visitor_operand_after(operator, operands, extractor.cm_matrix, extractor.tm_matrix)
-        extractor.output += extractor.text  # just in case
-        if extractor.text != "" and visitor_text is not None:
-            visitor_text(
-                extractor.text,
-                extractor.memo_cm,
-                extractor.memo_tm,
-                extractor.font_resource,
-                extractor.font_size,
-            )
-        return extractor.output
-
-    def _extract_text__xform(
-        self,
-        *,
-        resources_dict: DictionaryObject,
-        operands: Any,
-        orientations: tuple[int, ...] = (0, 90, 180, 270),
-        space_width: float | None = None,
-        visitor_operand_before: Callable[[Any, Any, Any, Any], None] | None = None,
-        visitor_operand_after: Callable[[Any, Any, Any, Any], None] | None = None,
-        visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None = None,
-        known_ids: set[int],
-        traversal_state: _TraversalState
-    ) -> str | None:
-        xobj = cast(DictionaryObject, resources_dict["/XObject"])
-        xform = cast(EncodedStreamObject, xobj[operands[0]])
-        if xform["/Subtype"] == NameObject("/Image"):
-            return None
-
-        xform_id = id(xform)
-        if xform_id in known_ids:
-            logger_warning(
-                "Detected cyclic form XObject reference, skipping %(operand)s.",
-                source=__name__,
-                operand=operands[0]
-            )
-            return ""
-
-        configuration = get_configuration()
-        if traversal_state.entry_count >= configuration.xform_maximum_invocations_per_extraction:
-            if not traversal_state.has_logged:
-                traversal_state.has_logged = True
-                logger_warning(
-                    (
-                        "Exceeded %(limit)d form XObject invocations while extracting text; "
-                        "further form content is skipped."
-                    ),
-                    source=__name__,
-                    limit=configuration.xform_maximum_invocations_per_extraction
-                )
-            return ""
-
-        traversal_state.entry_count += 1
-        known_ids.add(xform_id)
-        try:
-            text = self.extract_xform_text(
-                xform,
-                orientations,
-                space_width,
-                visitor_operand_before,
-                visitor_operand_after,
-                visitor_text,
-                known_ids=known_ids,
-                traversal_state=traversal_state,
-            )
-        finally:
-            known_ids.discard(xform_id)
-        return text
+        interpret_content(obj, extractor, context, content_key)
+        return extractor.finish()
 
     def _layout_mode_text(
         self,
