@@ -16,7 +16,14 @@ import pytest
 
 from pypdf import PdfReader, PdfWriter, apply_configuration, mult
 from pypdf._page import PageObject
-from pypdf._text_extraction import get_display_str, get_text_operands, set_custom_rtl
+from pypdf._text_extraction import (
+    _create_fonts,
+    _get_font_resources,
+    _get_page_resources,
+    get_display_str,
+    measure_shown_string,
+    set_custom_rtl,
+)
 from pypdf._text_extraction._layout_mode._fixed_width_page import (
     BTGroup,
     fixed_width_page,
@@ -24,7 +31,7 @@ from pypdf._text_extraction._layout_mode._fixed_width_page import (
     text_show_operations,
 )
 from pypdf._text_extraction._layout_mode._text_state_manager import TextStateManager
-from pypdf.errors import PdfReadError
+from pypdf.errors import LimitReachedError, PdfReadError
 from pypdf.generic import (
     ArrayObject,
     ContentStream,
@@ -682,6 +689,83 @@ def test_move_without_text_after_it_keeps_a_label_with_its_value() -> None:
     assert "Foo:\tbar\nABC:\tDEF" in reader.pages[0].extract_text()
 
 
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        # "add" is 20.016 wide in Helvetica 12, so the offset moves to just after it
+        pytest.param(
+            b"1 0 0 1 40 700 Tm (add) Tj 1 0 0 1 40 700 Tm [-1668 (ress)] TJ",
+            "address",
+            id="tm-back-then-offset-to-the-end-of-the-text",
+        ),
+        pytest.param(
+            b"1 0 0 1 40 700 Tm (add) Tj 1 0 0 1 40 700 Tm [-2668 (ress)] TJ",
+            "add ress",
+            id="tm-back-then-offset-past-a-gap",
+        ),
+        pytest.param(
+            b"1 0 0 1 40 700 Tm (add) Tj 1 0 0 1 40 700 Tm [-834 -834 (ress)] TJ",
+            "address",
+            id="tm-back-then-split-offset",
+        ),
+        # A TJ offset only moves the text matrix, and the next Td, Tm or T* starts again from the
+        # text line matrix, so an offset shown before that move does not count after it
+        pytest.param(
+            b"1 0 0 1 40 700 Tm (add) Tj 1 0 0 1 40 700 Tm [-2668] TJ 1 0 0 1 60.016 700 Tm (ress) Tj",
+            "address",
+            id="offset-then-tm-to-the-end-of-the-text",
+        ),
+        pytest.param(
+            b"1 0 0 1 40 700 Tm (add) Tj 1 0 0 1 40 700 Tm [-2668] TJ 20.016 0 Td (ress) Tj",
+            "address",
+            id="offset-then-td-to-the-end-of-the-text",
+        ),
+        # Without a move before it, an offset is still a word gap
+        pytest.param(b"1 0 0 1 40 700 Tm (add) Tj [-1000 (ress)] TJ", "add ress", id="offset-without-a-move"),
+    ],
+)
+def test_tj_offset_right_after_a_move_moves_the_next_glyph(content: bytes, expected: str) -> None:
+    """An offset before the first glyph of a TJ array after a Td, Tm or T* only moves where that glyph starts."""
+    page = PdfReader(_page_with_helvetica(b"BT /F1 12 Tf " + content + b" ET")).pages[0]
+    assert page.extract_text() == expected
+
+
+@pytest.mark.enable_socket
+@pytest.mark.parametrize(
+    ("url", "name", "page_number", "expected"),
+    [
+        pytest.param(
+            "https://github.com/py-pdf/pypdf/files/14031491/Form_Structure_v50.pdf",
+            "iss2452.pdf",
+            1,
+            "Condition (overall resource condition)",
+            id="form",
+        ),
+        pytest.param(
+            "https://github.com/py-pdf/pypdf/files/11714214/PDF32000_2008.pdf",
+            "PDF32000_2008.pdf",
+            18,
+            "Document structure. The PDF",
+            id="pdf-specification",
+        ),
+        pytest.param(
+            "https://github.com/py-pdf/pypdf/files/8908874/Exhibit_A-2_930_Enterprise_Zone_Tax_Credits_final.pdf",
+            "gh-issue-997.pdf",
+            5,
+            "Verify that the information",
+            id="tax-form",
+        ),
+        pytest.param(None, "iss1718.pdf", 28, "required to submit proposals demonstrating", id="planning-document"),
+    ],
+)
+def test_tj_offset_right_after_a_move_keeps_words_whole(
+    url: str | None, name: str, page_number: int, expected: str
+) -> None:
+    """A Tm back to the start of the line, then a TJ array starting with an offset, continues the word."""
+    reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
+    assert expected in reader.pages[page_number].extract_text()
+
+
 @pytest.mark.enable_socket
 def test_surname_in_capital_and_small_capitals_stays_one_word() -> None:
     """
@@ -897,6 +981,43 @@ def test_rotated_layout_mode(caplog):
 
 
 @pytest.mark.enable_socket
+@pytest.mark.parametrize("extraction_mode", ["plain", "layout"])
+@pytest.mark.parametrize(
+    ("url", "name", "page_index", "expected"),
+    [
+        pytest.param(
+            "https://github.com/user-attachments/files/17162634/7f40cb209fb97d1782bffcefc5e7be40.pdf",
+            "iss2877.pdf",
+            9,
+            "Exelon Highlights",
+            id="font-descriptor-is-a-name",
+        ),
+        pytest.param(
+            "https://github.com/user-attachments/files/19106009/Special.n.15.du.jeudi.22.fevrier.2024.pdf",
+            "issue3112.pdf",
+            6,
+            "Agence Régionale de Santé de Normandie",
+            id="font-file-length-is-a-dictionary",
+        ),
+    ],
+)
+def test_extract_text__malformed_font(url, name, page_index, expected, extraction_mode):
+    """
+    Both modes extract a page that uses a malformed font.
+
+    font-descriptor-is-a-name: ISO 32000-2, 9.8.1: a font descriptor is a
+    dictionary. Here one font of the page refers to a name object instead.
+
+    font-file-length-is-a-dictionary: ISO 32000-2, 7.3.8.2: the /Length of a
+    stream is an integer. Here the /FontFile2 stream of a font of the page
+    has a dictionary as /Length.
+    """
+    reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
+
+    assert expected in reader.pages[page_index].extract_text(extraction_mode=extraction_mode)
+
+
+@pytest.mark.enable_socket
 @pytest.mark.filterwarnings("ignore::pypdf.errors.PdfReadWarning")
 def test_extract_text__none_objects():
     url = "https://github.com/user-attachments/files/18381726/tika-957721.pdf"
@@ -962,6 +1083,31 @@ def test_extract_text_with_missing_font_bbox():
     page = reader.pages[0]
     text = page.extract_text()
     assert "🎉" in text
+
+
+@pytest.mark.parametrize(
+    "resource_name",
+    [
+        "iss3978_cid_space_width_bug.pdf",
+        "iss3978_cid_space_width_ok.pdf",
+    ],
+)
+def test_iss3978(resource_name):
+    # A CID font's /W array may define a width for CID 32 even though that CID
+    # is never drawn and has nothing to do with the space glyph (32 is only
+    # special for simple/byte encodings, not for arbitrary CID assignments).
+    # pypdf must not mistake that entry for the space width, or word spaces
+    # silently disappear from the extracted text.
+    reader = PdfReader(RESOURCE_ROOT / resource_name)
+    assert reader.pages[0].extract_text() == "abc de"
+
+
+def test_iss3978__get_space_char_unresolved_returns_none():
+    # When neither /Encoding nor /ToUnicode identifies a space glyph, the
+    # function must not fall back to a bare " ", since that value is used
+    # elsewhere as a CID/character-code lookup key and chr(32) is not a
+    # meaningful CID for composite fonts.
+    assert Font._get_space_char("Identity-H", {}) == ""
 
 
 def test_recurse_to_target_op__excessive_intra_group_spacing(caplog):
@@ -1086,6 +1232,24 @@ def test_page__extract_text__xform__self_references(caplog):
     assert caplog.messages == ["Detected cyclic form XObject reference, skipping /X1."]
 
 
+def test_extract_xform_text__one_form_of_a_page():
+    """
+    The text of one form XObject can be extracted with extract_xform_text().
+
+    The map of ocg_map_test.pdf draws its scale bar and the note on its
+    sources in the form XObject /Group_6 (ISO 32000-2:2020, 8.10). That text
+    is also part of the text of the page.
+    """
+    page = PdfReader(SAMPLE_ROOT / "029-optional-content-groups/ocg_map_test.pdf").pages[0]
+    xform = page["/Resources"]["/XObject"]["/Group_6"].get_object()
+
+    text = page.extract_xform_text(xform)
+
+    assert "Esri, TomTom" in text
+    assert "OpenStreetMap" in text
+    assert text in page.extract_text()
+
+
 def _create_page_with_utf16_cmap_font(data: bytes) -> PageObject:
     """Build a page that shows `data` with a Type0 font of the UniGB-UTF16-H CMap."""
     writer = PdfWriter()
@@ -1142,39 +1306,86 @@ def test_extract_text__utf16_cmap_string_with_incomplete_codes(
     assert page.extract_text(extraction_mode=extraction_mode) == expected
 
 
-@pytest.mark.timeout(5)
-def test_page_object__layout_mode_fonts__cyclic(caplog) -> None:
-    writer = PdfWriter()
-
-    font = DictionaryObject({
-        NameObject("/Type"): NameObject("/Font"),
-        NameObject("/Subtype"): NameObject("/Type1"),
-        NameObject("/BaseFont"): NameObject("/Helvetica"),
-    })
-    fonts = {"/F1": Font.from_font_resource(font)}
-    page = writer.add_blank_page(width=10, height=10)
-    dictionary2 = DictionaryObject(DictionaryObject({
-        NameObject("/Resources"): DictionaryObject({
-            NameObject("/Font"): DictionaryObject({
-                NameObject("/F1"): font
-            })
+def _create_page_with_inherited_font(page_font: str | None, parent_font: str | None) -> PageObject:
+    """Build a page whose own /Resources and whose parent's /Resources both may name a font /F1."""
+    def create_font_resources(base_font: str) -> DictionaryObject:
+        font = DictionaryObject({
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject(base_font),
         })
-    }))
-    reference2 = writer._add_object(dictionary2)
-    dictionary3 = DictionaryObject({NameObject("/Parent"): reference2})
-    reference3 = writer._add_object(dictionary3)
-    page[NameObject("/Parent")] = reference3
-    dictionary2[NameObject("/Parent")] = page.indirect_reference
-    page.pdf = writer
+        return DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
 
-    assert page._layout_mode_fonts() == fonts
-    assert caplog.messages == ["Detected cycle in /Parent hierarchy when retrieving fonts."]
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=300, height=100)
+    del page["/Resources"]
+    if page_font is not None:
+        page[NameObject("/Resources")] = create_font_resources(page_font)
+    if parent_font is not None:
+        page["/Parent"].get_object()[NameObject("/Resources")] = create_font_resources(parent_font)
+    content = DecodedStreamObject()
+    content.set_data(
+        b"BT /F1 10 Tf 1 0 0 1 10 50 Tm (iiii) Tj ET "
+        b"BT /F1 10 Tf 1 0 0 1 80 50 Tm (end) Tj ET"
+    )
+    page[NameObject("/Contents")] = writer._add_object(content)
+
+    buffer = BytesIO()
+    writer.write(buffer)
+    return PdfReader(buffer).pages[0]
+
+
+@pytest.mark.parametrize(
+    ("page_font", "parent_font", "expected"),
+    [
+        pytest.param("/Courier", "/Helvetica", "iiii" + " " * 10 + "end", id="page-resources-replace-parent"),
+        pytest.param(None, "/Helvetica", "iiii" + " " * 19 + "end", id="resources-inherited-from-parent"),
+    ],
+)
+def test_extract_text__layout_mode_inherited_resources(page_font, parent_font, expected) -> None:
+    """
+    Layout mode measures text with the fonts of the /Resources that apply to the page.
+
+    ISO 32000-2, 7.7.3.4: a page inherits /Resources from its nearest
+    ancestor only if it has none of its own, and inherited values are not
+    merged. "iiii" is 24 points wide in Courier and 8.88 in Helvetica, so the
+    gap to "end" shows which font was measured. A page that names /F1
+    Courier is measured with Courier even if its parent names /F1 Helvetica.
+    """
+    page = _create_page_with_inherited_font(page_font, parent_font)
+
+    assert page.extract_text(extraction_mode="layout") == expected
+    assert page.extract_text() == "iiii end"
+
+
+@pytest.mark.timeout(5)
+@pytest.mark.parametrize("extraction_mode", ["plain", "layout"])
+def test_extract_text__parent_cycle_without_resources(extraction_mode) -> None:
+    """
+    A /Parent cycle above a page without /Resources stops both extraction modes alike.
+
+    ISO 32000-2, 7.7.3.4: the /Resources of such a page are searched for
+    along its /Parent chain, which here never ends.
+    """
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=10, height=10)
+    del page["/Resources"]
+    grandparent = DictionaryObject()
+    parent = DictionaryObject({NameObject("/Parent"): writer._add_object(grandparent)})
+    page[NameObject("/Parent")] = writer._add_object(parent)
+    grandparent[NameObject("/Parent")] = page.indirect_reference
+
+    with pytest.raises(
+        LimitReachedError,
+        match=r"^Detected cycle in /Parent hierarchy when retrieving value for key '/Resources'\.$",
+    ):
+        page.extract_text(extraction_mode=extraction_mode)
 
 
 @pytest.mark.parametrize(
     ("key", "value", "expected_font_names", "expected_messages"),
     [
-        ("/Resources", NullObject(), [], ["Page resources are not a dictionary: NullObject"]),
+        ("/Resources", NullObject(), [], []),
         ("/Resources", NumberObject(1), [], ["Page resources are not a dictionary: 1"]),
         ("/Parent", NullObject(), ["/F1", "/F2", "/F3"], []),
         ("/Parent", NumberObject(1), ["/F1", "/F2", "/F3"], []),
@@ -1186,18 +1397,20 @@ def test_page_object__layout_mode_fonts__cyclic(caplog) -> None:
         "parent-not-a-dictionary",
     ],
 )
-def test_page_object__layout_mode_fonts__malformed_hierarchy(
+def test_create_fonts__malformed_hierarchy(
     key, value, expected_font_names, expected_messages, caplog
 ) -> None:
     writer = PdfWriter(clone_from=RESOURCE_ROOT / "crazyones.pdf")
     page = writer.pages[0]
     page[NameObject(key)] = value
 
-    assert list(page._layout_mode_fonts()) == expected_font_names
+    fonts = _create_fonts(_get_font_resources(_get_page_resources(page)))
+
+    assert list(fonts) == expected_font_names
     assert caplog.messages == expected_messages
 
 
-def test_page_object__layout_mode_fonts__malformed_font_resource() -> None:
+def test_create_fonts__malformed_font_resource() -> None:
     writer = PdfWriter(clone_from=RESOURCE_ROOT / "crazyones.pdf")
     page = writer.pages[0]
     page[NameObject("/Resources")] = DictionaryObject({
@@ -1213,7 +1426,7 @@ def test_page_object__layout_mode_fonts__malformed_font_resource() -> None:
         })
     })
 
-    fonts = page._layout_mode_fonts()
+    fonts = _create_fonts(_get_font_resources(_get_page_resources(page)))
     # The non-dictionary entry is skipped; the one with a missing name falls
     # back to "Unknown" so extraction keeps going rather than aborting.
     assert list(fonts) == ["/F1"]
@@ -1506,6 +1719,59 @@ def test_text_leading_is_not_scaled_by_font_size() -> None:
     assert text == "Line one\nLine two\nLine three"
 
 
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        # Helvetica at 12 pt: "AB" is 16.008 wide, "A B" is 19.344 wide and half a space is 1.668.
+        pytest.param(
+            b"BT 72 700 Td (A) Tj ET q 1 0 0 1 0 -50 cm Q BT 80.004 700 Td (B) Tj ET",
+            "AB",
+            id="current-transformation-matrix",
+        ),
+        pytest.param(
+            b"q 5 Tc Q BT 1 0 0 1 72 700 Tm (AB) Tj 1 0 0 1 93 700 Tm (C) Tj ET", "AB C", id="character-spacing"
+        ),
+        pytest.param(
+            b"q 5 Tw Q BT 1 0 0 1 72 700 Tm (A B) Tj 1 0 0 1 96 700 Tm (C) Tj ET", "A B C", id="word-spacing"
+        ),
+        pytest.param(
+            b"q 200 Tz Q BT 1 0 0 1 72 700 Tm (AB) Tj 1 0 0 1 93 700 Tm (C) Tj ET", "AB C", id="horizontal-scaling"
+        ),
+        pytest.param(b"14 TL q 0 TL Q BT 72 700 Td (A) Tj T* (B) Tj ET", "A\nB", id="leading"),
+    ],
+)
+def test_extract_text__restored_graphics_state(content: bytes, expected: str) -> None:
+    """
+    Text after a Q is placed with the graphics state from before the matching q.
+
+    ISO 32000-2:2020, 8.4.2 (graphics state stack) and 9.3.1 (text state parameters).
+    """
+    page = PdfReader(_page_with_helvetica(b"/F1 12 Tf " + content)).pages[0]
+    assert page.extract_text() == expected
+
+
+def test_extract_text__restored_font() -> None:
+    """
+    Text after a Q is shown in the font and font size from before the matching q.
+
+    ISO 32000-2:2020, 8.4.2 (graphics state stack) and 9.3.1 (text state parameters).
+    """
+    page = PdfReader(_page_with_helvetica(b"/F1 12 Tf q /F2 24 Tf Q BT 72 700 Td (A) Tj ET")).pages[0]
+    symbol = DictionaryObject()
+    symbol[NameObject("/Type")] = NameObject("/Font")
+    symbol[NameObject("/Subtype")] = NameObject("/Type1")
+    symbol[NameObject("/BaseFont")] = NameObject("/Symbol")
+    page["/Resources"]["/Font"][NameObject("/F2")] = symbol
+    shown = []
+
+    def visitor_text(text, cm, tm, font_resource, font_size) -> None:
+        if text.strip():
+            shown.append((text, font_resource["/BaseFont"], font_size))
+
+    page.extract_text(visitor_text=visitor_text)
+    assert shown == [("A", "/Helvetica", 12.0)]
+
+
 def test_line_breaks_with_scaled_current_matrix() -> None:
     """Tests for #2262: the line height has to be compared in the same space."""
     # The lines are 240 units apart in text space, which the CTM scales down to
@@ -1565,7 +1831,7 @@ def test_character_and_word_spacing_count_towards_the_advance(content: bytes, ex
         pytest.param(" ", 1250, id="space-added-for-a-tj-gap"),
     ],
 )
-def test_get_text_operands__advance(operand: bytes | str, expected: float) -> None:
+def test_measure_shown_string__advance(operand: bytes | str, expected: float) -> None:
     """
     A shown string moves the text position by its widths, Tc, Tw and Tz.
 
@@ -1575,9 +1841,7 @@ def test_get_text_operands__advance(operand: bytes | str, expected: float) -> No
     """
     font = Font(name="Test", encoding={65: "A", 32: " "}, character_map={}, character_widths={"default": 500})
 
-    _, _, advance = get_text_operands(
-        [operand], [1, 0, 0, 1, 0, 0], [1, 0, 0, 1, 0, 0], font, (0,), 10, 1, 2, 0.5
-    )
+    _, _, advance = measure_shown_string(operand, font, 10, 1, 2, 0.5)
 
     assert advance == expected
 
@@ -1861,7 +2125,7 @@ def test_simple_font_character_widths_with_differences_encoding() -> None:
 
     page = PdfReader(BytesIO(build())).pages[0]
     ops = iter(ContentStream(page["/Contents"].get_object(), page.pdf, "bytes").operations)
-    groups = text_show_operations(ops, page._layout_mode_fonts())
+    groups = text_show_operations(ops, _create_fonts(_get_font_resources(_get_page_resources(page))))
     advance = sum(g["displaced_tx"] - g["tx"] for g in groups)
     assert f"{advance:.1f}" == "25.2"
 

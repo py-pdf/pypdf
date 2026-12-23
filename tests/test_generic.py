@@ -860,11 +860,16 @@ def test_rectangleobject():
 
 def test_rectangleobject__accepts_an_array_object():
     """A /MediaBox read from a PDF arrives as an ArrayObject, not a tuple."""
-    ro = RectangleObject(ArrayObject([
+    coordinates = ArrayObject([
         NumberObject(0), NumberObject(0), NumberObject(612), NumberObject(792)
-    ]))
+    ])
+    ro = RectangleObject(coordinates)
 
     assert list(ro) == [0, 0, 612, 792]
+    assert ro.left is coordinates[0]
+    assert ro.bottom is coordinates[1]
+    assert ro.right is coordinates[2]
+    assert ro.top is coordinates[3]
 
 
 @pytest.mark.parametrize(

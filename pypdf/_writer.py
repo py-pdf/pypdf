@@ -1392,13 +1392,16 @@ class PdfWriter(PdfDocCommon):
         if self.incremental:
             object_ids = self._collect_incremental_clone_object_ids(reader)
             self._objects = [None] * (object_ids[-1] if object_ids else 0)
+            # Generation numbers only increase when an object number is reused,
+            # thus the highest one is the version the references point to.
+            # Iterating in ascending order lets the highest generation win.
+            generations = {
+                object_id: generation
+                for generation in sorted(reader.xref)
+                for object_id in reader.xref[generation]
+            }
             for object_id in object_ids:
-                # Generation numbers only increase when an object number is reused,
-                # thus the highest one is the version the references point to.
-                generation = max(
-                    (generation for generation, entries in reader.xref.items() if object_id in entries),
-                    default=0,
-                )
+                generation = generations.get(object_id, 0)
                 reader_object = reader.get_object(IndirectObject(object_id, generation, reader))
                 if reader_object is not None:
                     self._objects[object_id - 1] = reader_object.replicate(self)
@@ -1407,7 +1410,13 @@ class PdfWriter(PdfDocCommon):
         self._root_object = reader.root_object.clone(self)
         self._pages = self._root_object.raw_get("/Pages")
 
-        trailer_size = cast(int, reader.trailer["/Size"])
+        # /Size may be indirect, and a resolved value may still be a name, a
+        # string, a float or None (a dangling reference). The reader treats any
+        # non-integer /Size as 0, so do the same here rather than comparing
+        # against an object that cannot be compared with an integer.
+        trailer_size = reader.trailer.get("/Size", NumberObject(0)).get_object()
+        if not isinstance(trailer_size, int):
+            trailer_size = 0
         if len(self._objects) > trailer_size:
             if self.strict:
                 raise PdfReadError(
@@ -1950,7 +1959,9 @@ class PdfWriter(PdfDocCommon):
         return reachable
 
     def get_reference(self, obj: PdfObject) -> IndirectObject:
-        idnum = self._objects.index(obj) + 1
+        # Objects with the same content are equal, but only one of them is the object that was passed.
+        index = next((i for i, candidate in enumerate(self._objects) if candidate is obj), None)
+        idnum = (self._objects.index(obj) if index is None else index) + 1
         ref = IndirectObject(idnum, 0, self)
         assert ref.get_object() == obj
         return ref
@@ -3406,11 +3417,15 @@ class PdfWriter(PdfDocCommon):
                 f"{len(annots)} > {configuration.annotations_maximum_per_page}."
             )
         for an in annots:
-            ano = cast("DictionaryObject", an.get_object())
+            ano = an.get_object()
+            if not isinstance(ano, DictionaryObject):
+                # For example a reference to an object which does not exist.
+                continue
+            action = ano.get("/A", NullObject()).get_object()
             if (
                 ano.get("/Subtype") != "/Link"
-                or "/A" not in ano
-                or cast("DictionaryObject", ano["/A"])["/S"] != "/GoTo"  # type: ignore[comparison-overlap]
+                or not isinstance(action, DictionaryObject)
+                or action.get("/S") != "/GoTo"
                 or "/Dest" in ano
             ):
                 if (
