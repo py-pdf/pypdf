@@ -608,9 +608,8 @@ class BrotliDecode:
             remaining -= len(part)
             if remaining < 0:
                 raise LimitReachedError("Limit reached while decompressing.")
-        str_data = bytes(output)
 
-        return Predictor(decode_parms).decode(str_data)
+        return Predictor(decode_parms).decode(bytes(output))
 
     @staticmethod
     def encode(data: bytes, **kwargs: Any) -> bytes:
