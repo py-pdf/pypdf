@@ -298,6 +298,10 @@ def extract_inline_default(stream: StreamType) -> bytes:
             ):
                 stream.seek(saved_pos, 0)
                 continue
+            # Include the first non-whitespace byte in the lookahead. It may be
+            # the only binary byte before the real EI, or the slash of a name.
+            if tok3:
+                stream.seek(-1, 1)
             if is_followed_by_binary_data(stream):
                 # Inline image contains `EI ` sequence usually marking the end of it, but
                 # is followed by binary data which does not make sense for the actual end.
@@ -353,9 +357,12 @@ def is_followed_by_binary_data(stream: IO[bytes], length: int = 10) -> bool:
         return False
     if operator_end is None:
         # We probably are inside an operation.
-        operator_end = length
+        operator_end = len(data)
     operator_length = operator_end - operator_start
     operator = data[operator_start:operator_end]
+    if operator[0] >= 127:
+        # A PDF operator cannot start with a non-printable or high-bit byte.
+        return True
     if operator.startswith(b"/") and operator_length > 1:
         # Name object.
         return False

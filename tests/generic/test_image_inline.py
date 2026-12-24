@@ -164,6 +164,24 @@ def test_extract_inline_default_empty_image_data(following_operator: bytes) -> N
     assert stream.read(2) == b"EI"
 
 
+@pytest.mark.parametrize("suffix", [b"\xff", b"\x01", b"\x80", b"\x7f"])
+def test_extract_inline_default_checks_first_byte_after_ei(suffix: bytes) -> None:
+    # An apparent end marker in a Flate stream's checksum (#3468).
+    image_data = b"pixels\x00EI\n" + suffix + b"\n"
+    stream = BytesIO(image_data + b"EI Q")
+
+    assert extract_inline_default(stream) == image_data
+    assert stream.read() == b"EI Q"
+
+
+@pytest.mark.parametrize("operand", [b"/LongName", b"(\xff)", b"123.45", b"EMC"])
+def test_extract_inline_default_preserves_following_operand(operand: bytes) -> None:
+    stream = BytesIO(b"pixels\nEI " + operand + b"\n")
+
+    assert extract_inline_default(stream) == b"pixels\n"
+    assert stream.read() == b"EI " + operand + b"\n"
+
+
 def test_extract_inline_default_finds_ei_across_buffer_boundary() -> None:
     image_data = b"A" * (BUFFER_SIZE - 1) + b"\n"
     stream = BytesIO(image_data + b"EI\nQ")
