@@ -1414,6 +1414,34 @@ def test_lzwdecode__predictor(predictor, predicted):
     assert LZWDecode.decode(encoded, parameters) == b"\x0a\x14\x1e\x28\x32\x3c\x0b\x15\x1f\x29\x33\x3d"
 
 
+@pytest.mark.parametrize("early_change", [0, 1])
+def test_lzwdecode__early_change(early_change):
+    # 256 distinct bytes give enough codes to reach the first width change.
+    data = bytes(range(256))
+    encoded = LzwCodec(early_change=early_change).encode(data)
+    parameters = DictionaryObject({
+        NameObject("/EarlyChange"): NumberObject(early_change),
+    })
+
+    assert LZWDecode.decode(encoded, parameters) == data
+
+    # Without the entry, the default value of 1 applies.
+    decoded_without_parameters = LZWDecode.decode(encoded)
+    if early_change == 1:
+        assert decoded_without_parameters == data
+    else:
+        assert decoded_without_parameters != data
+
+
+def test_lzwdecode__invalid_early_change(caplog):
+    data = b"Hello, World!"
+    encoded = LzwCodec().encode(data)
+    parameters = DictionaryObject({NameObject("/EarlyChange"): NumberObject(2)})
+
+    assert LZWDecode.decode(encoded, parameters) == data
+    assert "Ignoring invalid /EarlyChange value: 2" in caplog.text
+
+
 @pytest.mark.timeout(10)  # Has been 20 seconds before.
 def test_flatedecode__decode_png_prediction__speed():
     columns = 4096
