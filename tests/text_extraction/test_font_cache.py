@@ -128,6 +128,33 @@ def test_font_cache__large_fonts_are_not_kept(monkeypatch: pytest.MonkeyPatch) -
     assert font_cache.get_font(font_dictionary) is not font
 
 
+def test_font_cache__closing_the_reader_releases_the_fonts() -> None:
+    """A closed reader does not keep the fonts of its pages in memory."""
+    reader = PdfReader(RESOURCE_ROOT / "pdflatex-outline.pdf")
+    reader.pages[0].extract_text()
+    assert reader._font_cache._fonts
+
+    reader.close()
+
+    assert not reader._font_cache._fonts
+
+
+def test_font_cache__size_includes_the_encoding() -> None:
+    """
+    The encoding of a font counts towards the size limit.
+
+    A simple font without /Widths and /ToUnicode has little else: its encoding
+    maps each of the 256 codes to a character (ISO 32000-2:2020, 9.6.5).
+    """
+    font_dictionary = _create_font_dictionary()
+    font_dictionary[NameObject("/BaseFont")] = NameObject("/Unknown")
+    font_cache = FontCache()
+    font = font_cache.get_font(font_dictionary)
+
+    assert len(font.encoding) == 256
+    assert font_cache._size >= 256
+
+
 def test_font_cache__least_recently_used_font_is_released_first(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     A font that was used recently is kept when the size limit is exceeded.
@@ -138,7 +165,7 @@ def test_font_cache__least_recently_used_font_is_released_first(monkeypatch: pyt
     first, second, third = (_create_font_dictionary() for _ in range(3))
     font_cache = FontCache()
     first_font = font_cache.get_font(first)
-    font_size = len(first_font.character_map) + len(first_font.character_widths)
+    font_size = font_cache._size
     second_font = font_cache.get_font(second)
     third_font = font_cache.get_font(third)
     font_cache.get_font(first)

@@ -399,8 +399,8 @@ class FontCache:
     Font from the cache is shared, so it must not be changed.
     """
 
-    # How many characters and widths the fonts kept for the next extraction
-    # may have in total; 1 million take about 120 MB.
+    # How many characters, widths and encoding entries the fonts kept for the
+    # next extraction may have in total; 1 million take at most about 160 MB.
     MAXIMUM_SIZE = 1_000_000
 
     def __init__(self) -> None:
@@ -414,8 +414,11 @@ class FontCache:
         entry = self._fonts.pop(id(font_dictionary), None)
         if entry is None:
             font = Font.from_font_resource(font_dictionary)
-            entry = (font_dictionary, font, len(font.character_map) + len(font.character_widths))
-            self._size += entry[2]
+            size = len(font.character_map) + len(font.character_widths)
+            if isinstance(font.encoding, dict):
+                size += len(font.encoding)
+            entry = (font_dictionary, font, size)
+            self._size += size
         self._fonts[id(font_dictionary)] = entry
         return entry[1]
 

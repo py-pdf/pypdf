@@ -246,6 +246,7 @@ class PdfReader(PdfDocCommon):
         self.xref = {}
         self.xref_free_entry = {}
         self.xref_objStm = {}
+        self._font_cache = FontCache()
 
     @property
     def root_object(self) -> DictionaryObject:
