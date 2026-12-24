@@ -51,6 +51,7 @@ from ._text_extraction import (
     _get_font_resources,
     _get_page_resources,
     _layout_mode,
+    get_font_cache,
 )
 from ._text_extraction._interpreter import TextExtractionContext, interpret_content
 from ._text_extraction._text_extractor import TextExtraction
@@ -1971,7 +1972,8 @@ class PageObject(DictionaryObject):
             known_ids=known_ids if known_ids is not None else set(),
             traversal_state=traversal_state if traversal_state is not None else _TraversalState(),
         )
-        interpret_content(obj, extractor, context, content_key)
+        with get_font_cache(pdf) as context.font_cache:
+            interpret_content(obj, extractor, context, content_key)
         return extractor.finish()
 
     def _layout_mode_text(
@@ -2008,7 +2010,8 @@ class PageObject(DictionaryObject):
                 closely adheres to the rendered layout in the source pdf.
 
         """
-        fonts = _create_fonts(_get_font_resources(_get_page_resources(self)))
+        with get_font_cache(self.pdf) as font_cache:
+            fonts = _create_fonts(_get_font_resources(_get_page_resources(self)), font_cache)
         if debug_path:  # pragma: no cover
             import json  # noqa: PLC0415
 
