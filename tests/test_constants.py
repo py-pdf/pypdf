@@ -1,10 +1,16 @@
 """Test the pypdf.constants module."""
 import re
-from typing import Callable
+from collections.abc import Callable
 
 import pytest
 
-from pypdf.constants import PDF_KEYS, GraphicsStateParameters, UserAccessPermissions
+from pypdf.constants import (
+    PDF_KEYS,
+    CatalogDictionary,
+    GraphicsStateParameters,
+    UserAccessPermissions,
+)
+from pypdf.errors import DeprecationError
 
 
 def test_slash_prefix():
@@ -17,8 +23,10 @@ def test_slash_prefix():
     - Contains alphanumeric characters (letters and digits)
     - The attribute name should be a case-insensitive match, with underscores removed
     """
-    pattern = re.compile(r"^\/[A-Z]+[a-zA-Z0-9]*$")
+    pattern = re.compile(r"^/[A-Z]+[a-zA-Z0-9]*$")
     for cls in PDF_KEYS:
+        if cls == CatalogDictionary:  # Deprecated
+            continue
         for attr in dir(cls):
             # Skip magic methods
             if attr.startswith("__") and attr.endswith("__"):
@@ -115,3 +123,31 @@ def test_user_access_permissions__all():
     assert all_int & UserAccessPermissions.PRINT == UserAccessPermissions.PRINT
     assert all_int & UserAccessPermissions.R7 == UserAccessPermissions.R7
     assert all_int & UserAccessPermissions.R31 == UserAccessPermissions.R31
+
+
+def test_catalog_dictionary():
+    with pytest.raises(
+        DeprecationError,
+        match=(
+            r"^CatalogDictionary is deprecated and was removed in pypdf 7\.0\.0\. "
+            r"Use CatalogAttributes instead\.$"
+        )
+    ):
+        assert isinstance(CatalogDictionary(), CatalogDictionary)
+
+    with pytest.raises(
+        DeprecationError,
+        match=(
+            r"^CatalogDictionary is deprecated and was removed in pypdf 7\.0\.0\. "
+            r"Use CatalogAttributes instead\.$"
+        )
+    ):
+        assert CatalogDictionary.TYPE == "/Type"
+
+    assert CatalogDictionary.__name__ == "CatalogDictionary"
+
+    with pytest.raises(
+        AttributeError,
+        match="type object 'CatalogDictionary' has no attribute 'INVALID'"
+    ):
+        assert CatalogDictionary.INVALID != "/INVALID"

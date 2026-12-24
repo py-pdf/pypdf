@@ -7,29 +7,65 @@ on:
   push:
     branches:
       - main
-    paths-ignore:
-      - '**/*.md'
-      - '**/*.rst'
   pull_request:
     branches:
       - main
-    paths-ignore:
-      - '**/*.md'
-      - '**/*.rst'
   workflow_dispatch:
 
+concurrency:
+  # Each push gets its own group: a newer push must not cancel the run of an older one,
+  # because the newer run skips the tests if it changes only documentation.
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
 jobs:
+  changes:
+    name: Check for changes beyond the documentation
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.check.outputs.code }}
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        fetch-depth: 2
+        persist-credentials: false
+    - name: Check whether only Markdown and reStructuredText files changed
+      id: check
+      # A pull request runs on its merge commit into the base branch, so HEAD^1 is the base.
+      # A push is compared with the commit the branch pointed to before it.
+      # Manual runs, and pushes whose previous commit cannot be fetched, always run the tests.
+      env:
+        BEFORE: ${{ github.event.before }}
+      run: |
+        base=
+        if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+          base=HEAD^1
+        elif [ "$GITHUB_EVENT_NAME" = "push" ] && git fetch --quiet --depth=1 origin "$BEFORE"; then
+          base="$BEFORE"
+        fi
+        if [ -n "$base" ] && files=$(git diff --name-only "$base" HEAD) && ! printf '%s\n' "$files" | grep -qvE '\.(md|rst)$'; then
+          echo "code=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "code=true" >> "$GITHUB_OUTPUT"
+        fi
+
   test_windows:
     name: pytest on windows
     runs-on: windows-latest
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     steps:
     - name: Checkout Code
-      uses: actions/checkout@v6
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         submodules: 'recursive'
+        persist-credentials: false
     - name: Cache Downloaded Files
       id: cache-downloaded-files-windows
-      uses: actions/cache@v5
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
       if: github.ref == 'refs/heads/main'
       with:
         path: '**/tests/pdf_cache/*'
@@ -39,7 +75,7 @@ jobs:
           cache-downloaded-files
         enableCrossOsArchive: true
     - name: Restore Downloaded Files
-      uses: actions/cache/restore@v5
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
       if: github.ref != 'refs/heads/main'
       with:
         path: '**/tests/pdf_cache/*'
@@ -49,7 +85,7 @@ jobs:
           cache-downloaded-files
         enableCrossOsArchive: true
     - name: Setup Python
-      uses: actions/setup-python@v6
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
       with:
         python-version: '3.x'
         allow-prereleases: true
@@ -75,14 +111,17 @@ jobs:
   test_macos:
     name: pytest on macOS
     runs-on: macos-latest
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     steps:
     - name: Checkout Code
-      uses: actions/checkout@v6
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         submodules: 'recursive'
+        persist-credentials: false
     - name: Cache Downloaded Files
       id: cache-downloaded-files-mac
-      uses: actions/cache@v5
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
       if: github.ref == 'refs/heads/main'
       with:
         path: '**/tests/pdf_cache/*'
@@ -91,7 +130,7 @@ jobs:
           cache-downloaded-files-main-
           cache-downloaded-files
     - name: Restore Downloaded Files
-      uses: actions/cache/restore@v5
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
       if: github.ref != 'refs/heads/main'
       with:
         path: '**/tests/pdf_cache/*'
@@ -100,7 +139,7 @@ jobs:
           cache-downloaded-files-main-
           cache-downloaded-files
     - name: Setup Python (3.11+)
-      uses: actions/setup-python@v6
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
       with:
         python-version: '3.x'
         allow-prereleases: true
@@ -128,15 +167,17 @@ jobs:
 
   tests:
     name: "pytest on ${{ matrix.python-version }} (crypto-lib: ${{ matrix.use-crypto-lib }})"
-    runs-on: ubuntu-24.04
+    runs-on: 'ubuntu-26.04'
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       matrix:
-        python-version: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14', 'pypy3.11']
+        python-version: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15', 'pypy3.12-v8.0.1']
         use-crypto-lib: ['cryptography']
         include:
-          - python-version: '3.9'
+          - python-version: '3.10'
             use-crypto-lib: 'pycryptodome'
-          - python-version: '3.9'
+          - python-version: '3.10'
             use-crypto-lib: 'none'
     steps:
     - name: Update APT packages
@@ -146,12 +187,13 @@ jobs:
       run:
         sudo apt-get install ghostscript jbig2dec poppler-utils
     - name: Checkout Code
-      uses: actions/checkout@v6
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         submodules: 'recursive'
+        persist-credentials: false
     - name: Cache Downloaded Files
       id: cache-downloaded-files
-      uses: actions/cache@v5
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
       if: github.ref == 'refs/heads/main'
       with:
         path: '**/tests/pdf_cache/*'
@@ -160,7 +202,7 @@ jobs:
           cache-downloaded-files-main-
           cache-downloaded-files
     - name: Restore Downloaded Files
-      uses: actions/cache/restore@v5
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
       if: github.ref != 'refs/heads/main'
       with:
         path: '**/tests/pdf_cache/*'
@@ -169,32 +211,31 @@ jobs:
           cache-downloaded-files-main-
           cache-downloaded-files
     - name: Setup Python
-      uses: actions/setup-python@v6
-      if: matrix.python-version == '3.9' || matrix.python-version == '3.10'
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+      if: matrix.python-version == '3.10'
       with:
         python-version: ${{ matrix.python-version }}
         cache: 'pip'
         cache-dependency-path: '**/requirements/ci.txt'
     - name: Setup Python (3.11+)
-      uses: actions/setup-python@v6
-      if: matrix.python-version != '3.9' && matrix.python-version != '3.10'
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+      if: matrix.python-version != '3.10'
       with:
         python-version: ${{ matrix.python-version }}
         allow-prereleases: true
         cache: 'pip'
         cache-dependency-path: '**/requirements/ci-3.11.txt'
-        check-latest: ${{ startsWith(matrix.python-version, 'pypy') }}
     - name: Upgrade pip
       run: |
         python -m pip install --upgrade pip
     - name: Install requirements (Python 3)
       run: |
         pip install -r requirements/ci.txt
-      if: matrix.python-version == '3.9' || matrix.python-version == '3.10'
+      if: matrix.python-version == '3.10'
     - name: Install requirements (Python 3.11+)
       run: |
         pip install -r requirements/ci-3.11.txt
-      if: matrix.python-version != '3.9' && matrix.python-version != '3.10'
+      if: matrix.python-version != '3.10'
     - name: Remove pycryptodome and cryptography
       run: |
         pip uninstall pycryptodome cryptography -y
@@ -226,7 +267,7 @@ jobs:
       run: mv .coverage ".coverage.$RANDOM"
       if: ${{ !startsWith(matrix.python-version, 'pypy') }}
     - name: Upload coverage data
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
       if: ${{ !startsWith(matrix.python-version, 'pypy') }}
       with:
         name: coverage-data.${{ matrix.python-version }}-${{ matrix.use-crypto-lib }}
@@ -236,14 +277,15 @@ jobs:
 
   codestyle:
     name: Check code style issues
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
     - name: Checkout Code
-      uses: actions/checkout@v6
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         submodules: 'recursive'
+        persist-credentials: false
     - name: Setup Python
-      uses: actions/setup-python@v6
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
       with:
         python-version: '3.x'
         cache: 'pip'
@@ -285,8 +327,10 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.x'
 
@@ -313,14 +357,16 @@ jobs:
     needs: tests
 
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.x'
 
       - run: python -m pip install --upgrade coverage[toml]
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           pattern: coverage-data*
           merge-multiple: true
@@ -340,7 +386,7 @@ jobs:
           python -m coverage combine
           python -m coverage xml
       - name: Upload Coverage to Codecov
-        uses: codecov/codecov-action@v6
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage.xml

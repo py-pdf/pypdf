@@ -2,35 +2,47 @@
 
 We strive to provide a library with secure defaults.
 
+## Dependencies
+
+pypdf relies on third-party dependencies for some functionality, which are
+installed via optional extras (see [installation](installation.md)). Our
+dependency declarations only use lower bounds. They mark the minimum version
+of the dependency which is required at the moment as far as we know. Users
+are expected to keep their dependencies up to date, especially when
+processing PDF documents from untrusted sources.
+
 ## Configuration
 
-### Filters
+### Global
 
-*pypdf* currently employs output size limits for some filters which are known to possibly have large compression ratios
-and other related issues.
+*pypdf* currently employs a set of global configuration values, whose descriptions and defaults are
+available at {py:class}`~pypdf._configuration.Configuration`. They internally rely on
+{py:mod}`contextvars`.
 
-The usual limit is at 75 MB of uncompressed data during decompression. If this is too low for your use case, and you are
-aware of the possible side effects, you can modify the following constants:
+```{testsetup}
+pypdf_test_setup("user/security", {
+    "example.pdf": "../resources/example.pdf",
+})
+```
 
-* `pypdf.filters.JBIG2_MAX_OUTPUT_LENGTH` for the *JBIG2Decode* filter (JBIG2 images)
-* `pypdf.filters.LZW_MAX_OUTPUT_LENGTH` for the maximum output length of the *LZWDecode* filter (LZW compression)
-* `pypdf.filters.RUN_LENGTH_MAX_OUTPUT_LENGTH` for the maximum output length of the *RunLengthDecode* filter (run-length compression)
-* `pypdf.filters.ZLIB_MAX_OUTPUT_LENGTH` for the maximum output length of the *FlateDecode* filter (zlib compression)
-* `pypdf.filters.ZLIB_MAX_RECOVERY_INPUT_LENGTH` for the number of bytes to attempt the recovery with for the *FlateDecode* filter.
-  It defaults to 5 MB due to the much more complex recovery approach.
+```{testcode}
+from pypdf import Configuration, PdfReader, apply_configuration, overwrite_configuration
 
-The following general stream length limits apply, defaulting to 75 MB as well:
+# Limit the values to the current scope.
+# The changed configuration value will be reset when exiting the context manager.
+with apply_configuration(maximum_declared_stream_length=10_000):
+    reader = PdfReader("example.pdf")
+    for page in reader.pages:
+        # Do something with the page.
+        pass
 
-* `pypdf.filters.MAX_DECLARED_STREAM_LENGTH` for the `/Length` field of streams.
-* `pypdf.filters.MAX_ARRAY_BASED_STREAM_OUTPUT_LENGTH` for the maximum allowed output length of array-based streams.
-
-For the *JBIG2Decode* filter, calling the external *jbig2dec* tool can be disabled by setting `pypdf.filters.JBIG2DEC_BINARY = None`.
-
-For the *FlateDecode* filter, the following additional limits apply:
-
-* `pypdf.filters.FLATE_MAX_BUFFER_SIZE` for the maximum buffer size to allocate for images, defaulting to 75 MB
-* `pypdf.filters.FLATE_MAX_COLUMNS` for the maximum number of columns, defaulting to 250 000
-* `pypdf.filters.FLATE_MAX_ROW_LENGTH` for the maximum row length, defaulting to 4 MB
+# Overwrite the values globally.
+overwrite_configuration(maximum_declared_stream_length=5_000)
+reader = PdfReader("example.pdf")
+for page in reader.pages:
+    # Do something with the page.
+    pass
+```
 
 ### Reading
 
@@ -38,6 +50,10 @@ For the *FlateDecode* filter, the following additional limits apply:
 
 * `root_object_recovery_limit` limits the number of objects to read before stopping with Root object recovery in
   non-strict mode. It defaults to 10 000. Setting it to `None` will fully disable this limit.
+* `xref_stream_maximum_entries` limits the number of entries allowed inside a stream-based cross-reference stream.
+  It defaults to 2 000 000.
+* `xref_rebuild_maximum_entries` limits the number of objects discovered while rebuilding a broken cross-reference
+  table, including object stream members. It defaults to 2 000 000.
 
 If you want to employ custom limits for the *PdfWriter* as well, the currently preferred way
 is to initialize it from the reader, id est something like

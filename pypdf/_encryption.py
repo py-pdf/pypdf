@@ -26,9 +26,12 @@
 # POSSIBILITY OF SUCH DAMAGE.
 import hashlib
 import secrets
+import stringprep
 import struct
+import unicodedata
+from dataclasses import dataclass
 from enum import Enum, IntEnum
-from typing import Any, Optional, Union, cast
+from typing import Any
 
 from pypdf._crypt_providers import (
     CryptAES,
@@ -44,11 +47,15 @@ from pypdf._crypt_providers import (
 )
 
 from ._utils import logger_warning
+from .errors import PdfReadError
 from .generic import (
     ArrayObject,
+    BooleanObject,
     ByteStringObject,
+    ContentStream,
     DictionaryObject,
     NameObject,
+    NullObject,
     NumberObject,
     PdfObject,
     StreamObject,
@@ -78,12 +85,15 @@ class CryptFilter:
         elif isinstance(obj, StreamObject):
             obj2 = StreamObject()
             obj2.update(obj)
-            obj2.set_data(self.stm_crypt.encrypt(obj._data))
-            for key, value in obj.items():  # Dont forget the Stream dict.
+            # ContentStream builds its bytes lazily from operations. Other streams
+            # must retain their encoded bytes and filters during encryption.
+            data = obj.get_data() if isinstance(obj, ContentStream) else obj._data
+            obj2.set_data(self.stm_crypt.encrypt(data))
+            for key, value in obj.items():  # Don't forget the Stream dict.
                 obj2[key] = self.encrypt_object(value)
             obj = obj2
         elif isinstance(obj, DictionaryObject):
-            obj2 = DictionaryObject()  # type: ignore
+            obj2 = DictionaryObject()  # type: ignore[assignment]
             for key, value in obj.items():
                 obj2[key] = self.encrypt_object(value)
             obj = obj2
@@ -97,7 +107,7 @@ class CryptFilter:
             obj = create_string_object(data)
         elif isinstance(obj, StreamObject):
             obj._data = self.stm_crypt.decrypt(obj._data, strict=strict)
-            for key, value in obj.items():  # Dont forget the Stream dict.
+            for key, value in obj.items():  # Don't forget the Stream dict.
                 obj[key] = self.decrypt_object(value, strict=strict)
         elif isinstance(obj, DictionaryObject):
             for key, value in obj.items():
@@ -118,16 +128,32 @@ def _padding(data: bytes) -> bytes:
     return (data + _PADDING)[:32]
 
 
+# Module-level constant for SASLprep prohibited character checks (RFC 4013 §2.3)
+_SASLPREP_PROHIBITED_CHECKS = (
+    (stringprep.in_table_c12, "non-ASCII space character"),
+    (stringprep.in_table_c21, "ASCII control character"),
+    (stringprep.in_table_c22, "non-ASCII control character"),
+    (stringprep.in_table_c3, "private use character"),
+    (stringprep.in_table_c4, "non-character code point"),
+    (stringprep.in_table_c5, "surrogate code point"),
+    (stringprep.in_table_c6, "inappropriate for plain text"),
+    (stringprep.in_table_c7, "inappropriate for canonical representation"),
+    (stringprep.in_table_c8, "change display properties/deprecated"),
+    (stringprep.in_table_c9, "tagging character"),
+    (stringprep.in_table_a1, "unassigned code point"),
+)
+
+
 class AlgV4:
     @staticmethod
     def compute_key(
         password: bytes,
-        rev: int,
+        revision: int,
         key_size: int,
-        o_entry: bytes,
-        P: int,
+        owner_password_entry: bytes,
+        permissions: int,
         id1_entry: bytes,
-        metadata_encrypted: bool,
+        encrypt_metadata: bool,
     ) -> bytes:
         """
         Algorithm 2: Computing an encryption key.
@@ -144,7 +170,6 @@ class AlgV4:
            of the password string. If the password string is empty
            (zero-length), meaning there is no user password,
            substitute the entire padding string in its place.
-
         b) Initialize the MD5 hash function and pass the result of step (a)
            as input to this function.
         c) Pass the value of the encryption dictionary’s O entry to the
@@ -175,16 +200,16 @@ class AlgV4:
 
         Args:
             password: The encryption secret as a bytes-string
-            rev: The encryption revision (see PDF standard)
-            key_size: The size of the key in bytes
-            o_entry: The owner entry
-            P: A set of flags specifying which operations shall be permitted
+            revision: The encryption revision (see PDF standard)
+            key_size: The size of the key in bits
+            owner_password_entry: The owner entry
+            permissions: A set of flags specifying which operations shall be permitted
                 when the document is opened with user access. If bit 2 is set to 1,
                 all other bits are ignored and all operations are permitted.
                 If bit 2 is set to 0, permission for operations are based on the
                 values of the remaining flags defined in Table 24.
             id1_entry:
-            metadata_encrypted: A boolean indicating if the metadata is encrypted.
+            encrypt_metadata: A boolean indicating if the metadata is encrypted.
 
         Returns:
             The u_hash digest of length key_size
@@ -192,20 +217,20 @@ class AlgV4:
         """
         a = _padding(password)
         u_hash = hashlib.md5(a)
-        u_hash.update(o_entry)
-        u_hash.update(struct.pack("<I", P))
+        u_hash.update(owner_password_entry)
+        u_hash.update(struct.pack("<I", permissions))
         u_hash.update(id1_entry)
-        if rev >= 4 and not metadata_encrypted:
+        if revision >= 4 and not encrypt_metadata:
             u_hash.update(b"\xff\xff\xff\xff")
         u_hash_digest = u_hash.digest()
         length = key_size // 8
-        if rev >= 3:
+        if revision >= 3:
             for _ in range(50):
                 u_hash_digest = hashlib.md5(u_hash_digest[:length]).digest()
         return u_hash_digest[:length]
 
     @staticmethod
-    def compute_O_value_key(owner_password: bytes, rev: int, key_size: int) -> bytes:
+    def compute_owner_password_value_key(owner_password: bytes, revision: int, key_size: int) -> bytes:
         """
         Algorithm 3: Computing the encryption dictionary’s O (owner password) value.
 
@@ -239,8 +264,8 @@ class AlgV4:
 
         Args:
             owner_password:
-            rev: The encryption revision (see PDF standard)
-            key_size: The size of the key in bytes
+            revision: The encryption revision (see PDF standard)
+            key_size: The size of the key in bits
 
         Returns:
             The RC4 key
@@ -249,21 +274,21 @@ class AlgV4:
         a = _padding(owner_password)
         o_hash_digest = hashlib.md5(a).digest()
 
-        if rev >= 3:
+        if revision >= 3:
             for _ in range(50):
                 o_hash_digest = hashlib.md5(o_hash_digest).digest()
 
         return o_hash_digest[: key_size // 8]
 
     @staticmethod
-    def compute_O_value(rc4_key: bytes, user_password: bytes, rev: int) -> bytes:
+    def compute_owner_password_value(rc4_key: bytes, user_password: bytes, revision: int) -> bytes:
         """
-        See :func:`compute_O_value_key`.
+        See :func:`compute_owner_password_value_key`.
 
         Args:
             rc4_key:
             user_password:
-            rev: The encryption revision (see PDF standard)
+            revision: The encryption revision (see PDF standard)
 
         Returns:
             The RC4 encrypted
@@ -271,14 +296,14 @@ class AlgV4:
         """
         a = _padding(user_password)
         rc4_enc = rc4_encrypt(rc4_key, a)
-        if rev >= 3:
+        if revision >= 3:
             for i in range(1, 20):
                 key = bytes(x ^ i for x in rc4_key)
                 rc4_enc = rc4_encrypt(key, rc4_enc)
         return rc4_enc
 
     @staticmethod
-    def compute_U_value(key: bytes, rev: int, id1_entry: bytes) -> bytes:
+    def compute_user_password_value(key: bytes, revision: int, id1_entry: bytes) -> bytes:
         """
         Algorithm 4: Computing the encryption dictionary’s U (user password) value.
 
@@ -294,14 +319,14 @@ class AlgV4:
 
         Args:
             key:
-            rev: The encryption revision (see PDF standard)
+            revision: The encryption revision (see PDF standard)
             id1_entry:
 
         Returns:
             The value
 
         """
-        if rev <= 2:
+        if revision <= 2:
             return rc4_encrypt(key, _PADDING)
 
         """
@@ -340,13 +365,13 @@ class AlgV4:
     @staticmethod
     def verify_user_password(
         user_password: bytes,
-        rev: int,
+        revision: int,
         key_size: int,
-        o_entry: bytes,
-        u_entry: bytes,
-        P: int,
+        owner_password_entry: bytes,
+        user_password_entry: bytes,
+        permissions: int,
         id1_entry: bytes,
-        metadata_encrypted: bool,
+        encrypt_metadata: bool,
     ) -> bytes:
         """
         Algorithm 6: Authenticating the user password.
@@ -369,43 +394,43 @@ class AlgV4:
 
         Args:
             user_password: The user password as a bytes stream
-            rev: The encryption revision (see PDF standard)
-            key_size: The size of the key in bytes
-            o_entry: The owner entry
-            u_entry: The user entry
-            P: A set of flags specifying which operations shall be permitted
+            revision: The encryption revision (see PDF standard)
+            key_size: The size of the key in bits
+            owner_password_entry: The owner entry
+            user_password_entry: The user entry
+            permissions: A set of flags specifying which operations shall be permitted
                 when the document is opened with user access. If bit 2 is set to 1,
                 all other bits are ignored and all operations are permitted.
                 If bit 2 is set to 0, permission for operations are based on the
                 values of the remaining flags defined in Table 24.
             id1_entry:
-            metadata_encrypted: A boolean indicating if the metadata is encrypted.
+            encrypt_metadata: A boolean indicating if the metadata is encrypted.
 
         Returns:
             The key
 
         """
         key = AlgV4.compute_key(
-            user_password, rev, key_size, o_entry, P, id1_entry, metadata_encrypted
+            user_password, revision, key_size, owner_password_entry, permissions, id1_entry, encrypt_metadata
         )
-        u_value = AlgV4.compute_U_value(key, rev, id1_entry)
-        if rev >= 3:
-            u_value = u_value[:16]
-            u_entry = u_entry[:16]
-        if u_value != u_entry:
+        user_password_value = AlgV4.compute_user_password_value(key, revision, id1_entry)
+        if revision >= 3:
+            user_password_value = user_password_value[:16]
+            user_password_entry = user_password_entry[:16]
+        if user_password_value != user_password_entry:
             key = b""
         return key
 
     @staticmethod
     def verify_owner_password(
         owner_password: bytes,
-        rev: int,
+        revision: int,
         key_size: int,
-        o_entry: bytes,
-        u_entry: bytes,
-        P: int,
+        owner_password_entry: bytes,
+        user_password_entry: bytes,
+        permissions: int,
         id1_entry: bytes,
-        metadata_encrypted: bool,
+        encrypt_metadata: bool,
     ) -> bytes:
         """
         Algorithm 7: Authenticating the owner password.
@@ -432,47 +457,51 @@ class AlgV4:
 
         Args:
             owner_password:
-            rev: The encryption revision (see PDF standard)
-            key_size: The size of the key in bytes
-            o_entry: The owner entry
-            u_entry: The user entry
-            P: A set of flags specifying which operations shall be permitted
+            revision: The encryption revision (see PDF standard)
+            key_size: The size of the key in bits
+            owner_password_entry: The owner entry
+            user_password_entry: The user entry
+            permissions: A set of flags specifying which operations shall be permitted
                 when the document is opened with user access. If bit 2 is set to 1,
                 all other bits are ignored and all operations are permitted.
                 If bit 2 is set to 0, permission for operations are based on the
                 values of the remaining flags defined in Table 24.
             id1_entry:
-            metadata_encrypted: A boolean indicating if the metadata is encrypted.
+            encrypt_metadata: A boolean indicating if the metadata is encrypted.
 
         Returns:
             bytes
 
         """
-        rc4_key = AlgV4.compute_O_value_key(owner_password, rev, key_size)
+        rc4_key = AlgV4.compute_owner_password_value_key(owner_password, revision, key_size)
 
-        if rev <= 2:
-            user_password = rc4_decrypt(rc4_key, o_entry)
+        if revision <= 2:
+            user_password = rc4_decrypt(rc4_key, owner_password_entry)
         else:
-            user_password = o_entry
+            user_password = owner_password_entry
             for i in range(19, -1, -1):
                 key = bytes(x ^ i for x in rc4_key)
                 user_password = rc4_decrypt(key, user_password)
         return AlgV4.verify_user_password(
             user_password,
-            rev,
+            revision,
             key_size,
-            o_entry,
-            u_entry,
-            P,
+            owner_password_entry,
+            user_password_entry,
+            permissions,
             id1_entry,
-            metadata_encrypted,
+            encrypt_metadata,
         )
 
 
 class AlgV5:
     @staticmethod
     def verify_owner_password(
-        R: int, password: bytes, o_value: bytes, oe_value: bytes, u_value: bytes
+        revision: int,
+        password: bytes,
+        owner_password_value: bytes,
+        owner_encryption_value: bytes,
+        user_password_value: bytes,
     ) -> bytes:
         """
         Algorithm 3.2a Computing an encryption key.
@@ -517,14 +546,14 @@ class AlgV5:
            They should match the value in the P key.
 
         Args:
-            R: A number specifying which revision of the standard security
+            revision: A number specifying which revision of the standard security
                 handler shall be used to interpret this dictionary
             password: The owner password
-            o_value: A 32-byte string, based on both the owner and user passwords,
+            owner_password_value: A 32-byte string, based on both the owner and user passwords,
                 that shall be used in computing the encryption key and in
                 determining whether a valid owner password was entered
-            oe_value:
-            u_value: A 32-byte string, based on the user password, that shall be
+            owner_encryption_value:
+            user_password_value: A 32-byte string, based on the user password, that shall be
                 used in determining whether to prompt the user for a password and,
                 if so, whether a valid user or owner password was entered.
 
@@ -534,46 +563,46 @@ class AlgV5:
         """
         password = password[:127]
         if (
-            AlgV5.calculate_hash(R, password, o_value[32:40], u_value[:48])
-            != o_value[:32]
+            AlgV5.calculate_hash(revision, password, owner_password_value[32:40], user_password_value[:48])
+            != owner_password_value[:32]
         ):
             return b""
         iv = bytes(0 for _ in range(16))
-        tmp_key = AlgV5.calculate_hash(R, password, o_value[40:48], u_value[:48])
-        return aes_cbc_decrypt(tmp_key, iv, oe_value)
+        tmp_key = AlgV5.calculate_hash(revision, password, owner_password_value[40:48], user_password_value[:48])
+        return aes_cbc_decrypt(tmp_key, iv, owner_encryption_value)
 
     @staticmethod
     def verify_user_password(
-        R: int, password: bytes, u_value: bytes, ue_value: bytes
+        revision: int, password: bytes, user_password_value: bytes, user_encryption_value: bytes
     ) -> bytes:
         """
         See :func:`verify_owner_password`.
 
         Args:
-            R: A number specifying which revision of the standard security
+            revision: A number specifying which revision of the standard security
                 handler shall be used to interpret this dictionary
             password: The user password
-            u_value: A 32-byte string, based on the user password, that shall be
+            user_password_value: A 32-byte string, based on the user password, that shall be
                 used in determining whether to prompt the user for a password
                 and, if so, whether a valid user or owner password was entered.
-            ue_value:
+            user_encryption_value:
 
         Returns:
             bytes
 
         """
         password = password[:127]
-        if AlgV5.calculate_hash(R, password, u_value[32:40], b"") != u_value[:32]:
+        if AlgV5.calculate_hash(revision, password, user_password_value[32:40], b"") != user_password_value[:32]:
             return b""
         iv = bytes(0 for _ in range(16))
-        tmp_key = AlgV5.calculate_hash(R, password, u_value[40:48], b"")
-        return aes_cbc_decrypt(tmp_key, iv, ue_value)
+        tmp_key = AlgV5.calculate_hash(revision, password, user_password_value[40:48], b"")
+        return aes_cbc_decrypt(tmp_key, iv, user_encryption_value)
 
     @staticmethod
-    def calculate_hash(R: int, password: bytes, salt: bytes, udata: bytes) -> bytes:
+    def calculate_hash(revision: int, password: bytes, salt: bytes, udata: bytes) -> bytes:
         # https://github.com/qpdf/qpdf/blob/main/libqpdf/QPDF_encryption.cc
         k = hashlib.sha256(password + salt + udata).digest()
-        if R < 6:
+        if revision < 6:
             return k
         count = 0
         while True:
@@ -592,55 +621,57 @@ class AlgV5:
 
     @staticmethod
     def verify_perms(
-        key: bytes, perms: bytes, p: int, metadata_encrypted: bool
+        key: bytes, permissions_value: bytes, permissions: int, encrypt_metadata: bool
     ) -> bool:
         """
-        See :func:`verify_owner_password` and :func:`compute_perms_value`.
+        See :func:`verify_owner_password` and :func:`compute_permissions_value`.
 
         Args:
             key: The owner password
-            perms:
-            p: A set of flags specifying which operations shall be permitted
+            permissions_value:
+            permissions: A set of flags specifying which operations shall be permitted
                 when the document is opened with user access.
                 If bit 2 is set to 1, all other bits are ignored and all
                 operations are permitted.
                 If bit 2 is set to 0, permission for operations are based on
                 the values of the remaining flags defined in Table 24.
-            metadata_encrypted:
+            encrypt_metadata:
 
         Returns:
             A boolean
 
         """
-        b8 = b"T" if metadata_encrypted else b"F"
-        p1 = struct.pack("<I", p) + b"\xff\xff\xff\xff" + b8 + b"adb"
-        p2 = aes_ecb_decrypt(key, perms)
+        b8 = b"T" if encrypt_metadata else b"F"
+        p1 = struct.pack("<I", permissions) + b"\xff\xff\xff\xff" + b8 + b"adb"
+        p2 = aes_ecb_decrypt(key, permissions_value)
         return p1 == p2[:12]
 
     @staticmethod
     def generate_values(
-        R: int,
+        revision: int,
         user_password: bytes,
         owner_password: bytes,
         key: bytes,
-        p: int,
-        metadata_encrypted: bool,
+        permissions: int,
+        encrypt_metadata: bool,
     ) -> dict[Any, Any]:
         user_password = user_password[:127]
         owner_password = owner_password[:127]
-        u_value, ue_value = AlgV5.compute_U_value(R, user_password, key)
-        o_value, oe_value = AlgV5.compute_O_value(R, owner_password, key, u_value)
-        perms = AlgV5.compute_Perms_value(key, p, metadata_encrypted)
+        user_password_value, user_encryption_value = AlgV5.compute_user_password_value(revision, user_password, key)
+        owner_password_value, owner_encryption_value = AlgV5.compute_owner_password_value(
+            revision, owner_password, key, user_password_value
+        )
+        permissions_value = AlgV5.compute_permissions_value(key, permissions, encrypt_metadata)
         return {
-            "/U": u_value,
-            "/UE": ue_value,
-            "/O": o_value,
-            "/OE": oe_value,
-            "/Perms": perms,
+            "/U": user_password_value,
+            "/UE": user_encryption_value,
+            "/O": owner_password_value,
+            "/OE": owner_encryption_value,
+            "/Perms": permissions_value,
         }
 
     @staticmethod
-    def compute_U_value(R: int, password: bytes, key: bytes) -> tuple[bytes, bytes]:
+    def compute_user_password_value(revision: int, password: bytes, key: bytes) -> tuple[bytes, bytes]:
         """
         Algorithm 3.8 Computing the encryption dictionary’s U (user password)
         and UE (user encryption key) values.
@@ -658,7 +689,7 @@ class AlgV5:
            as the UE key.
 
         Args:
-            R:
+            revision:
             password:
             key:
 
@@ -669,16 +700,16 @@ class AlgV5:
         random_bytes = secrets.token_bytes(16)
         val_salt = random_bytes[:8]
         key_salt = random_bytes[8:]
-        u_value = AlgV5.calculate_hash(R, password, val_salt, b"") + val_salt + key_salt
+        user_password_value = AlgV5.calculate_hash(revision, password, val_salt, b"") + val_salt + key_salt
 
-        tmp_key = AlgV5.calculate_hash(R, password, key_salt, b"")
+        tmp_key = AlgV5.calculate_hash(revision, password, key_salt, b"")
         iv = bytes(0 for _ in range(16))
-        ue_value = aes_cbc_encrypt(tmp_key, iv, key)
-        return u_value, ue_value
+        user_encryption_value = aes_cbc_encrypt(tmp_key, iv, key)
+        return user_password_value, user_encryption_value
 
     @staticmethod
-    def compute_O_value(
-        R: int, password: bytes, key: bytes, u_value: bytes
+    def compute_owner_password_value(
+        revision: int, password: bytes, key: bytes, user_password_value: bytes
     ) -> tuple[bytes, bytes]:
         """
         Algorithm 3.9 Computing the encryption dictionary’s O (owner password)
@@ -700,10 +731,10 @@ class AlgV5:
            The resulting 32-byte string is stored as the OE key.
 
         Args:
-            R:
+            revision:
             password:
             key:
-            u_value: A 32-byte string, based on the user password, that shall be
+            user_password_value: A 32-byte string, based on the user password, that shall be
                 used in determining whether to prompt the user for a password
                 and, if so, whether a valid user or owner password was entered.
 
@@ -714,16 +745,16 @@ class AlgV5:
         random_bytes = secrets.token_bytes(16)
         val_salt = random_bytes[:8]
         key_salt = random_bytes[8:]
-        o_value = (
-            AlgV5.calculate_hash(R, password, val_salt, u_value) + val_salt + key_salt
+        owner_password_value = (
+            AlgV5.calculate_hash(revision, password, val_salt, user_password_value) + val_salt + key_salt
         )
-        tmp_key = AlgV5.calculate_hash(R, password, key_salt, u_value[:48])
+        tmp_key = AlgV5.calculate_hash(revision, password, key_salt, user_password_value[:48])
         iv = bytes(0 for _ in range(16))
-        oe_value = aes_cbc_encrypt(tmp_key, iv, key)
-        return o_value, oe_value
+        owner_encryption_value = aes_cbc_encrypt(tmp_key, iv, key)
+        return owner_password_value, owner_encryption_value
 
     @staticmethod
-    def compute_Perms_value(key: bytes, p: int, metadata_encrypted: bool) -> bytes:
+    def compute_permissions_value(key: bytes, permissions: int, encrypt_metadata: bool) -> bytes:
         """
         Algorithm 3.10 Computing the encryption dictionary’s Perms
         (permissions) value.
@@ -744,20 +775,20 @@ class AlgV5:
 
         Args:
             key:
-            p: A set of flags specifying which operations shall be permitted
+            permissions: A set of flags specifying which operations shall be permitted
                 when the document is opened with user access. If bit 2 is set to 1,
                 all other bits are ignored and all operations are permitted.
                 If bit 2 is set to 0, permission for operations are based on the
                 values of the remaining flags defined in Table 24.
-            metadata_encrypted: A boolean indicating if the metadata is encrypted.
+            encrypt_metadata: A boolean indicating if the metadata is encrypted.
 
         Returns:
             The perms value
 
         """
-        b8 = b"T" if metadata_encrypted else b"F"
+        b8 = b"T" if encrypt_metadata else b"F"
         rr = secrets.token_bytes(4)
-        data = struct.pack("<I", p) + b"\xff\xff\xff\xff" + b8 + b"adb" + rr
+        data = struct.pack("<I", permissions) + b"\xff\xff\xff\xff" + b8 + b"adb" + rr
         return aes_ecb_encrypt(key, data)
 
 
@@ -767,7 +798,74 @@ class PasswordType(IntEnum):
     OWNER_PASSWORD = 2
 
 
-class EncryptAlgorithm(tuple, Enum):  # type: ignore # noqa: SLOT001
+def _saslprep(password: str) -> str:
+    """
+    Apply the SASLprep profile (RFC 4013) of stringprep (RFC 3454).
+
+    This normalizes Unicode passwords for PDF 2.0 (AES-256, revision 5/6)
+    encryption as required by the PDF specification.
+
+    Args:
+        password: The Unicode password string to normalize.
+
+    Returns:
+        The SASLprep-normalized string.
+
+    Raises:
+        ValueError: If the password contains prohibited characters
+            or fails the bidirectional character check.
+
+    """
+    # Mapping (RFC 4013 §2.1)
+    #    - Map characters in table B.1 to nothing
+    #    - Map characters in table C.1.2 (non-ASCII spaces) to U+0020 (SPACE)
+    mapped: list[str] = []
+    for character in password:
+        if stringprep.in_table_b1(character):
+            continue  # map to nothing
+        if stringprep.in_table_c12(character):
+            mapped.append(" ")  # map to SPACE
+        else:
+            mapped.append(character)
+    password = "".join(mapped)
+
+    # Normalization (RFC 4013 §2.2) — Unicode NFKC
+    password = unicodedata.normalize("NFKC", password)
+
+    for character in password:
+        for check, description in _SASLPREP_PROHIBITED_CHECKS:
+            if check(character):
+                raise ValueError(
+                    f"SASLprep: {description} U+{ord(character):04X}"
+                )
+
+    # Bidirectional check (RFC 4013 §2.4, RFC 3454 §6)
+    has_r_and_al = False
+    has_l = False
+    for character in password:
+        if stringprep.in_table_d1(character):
+            has_r_and_al = True
+        if stringprep.in_table_d2(character):
+            has_l = True
+
+    if has_r_and_al:
+        if has_l:
+            raise ValueError(
+                "SASLprep: string with RandALCat characters must not "
+                "contain LCat characters"
+            )
+        if not stringprep.in_table_d1(password[0]) or not stringprep.in_table_d1(
+            password[-1]
+        ):
+            raise ValueError(
+                "SASLprep: string with RandALCat characters must start "
+                "and end with RandALCat characters"
+            )
+
+    return password
+
+
+class EncryptAlgorithm(tuple, Enum):  # type: ignore[type-arg] # noqa: SLOT001
     # V, R, Length
     RC4_40 = (1, 2, 40)
     RC4_128 = (2, 3, 128)
@@ -776,12 +874,40 @@ class EncryptAlgorithm(tuple, Enum):  # type: ignore # noqa: SLOT001
     AES_256 = (5, 6, 256)
 
 
+@dataclass
 class EncryptionValues:
-    O: bytes  # noqa: E741
-    U: bytes
-    OE: bytes
-    UE: bytes
-    Perms: bytes
+    owner_password_value: bytes = b""  # /O
+    user_password_value: bytes = b""  # /U
+    owner_encryption_value: bytes = b""  # /OE
+    user_encryption_value: bytes = b""  # /UE
+    permissions_value: bytes = b""  # /Perms
+
+
+def _get_entry(
+    dictionary: DictionaryObject,
+    key: str,
+    *,
+    expected_types: tuple[type, ...],
+    type_name: str,
+    default: Any | None = None,
+    required: bool = False,
+) -> Any:
+    """Fetch an entry of the encryption dictionary, treating null as absent."""
+    value = dictionary.get(key, NullObject()).get_object()
+    if isinstance(value, NullObject):
+        if required:
+            raise PdfReadError(f"{key} entry of the encryption dictionary is missing")
+        return default
+    if not isinstance(value, expected_types):
+        raise PdfReadError(f"{key} entry of the encryption dictionary is not a {type_name}")
+    return value
+
+
+def _get_crypt_filter(filters: DictionaryObject, name: str) -> DictionaryObject:
+    crypt_filter = filters.get(name, NullObject()).get_object()
+    if not isinstance(crypt_filter, DictionaryObject):
+        raise PdfReadError(f"Crypt filter {name} is missing from /CF or not a dictionary")
+    return crypt_filter
 
 
 class Encryption:
@@ -789,20 +915,20 @@ class Encryption:
     Collects and manages parameters for PDF document encryption and decryption.
 
     Args:
-        V: A code specifying the algorithm to be used in encrypting and
+        version: A code specifying the algorithm to be used in encrypting and
            decrypting the document.
-        R: The revision of the standard security handler.
-        Length: The length of the encryption key in bits.
-        P: A set of flags specifying which operations shall be permitted
+        revision: The revision of the standard security handler.
+        key_size: The length of the encryption key in bits.
+        permissions: A set of flags specifying which operations shall be permitted
            when the document is opened with user access
         entry: The encryption dictionary object.
-        EncryptMetadata: Whether to encrypt metadata in the document.
+        encrypt_metadata: Whether to encrypt metadata in the document.
         first_id_entry: The first 16 bytes of the file's original ID.
-        StmF: The name of the crypt filter that shall be used by default
+        stream_filter: The name of the crypt filter that shall be used by default
               when decrypting streams.
-        StrF: The name of the crypt filter that shall be used when decrypting
+        string_filter: The name of the crypt filter that shall be used when decrypting
               all strings in the document.
-        EFF: The name of the crypt filter that shall be used when
+        embedded_file_filter: The name of the crypt filter that shall be used when
              encrypting embedded file streams that do not have their own
              crypt filter specifier.
         values: Additional encryption parameters.
@@ -811,33 +937,32 @@ class Encryption:
 
     def __init__(
         self,
-        V: int,
-        R: int,
-        Length: int,
-        P: int,
+        version: int,
+        revision: int,
+        key_size: int,
+        permissions: int,
         entry: DictionaryObject,
-        EncryptMetadata: bool,
+        encrypt_metadata: bool,
         first_id_entry: bytes,
-        StmF: str,
-        StrF: str,
-        EFF: str,
-        values: Optional[EncryptionValues],
+        stream_filter: str,
+        string_filter: str,
+        embedded_file_filter: str,
+        values: EncryptionValues | None,
     ) -> None:
         # §7.6.2, entries common to all encryption dictionaries
-        # use same name as keys of encryption dictionaries entries
-        self.V = V
-        self.R = R
-        self.Length = Length  # key_size
-        self.P = (P + 0x100000000) % 0x100000000  # maybe P < 0
-        self.EncryptMetadata = EncryptMetadata
+        self.version = version  # /V
+        self.revision = revision  # /R
+        self.key_size = key_size  # /Length, in bits
+        self.permissions = (permissions + 0x100000000) % 0x100000000  # /P, maybe < 0
+        self.encrypt_metadata = encrypt_metadata  # /EncryptMetadata
         self.id1_entry = first_id_entry
-        self.StmF = StmF
-        self.StrF = StrF
-        self.EFF = EFF
+        self.stream_filter = stream_filter  # /StmF
+        self.string_filter = string_filter  # /StrF
+        self.embedded_file_filter = embedded_file_filter  # /EFF
         self.values: EncryptionValues = values or EncryptionValues()
 
         self._password_type = PasswordType.NOT_DECRYPTED
-        self._key: Optional[bytes] = None
+        self._key: bytes | None = None
         self._are_permissions_valid: bool = True
 
     def is_decrypted(self) -> bool:
@@ -916,15 +1041,15 @@ class Encryption:
            that is stored as the first 16 bytes of the encrypted stream or string.
            The output is the encrypted data to be stored in the PDF file.
         """
-        pack1 = struct.pack("<i", idnum)[:3]
-        pack2 = struct.pack("<i", generation)[:2]
+        pack1 = (idnum & 0xFFFFFF).to_bytes(3, "little")
+        pack2 = (generation & 0xFFFF).to_bytes(2, "little")
 
         assert self._key
         key = self._key
 
         # Algorithm 1 (V <= 4): MD5 key derivation. Algorithm 3.1a (V >= 5): key used directly.
-        if self.V <= 4:
-            n = 5 if self.V == 1 else self.Length // 8
+        if self.version <= 4:
+            n = 5 if self.version == 1 else self.key_size // 8
             key_data = key[:n] + pack1 + pack2
             key_hash = hashlib.md5(key_data)
             rc4_key = key_hash.digest()[: min(n + 5, 16)]
@@ -939,11 +1064,13 @@ class Encryption:
         # for AES-256
         aes256_key = key
 
-        stm_crypt = self._get_crypt(self.StmF, rc4_key, aes128_key, aes256_key)
-        str_crypt = self._get_crypt(self.StrF, rc4_key, aes128_key, aes256_key)
-        ef_crypt = self._get_crypt(self.EFF, rc4_key, aes128_key, aes256_key)
+        # Streams, strings and embedded files usually share one crypt filter; set up each method once.
+        crypts: dict[str, CryptBase] = {}
+        for method in (self.stream_filter, self.string_filter, self.embedded_file_filter):
+            if method not in crypts:
+                crypts[method] = self._get_crypt(method, rc4_key, aes128_key, aes256_key)
 
-        return CryptFilter(stm_crypt, str_crypt, ef_crypt)
+        return CryptFilter(crypts[self.stream_filter], crypts[self.string_filter], crypts[self.embedded_file_filter])
 
     @staticmethod
     def _get_crypt(
@@ -958,20 +1085,40 @@ class Encryption:
 
         return CryptRC4(rc4_key)
 
-    @staticmethod
-    def _encode_password(password: Union[bytes, str]) -> bytes:
+    def _encode_password(
+        self, password: bytes | str, *, strict: bool = False
+    ) -> bytes:
         if isinstance(password, str):
-            try:
-                pwd = password.encode("latin-1")
-            except Exception:
+            if self.version >= 5:
+                # PDF 2.0 §7.6.4.3.3: AES-256 (R5/R6) requires SASLprep
+                # normalization followed by UTF-8 encoding.
+                try:
+                    password = _saslprep(password)
+                except (ValueError, IndexError) as exception:
+                    if strict:
+                        raise ValueError(
+                            f"Password SASLprep normalization failed: {exception}"
+                        ) from exception
+                    logger_warning(
+                        "SASLprep normalization failed, using plain UTF-8: %(err)s",
+                        source=__name__,
+                        err=str(exception),
+                    )
                 pwd = password.encode("utf-8")
+            else:
+                try:
+                    pwd = password.encode("latin-1")
+                except UnicodeEncodeError:
+                    pwd = password.encode("utf-8")
         else:
             pwd = password
         return pwd
 
-    def verify(self, password: Union[bytes, str]) -> PasswordType:
-        pwd = self._encode_password(password)
-        key, rc = self.verify_v4(pwd) if self.V <= 4 else self.verify_v5(pwd)
+    def verify(
+        self, password: bytes | str, *, strict: bool = False
+    ) -> PasswordType:
+        pwd = self._encode_password(password, strict=strict)
+        key, rc = self.verify_v4(pwd) if self.version <= 4 else self.verify_v5(pwd)
         if rc != PasswordType.NOT_DECRYPTED:
             self._password_type = rc
             self._key = key
@@ -981,89 +1128,102 @@ class Encryption:
         # verify owner password first
         key = AlgV4.verify_owner_password(
             password,
-            self.R,
-            self.Length,
-            self.values.O,
-            self.values.U,
-            self.P,
+            self.revision,
+            self.key_size,
+            self.values.owner_password_value,
+            self.values.user_password_value,
+            self.permissions,
             self.id1_entry,
-            self.EncryptMetadata,
+            self.encrypt_metadata,
         )
         if key:
             return key, PasswordType.OWNER_PASSWORD
         key = AlgV4.verify_user_password(
             password,
-            self.R,
-            self.Length,
-            self.values.O,
-            self.values.U,
-            self.P,
+            self.revision,
+            self.key_size,
+            self.values.owner_password_value,
+            self.values.user_password_value,
+            self.permissions,
             self.id1_entry,
-            self.EncryptMetadata,
+            self.encrypt_metadata,
         )
         if key:
             return key, PasswordType.USER_PASSWORD
         return b"", PasswordType.NOT_DECRYPTED
 
     def verify_v5(self, password: bytes) -> tuple[bytes, PasswordType]:
-        # TODO: use SASLprep process
         # verify owner password first
         key = AlgV5.verify_owner_password(
-            self.R, password, self.values.O, self.values.OE, self.values.U
+            self.revision,
+            password,
+            self.values.owner_password_value,
+            self.values.owner_encryption_value,
+            self.values.user_password_value,
         )
         rc = PasswordType.OWNER_PASSWORD
         if not key:
             key = AlgV5.verify_user_password(
-                self.R, password, self.values.U, self.values.UE
+                self.revision, password, self.values.user_password_value, self.values.user_encryption_value
             )
             rc = PasswordType.USER_PASSWORD
         if not key:
             return b"", PasswordType.NOT_DECRYPTED
 
         # verify Perms
-        self._are_permissions_valid = AlgV5.verify_perms(key, self.values.Perms, self.P, self.EncryptMetadata)
+        self._are_permissions_valid = AlgV5.verify_perms(
+            key, self.values.permissions_value, self.permissions, self.encrypt_metadata
+        )
         if not self._are_permissions_valid:
-            logger_warning("ignore '/Perms' verify failed", __name__)
+            logger_warning("ignore '/Perms' verify failed", source=__name__)
         return key, rc
 
     def write_entry(
-        self, user_password: str, owner_password: Optional[str]
+        self,
+        user_password: str,
+        owner_password: str | None,
+        *,
+        strict: bool = False,
     ) -> DictionaryObject:
-        user_pwd = self._encode_password(user_password)
-        owner_pwd = self._encode_password(owner_password) if owner_password else None
+        user_pwd = self._encode_password(user_password, strict=strict)
+        owner_pwd = (
+            self._encode_password(owner_password, strict=strict)
+            if owner_password
+            else None
+        )
         if owner_pwd is None:
             owner_pwd = user_pwd
 
-        if self.V <= 4:
+        if self.version <= 4:
             self.compute_values_v4(user_pwd, owner_pwd)
         else:
-            self._key = secrets.token_bytes(self.Length // 8)
+            self._key = secrets.token_bytes(self.key_size // 8)
             values = AlgV5.generate_values(
-                self.R, user_pwd, owner_pwd, self._key, self.P, self.EncryptMetadata
+                self.revision, user_pwd, owner_pwd, self._key, self.permissions, self.encrypt_metadata
             )
-            self.values.O = values["/O"]
-            self.values.U = values["/U"]
-            self.values.OE = values["/OE"]
-            self.values.UE = values["/UE"]
-            self.values.Perms = values["/Perms"]
+            self.values.owner_password_value = values["/O"]
+            self.values.user_password_value = values["/U"]
+            self.values.owner_encryption_value = values["/OE"]
+            self.values.user_encryption_value = values["/UE"]
+            self.values.permissions_value = values["/Perms"]
 
         dict_obj = DictionaryObject()
-        dict_obj[NameObject("/V")] = NumberObject(self.V)
-        dict_obj[NameObject("/R")] = NumberObject(self.R)
-        dict_obj[NameObject("/Length")] = NumberObject(self.Length)
-        dict_obj[NameObject("/P")] = NumberObject(self.P)
+        dict_obj[NameObject("/V")] = NumberObject(self.version)
+        dict_obj[NameObject("/R")] = NumberObject(self.revision)
+        dict_obj[NameObject("/Length")] = NumberObject(self.key_size)
+        dict_obj[NameObject("/P")] = NumberObject(self.permissions)
         dict_obj[NameObject("/Filter")] = NameObject("/Standard")
         # ignore /EncryptMetadata
 
-        dict_obj[NameObject("/O")] = ByteStringObject(self.values.O)
-        dict_obj[NameObject("/U")] = ByteStringObject(self.values.U)
+        dict_obj[NameObject("/O")] = ByteStringObject(self.values.owner_password_value)
+        dict_obj[NameObject("/U")] = ByteStringObject(self.values.user_password_value)
 
-        if self.V >= 4:
+        if self.version >= 4:
             # TODO: allow different method
             std_cf = DictionaryObject()
             std_cf[NameObject("/AuthEvent")] = NameObject("/DocOpen")
-            std_cf[NameObject("/CFM")] = NameObject(self.StmF)
-            std_cf[NameObject("/Length")] = NumberObject(self.Length // 8)
+            std_cf[NameObject("/CFM")] = NameObject(self.stream_filter)
+            std_cf[NameObject("/Length")] = NumberObject(self.key_size // 8)
             cf = DictionaryObject()
             cf[NameObject("/StdCF")] = std_cf
             dict_obj[NameObject("/CF")] = cf
@@ -1072,30 +1232,30 @@ class Encryption:
             # ignore EFF
             # dict_obj[NameObject("/EFF")] = NameObject("/StdCF")
 
-        if self.V >= 5:
-            dict_obj[NameObject("/OE")] = ByteStringObject(self.values.OE)
-            dict_obj[NameObject("/UE")] = ByteStringObject(self.values.UE)
-            dict_obj[NameObject("/Perms")] = ByteStringObject(self.values.Perms)
+        if self.version >= 5:
+            dict_obj[NameObject("/OE")] = ByteStringObject(self.values.owner_encryption_value)
+            dict_obj[NameObject("/UE")] = ByteStringObject(self.values.user_encryption_value)
+            dict_obj[NameObject("/Perms")] = ByteStringObject(self.values.permissions_value)
         return dict_obj
 
     def compute_values_v4(self, user_password: bytes, owner_password: bytes) -> None:
-        rc4_key = AlgV4.compute_O_value_key(owner_password, self.R, self.Length)
-        o_value = AlgV4.compute_O_value(rc4_key, user_password, self.R)
+        rc4_key = AlgV4.compute_owner_password_value_key(owner_password, self.revision, self.key_size)
+        owner_password_value = AlgV4.compute_owner_password_value(rc4_key, user_password, self.revision)
 
         key = AlgV4.compute_key(
             user_password,
-            self.R,
-            self.Length,
-            o_value,
-            self.P,
+            self.revision,
+            self.key_size,
+            owner_password_value,
+            self.permissions,
             self.id1_entry,
-            self.EncryptMetadata,
+            self.encrypt_metadata,
         )
-        u_value = AlgV4.compute_U_value(key, self.R, self.id1_entry)
+        user_password_value = AlgV4.compute_user_password_value(key, self.revision, self.id1_entry)
 
         self._key = key
-        self.values.O = o_value
-        self.values.U = u_value
+        self.values.owner_password_value = owner_password_value
+        self.values.user_password_value = user_password_value
 
     @staticmethod
     def read(encryption_entry: DictionaryObject, first_id_entry: bytes) -> "Encryption":
@@ -1113,19 +1273,39 @@ class Encryption:
         alg_ver = encryption_entry.get("/V", 0)
         if alg_ver not in (1, 2, 3, 4, 5):
             raise NotImplementedError(f"Encryption V={alg_ver} NOT supported")
+        stm_crypt_filter: DictionaryObject | None = None
         if alg_ver >= 4:
-            filters = encryption_entry["/CF"]
+            # /CF is only needed to look up named crypt filters;
+            # /StmF, /StrF and /EFF default to /Identity.
+            filters = encryption_entry.get("/CF", DictionaryObject()).get_object()
+            if not isinstance(filters, DictionaryObject):
+                raise PdfReadError("/CF entry of the encryption dictionary is not a dictionary")
 
-            stm_filter = encryption_entry.get("/StmF", "/Identity")
-            str_filter = encryption_entry.get("/StrF", "/Identity")
-            ef_filter = encryption_entry.get("/EFF", stm_filter)
+            stm_filter = _get_entry(
+                encryption_entry, "/StmF", expected_types=(str,), type_name="name", default="/Identity"
+            )
+            str_filter = _get_entry(
+                encryption_entry, "/StrF", expected_types=(str,), type_name="name", default="/Identity"
+            )
+            ef_filter = _get_entry(
+                encryption_entry, "/EFF", expected_types=(str,), type_name="name", default=stm_filter
+            )
 
             if stm_filter != "/Identity":
-                stm_filter = filters[stm_filter]["/CFM"]  # type: ignore
+                stm_crypt_filter = _get_crypt_filter(filters, stm_filter)
+                stm_filter = _get_entry(
+                    stm_crypt_filter, "/CFM", expected_types=(str,), type_name="name", default="/None"
+                )
             if str_filter != "/Identity":
-                str_filter = filters[str_filter]["/CFM"]  # type: ignore
+                str_filter = _get_entry(
+                    _get_crypt_filter(filters, str_filter), "/CFM", expected_types=(str,), type_name="name",
+                    default="/None",
+                )
             if ef_filter != "/Identity":
-                ef_filter = filters[ef_filter]["/CFM"]  # type: ignore
+                ef_filter = _get_entry(
+                    _get_crypt_filter(filters, ef_filter), "/CFM", expected_types=(str,), type_name="name",
+                    default="/None",
+                )
 
             allowed_methods = ("/Identity", "/V2", "/AESV2", "/AESV3")
             if stm_filter not in allowed_methods:
@@ -1135,34 +1315,60 @@ class Encryption:
             if ef_filter not in allowed_methods:
                 raise NotImplementedError(f"EFF Method {ef_filter} NOT supported!")
 
-        alg_rev = cast(int, encryption_entry["/R"])
-        perm_flags = cast(int, encryption_entry["/P"])
-        key_bits = encryption_entry.get("/Length", 40)
-        if alg_ver == 4 and stm_filter == "/AESV2":
-            cf_dict = cast(DictionaryObject, filters[encryption_entry["/StmF"]])  # type: ignore[index]
-            # CF /Length is in bytes (default 16 for AES-128), convert to bits
-            key_bits = cast(int, cf_dict.get("/Length", 16)) * 8
-        encrypt_metadata = encryption_entry.get("/EncryptMetadata")
-        encrypt_metadata = (
-            encrypt_metadata.value if encrypt_metadata is not None else True
+        alg_rev = int(
+            _get_entry(encryption_entry, "/R", expected_types=(int, float), type_name="number", required=True)
         )
-        values = EncryptionValues()
-        values.O = cast(ByteStringObject, encryption_entry["/O"]).original_bytes
-        values.U = cast(ByteStringObject, encryption_entry["/U"]).original_bytes
-        values.OE = encryption_entry.get("/OE", ByteStringObject()).original_bytes
-        values.UE = encryption_entry.get("/UE", ByteStringObject()).original_bytes
-        values.Perms = encryption_entry.get("/Perms", ByteStringObject()).original_bytes
+        perm_flags = int(
+            _get_entry(encryption_entry, "/P", expected_types=(int, float), type_name="number", required=True)
+        )
+        key_bits = int(
+            _get_entry(encryption_entry, "/Length", expected_types=(int, float), type_name="number", default=40)
+        )
+        if alg_ver == 4 and stm_filter == "/AESV2" and stm_crypt_filter is not None:
+            # CF /Length is in bytes (default 16 for AES-128), convert to bits
+            key_bits = int(
+                _get_entry(stm_crypt_filter, "/Length", expected_types=(int, float), type_name="number", default=16)
+            ) * 8
+        encrypt_metadata = encryption_entry.get("/EncryptMetadata", NullObject()).get_object()
+        if isinstance(encrypt_metadata, BooleanObject):
+            encrypt_metadata = encrypt_metadata.value
+        else:
+            if not isinstance(encrypt_metadata, NullObject):
+                logger_warning(
+                    "Ignoring non-boolean /EncryptMetadata entry of the encryption dictionary",
+                    source=__name__,
+                )
+            encrypt_metadata = True
+        string_types = (ByteStringObject, TextStringObject)
+        empty_string = ByteStringObject()
+        values = EncryptionValues(
+            owner_password_value=_get_entry(
+                encryption_entry, "/O", expected_types=string_types, type_name="string", required=True
+            ).original_bytes,
+            user_password_value=_get_entry(
+                encryption_entry, "/U", expected_types=string_types, type_name="string", required=True
+            ).original_bytes,
+            owner_encryption_value=_get_entry(
+                encryption_entry, "/OE", expected_types=string_types, type_name="string", default=empty_string
+            ).original_bytes,
+            user_encryption_value=_get_entry(
+                encryption_entry, "/UE", expected_types=string_types, type_name="string", default=empty_string
+            ).original_bytes,
+            permissions_value=_get_entry(
+                encryption_entry, "/Perms", expected_types=string_types, type_name="string", default=empty_string
+            ).original_bytes,
+        )
         return Encryption(
-            V=alg_ver,
-            R=alg_rev,
-            Length=key_bits,
-            P=perm_flags,
-            EncryptMetadata=encrypt_metadata,
+            version=alg_ver,
+            revision=alg_rev,
+            key_size=key_bits,
+            permissions=perm_flags,
+            encrypt_metadata=encrypt_metadata,
             first_id_entry=first_id_entry,
             values=values,
-            StrF=str_filter,
-            StmF=stm_filter,
-            EFF=ef_filter,
+            string_filter=str_filter,
+            stream_filter=stm_filter,
+            embedded_file_filter=ef_filter,
             entry=encryption_entry,  # Dummy entry for the moment; will get removed
         )
 
@@ -1180,15 +1386,15 @@ class Encryption:
             stm_filter, str_filter, ef_filter = "/AESV3", "/AESV3", "/AESV3"
 
         return Encryption(
-            V=alg_ver,
-            R=alg_rev,
-            Length=key_bits,
-            P=permissions,
-            EncryptMetadata=True,
+            version=alg_ver,
+            revision=alg_rev,
+            key_size=key_bits,
+            permissions=permissions,
+            encrypt_metadata=True,
             first_id_entry=first_id_entry,
             values=None,
-            StrF=str_filter,
-            StmF=stm_filter,
-            EFF=ef_filter,
+            string_filter=str_filter,
+            stream_filter=stm_filter,
+            embedded_file_filter=ef_filter,
             entry=DictionaryObject(),  # Dummy entry for the moment; will get removed
         )

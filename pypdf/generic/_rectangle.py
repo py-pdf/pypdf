@@ -1,4 +1,5 @@
-from typing import Any, Union
+from collections.abc import Sequence
+from typing import Any
 
 from ._base import FloatObject, NumberObject
 from ._data_structures import ArrayObject
@@ -17,15 +18,13 @@ class RectangleObject(ArrayObject):
     * :attr:`trimbox <pypdf._page.PageObject.trimbox>`
     """
 
-    def __init__(
-        self, arr: Union["RectangleObject", tuple[float, float, float, float]]
-    ) -> None:
-        # must have four points
-        assert len(arr) == 4
+    def __init__(self, arr: Sequence[Any]) -> None:
+        if (length := len(arr)) != 4:
+            raise ValueError(f"Expected four values for a rectangle, got {length}: {arr}")
         # automatically convert arr[x] into NumberObject(arr[x]) if necessary
         ArrayObject.__init__(self, [self._ensure_is_number(x) for x in arr])
 
-    def _ensure_is_number(self, value: Any) -> Union[FloatObject, NumberObject]:
+    def _ensure_is_number(self, value: Any) -> FloatObject | NumberObject:
         if not isinstance(value, (FloatObject, NumberObject)):
             return FloatObject(value)
         return value
@@ -44,8 +43,8 @@ class RectangleObject(ArrayObject):
         return f"RectangleObject({list(self)!r})"
 
     @property
-    def left(self) -> FloatObject:
-        value: FloatObject = self[0]
+    def left(self) -> FloatObject | NumberObject:
+        value: FloatObject | NumberObject = self[0]
         return value
 
     @left.setter
@@ -53,8 +52,8 @@ class RectangleObject(ArrayObject):
         self[0] = FloatObject(f)
 
     @property
-    def bottom(self) -> FloatObject:
-        value: FloatObject = self[1]
+    def bottom(self) -> FloatObject | NumberObject:
+        value: FloatObject | NumberObject = self[1]
         return value
 
     @bottom.setter
@@ -62,8 +61,8 @@ class RectangleObject(ArrayObject):
         self[1] = FloatObject(f)
 
     @property
-    def right(self) -> FloatObject:
-        value: FloatObject = self[2]
+    def right(self) -> FloatObject | NumberObject:
+        value: FloatObject | NumberObject = self[2]
         return value
 
     @right.setter
@@ -71,8 +70,8 @@ class RectangleObject(ArrayObject):
         self[2] = FloatObject(f)
 
     @property
-    def top(self) -> FloatObject:
-        value: FloatObject = self[3]
+    def top(self) -> FloatObject | NumberObject:
+        value: FloatObject | NumberObject = self[3]
         return value
 
     @top.setter

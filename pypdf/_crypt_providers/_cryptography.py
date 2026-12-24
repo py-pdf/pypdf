@@ -28,36 +28,94 @@
 import secrets
 
 from cryptography import __version__
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.decrepit.ciphers.algorithms import ARC4
 from cryptography.hazmat.primitives.ciphers.algorithms import AES
+from cryptography.hazmat.primitives.ciphers.base import Cipher
+from cryptography.hazmat.primitives.ciphers.modes import CBC, ECB
 from cryptography.hazmat.primitives.padding import PKCS7
 
+from pypdf._crypt_providers._base import CryptBase
 from pypdf._utils import logger_warning
 from pypdf.errors import PdfStreamError
 
-try:
-    # 43.0.0 - https://cryptography.io/en/latest/changelog/#v43-0-0
-    from cryptography.hazmat.decrepit.ciphers.algorithms import ARC4
-except ImportError:
-    from cryptography.hazmat.primitives.ciphers.algorithms import ARC4
-from cryptography.hazmat.primitives.ciphers.base import Cipher
-from cryptography.hazmat.primitives.ciphers.modes import CBC, ECB
-
-from pypdf._crypt_providers._base import CryptBase
-
 crypt_provider = ("cryptography", __version__)
+_warned_rc4_key_sizes: set[int] = set()
+
+
+def _needs_rc4_key_length_fallback(key: bytes) -> bool:
+    """Detect and warn about PDF RC4 keys that cryptography cannot handle."""
+    key_size = len(key) * 8
+    # ISO 32000-1:2008, Table 20: RC4 file keys are 40 to 128 bits in steps of 8.
+    # Section 7.6.2, Algorithm 1(d), caps the derived object key at 16 bytes.
+    if not 40 <= key_size <= 128 or key_size in ARC4.key_sizes:
+        return False
+
+    if key_size not in _warned_rc4_key_sizes:
+        _warned_rc4_key_sizes.add(key_size)
+        logger_warning(
+            (
+                "cryptography does not support %(key_size)d-bit RC4 keys; "
+                "falling back to the pure-Python RC4 implementation."
+            ),
+            source=__name__,
+            key_size=key_size,
+        )
+    return True
 
 
 class CryptRC4(CryptBase):
+    # Assume OpenSSL provides RC4; flipped to False the first time it rejects
+    # the cipher (e.g. legacy provider disabled), so the failing attempt is
+    # paid once.
+    _is_rc4_supported = True
+
     def __init__(self, key: bytes) -> None:
-        self.cipher = Cipher(ARC4(key), mode=None)
+        self._key = key
+        self._fallback = None
+        if CryptRC4._is_rc4_supported and not _needs_rc4_key_length_fallback(key):
+            self.cipher = Cipher(ARC4(key), mode=None)
+        else:
+            self._fallback = self._pure_python_rc4(key)
+
+    @staticmethod
+    def _pure_python_rc4(key: bytes) -> CryptBase:
+        from pypdf._crypt_providers import _fallback  # noqa: PLC0415
+
+        return _fallback.CryptRC4(key)
+
+    @classmethod
+    def _disable_rc4(cls, key: bytes) -> CryptBase:
+        if cls._is_rc4_supported:
+            logger_warning(
+                (
+                    "RC4 is not supported by the current OpenSSL build; "
+                    "falling back to the pure-Python RC4 implementation."
+                ),
+                source=__name__,
+            )
+            cls._is_rc4_supported = False
+        return cls._pure_python_rc4(key)
 
     def encrypt(self, data: bytes) -> bytes:
-        encryptor = self.cipher.encryptor()
-        return encryptor.update(data) + encryptor.finalize()
+        if self._fallback is not None:
+            return self._fallback.encrypt(data)
+        try:
+            encryptor = self.cipher.encryptor()
+            return encryptor.update(data) + encryptor.finalize()
+        except UnsupportedAlgorithm:
+            self._fallback = self._disable_rc4(self._key)
+            return self._fallback.encrypt(data)
 
     def decrypt(self, data: bytes, *, strict: bool = True) -> bytes:
-        decryptor = self.cipher.decryptor()
-        return decryptor.update(data) + decryptor.finalize()
+        if self._fallback is not None:
+            return self._fallback.decrypt(data, strict=strict)
+        try:
+            decryptor = self.cipher.decryptor()
+            return decryptor.update(data) + decryptor.finalize()
+        except UnsupportedAlgorithm:
+            self._fallback = self._disable_rc4(self._key)
+            return self._fallback.decrypt(data, strict=strict)
 
 
 class CryptAES(CryptBase):
@@ -81,7 +139,7 @@ class CryptAES(CryptBase):
             return data
 
         if not strict and len(data) % 16 != 0:
-            logger_warning("Adding missing padding.", src=__name__)
+            logger_warning("Adding missing padding.", source=__name__)
             padder = PKCS7(128).padder()
             data = padder.update(data) + padder.finalize()
 
@@ -91,26 +149,48 @@ class CryptAES(CryptBase):
             padded_data = decryptor.update(data) + decryptor.finalize()
         except ValueError as exception:
             # Only raised in strict mode. Non-strict mode fixes padding.
-            raise PdfStreamError(exception)
+            raise PdfStreamError(exception) from exception
 
         unpadder = PKCS7(128).unpadder()
         try:
             return unpadder.update(padded_data) + unpadder.finalize()
         except ValueError as exception:
             if strict:
-                raise PdfStreamError(exception)
-            logger_warning(f"Ignoring padding error: {exception}", src=__name__)
-            return padded_data[: -padded_data[-1]]
+                raise PdfStreamError(exception) from exception
+            padding_length = padded_data[-1]
+            if 0 < padding_length <= 16:
+                logger_warning("Ignoring padding error: %(exception)s", source=__name__, exception=exception)
+                return padded_data[:-padding_length]
+            logger_warning(
+                (
+                    "Ignoring padding error and keeping the data unchanged, "
+                    "as %(padding_length)d is not a valid padding length: %(exception)s"
+                ),
+                source=__name__,
+                padding_length=padding_length,
+                exception=exception,
+            )
+            return padded_data
 
 
 def rc4_encrypt(key: bytes, data: bytes) -> bytes:
-    encryptor = Cipher(ARC4(key), mode=None).encryptor()
-    return encryptor.update(data) + encryptor.finalize()
+    if CryptRC4._is_rc4_supported and not _needs_rc4_key_length_fallback(key):
+        try:
+            encryptor = Cipher(ARC4(key), mode=None).encryptor()
+            return encryptor.update(data) + encryptor.finalize()
+        except UnsupportedAlgorithm:
+            return CryptRC4._disable_rc4(key).encrypt(data)
+    return CryptRC4._pure_python_rc4(key).encrypt(data)
 
 
 def rc4_decrypt(key: bytes, data: bytes) -> bytes:
-    decryptor = Cipher(ARC4(key), mode=None).decryptor()
-    return decryptor.update(data) + decryptor.finalize()
+    if CryptRC4._is_rc4_supported and not _needs_rc4_key_length_fallback(key):
+        try:
+            decryptor = Cipher(ARC4(key), mode=None).decryptor()
+            return decryptor.update(data) + decryptor.finalize()
+        except UnsupportedAlgorithm:
+            return CryptRC4._disable_rc4(key).decrypt(data)
+    return CryptRC4._pure_python_rc4(key).decrypt(data)
 
 
 def aes_ecb_encrypt(key: bytes, data: bytes) -> bytes:

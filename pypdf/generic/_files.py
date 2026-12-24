@@ -4,11 +4,10 @@ import bisect
 from functools import cached_property
 from typing import TYPE_CHECKING, cast
 
-from pypdf._utils import format_iso8824_date, parse_iso8824_date
-from pypdf.constants import CatalogAttributes as CA
-from pypdf.constants import FileSpecificationDictionaryEntries
-from pypdf.constants import PageAttributes as PG
-from pypdf.errors import PdfReadError, PyPdfError
+from pypdf._configuration import get_configuration
+from pypdf._utils import format_iso8824_date, logger_warning, parse_iso8824_date
+from pypdf.constants import AFRelationship, CatalogAttributes, FileSpecificationDictionaryEntries, PageAttributes
+from pypdf.errors import LimitReachedError, PdfReadError, PyPdfError
 from pypdf.generic import (
     ArrayObject,
     ByteStringObject,
@@ -21,11 +20,13 @@ from pypdf.generic import (
     TextStringObject,
     is_null_or_none,
 )
+from pypdf.generic._data_structures import _flatten_name_tree, _iter_name_tree
 
 if TYPE_CHECKING:
     import datetime
-    from collections.abc import Generator
+    from collections.abc import Iterator
 
+    from pypdf._utils import _TraversalState
     from pypdf._writer import PdfWriter
 
 
@@ -50,7 +51,14 @@ class EmbeddedFile:
 
     @property
     def name(self) -> str:
-        """The (primary) name of the embedded file as provided in the name tree."""
+        """
+        The (primary) name of the embedded file as provided in the name tree.
+
+        .. warning::
+
+            This value can contain arbitrary characters. Please make sure to sanitize it before
+            using it to write the file content to the disk for example.
+        """
         return self._name
 
     @classmethod
@@ -73,11 +81,11 @@ class EmbeddedFile:
         # Create the file entry (the actual embedded file stream)
         file_entry = DecodedStreamObject()
         file_entry.set_data(content)
-        file_entry.update({NameObject(PG.TYPE): NameObject("/EmbeddedFile")})
+        file_entry.update({NameObject(PageAttributes.TYPE): NameObject("/EmbeddedFile")})
 
         # Create the /EF entry
         ef_entry = DictionaryObject()
-        ef_entry.update({NameObject("/F"): writer._add_object(file_entry)})
+        ef_entry.update({NameObject(FileSpecificationDictionaryEntries.F): writer._add_object(file_entry)})
 
         # Create the filespec dictionary
         from pypdf.generic import create_string_object  # noqa: PLC0415
@@ -86,7 +94,7 @@ class EmbeddedFile:
         name_object = cast(TextStringObject, create_string_object(name))
         filespec.update(
             {
-                NameObject(PG.TYPE): NameObject("/Filespec"),
+                NameObject(PageAttributes.TYPE): NameObject("/Filespec"),
                 NameObject(FileSpecificationDictionaryEntries.F): name_object,
                 NameObject(FileSpecificationDictionaryEntries.EF): ef_entry,
             }
@@ -106,46 +114,37 @@ class EmbeddedFile:
     @classmethod
     def _get_names_array(cls, writer: PdfWriter) -> ArrayObject:
         """Get the names array for embedded files, possibly creating and flattening it."""
-        if CA.NAMES not in writer.root_object:
+        if CatalogAttributes.NAMES not in writer.root_object:
             # Add the /Names entry to the catalog.
-            writer.root_object[NameObject(CA.NAMES)] = writer._add_object(DictionaryObject())
+            writer.root_object[NameObject(CatalogAttributes.NAMES)] = writer._add_object(DictionaryObject())
 
-        names_dict = cast(DictionaryObject, writer.root_object[CA.NAMES])
+        names_dict = cast(DictionaryObject, writer.root_object[CatalogAttributes.NAMES])
         if "/EmbeddedFiles" not in names_dict:
             # We do not yet have an entry for embedded files. Create and return it.
             names = ArrayObject()
             embedded_files_names_dictionary = DictionaryObject(
-                {NameObject(CA.NAMES): names}
+                {NameObject(CatalogAttributes.NAMES): names}
             )
             names_dict[NameObject("/EmbeddedFiles")] = writer._add_object(embedded_files_names_dictionary)
             return names
 
         # We have an existing embedded files entry.
+        configuration = get_configuration()
         embedded_files_names_tree = cast(DictionaryObject, names_dict["/EmbeddedFiles"])
         if "/Names" in embedded_files_names_tree:
             # Simple case: We already have a flat list.
-            return cast(ArrayObject, embedded_files_names_tree[NameObject(CA.NAMES)])
+            names_tree = cast(ArrayObject, embedded_files_names_tree[NameObject(CatalogAttributes.NAMES)])
+            if len(names_tree) // 2 > configuration.embedded_files_maximum_count:
+                raise LimitReachedError("Maximum embedded file entry limit reached.")
+            return names_tree
         if "/Kids" not in embedded_files_names_tree:
             # Invalid case: This is no name tree.
             raise PdfReadError("Got neither Names nor Kids in embedded files tree.")
 
-        # Complex case: Convert a /Kids-based name tree to a /Names-based one.
-        # /Name-based ones are much easier to handle and allow us to simplify the
-        # actual insertion logic by only having to consider one case.
-        names = ArrayObject()
-        kids = cast(ArrayObject, embedded_files_names_tree["/Kids"].get_object())
-        embedded_files_names_dictionary = DictionaryObject(
-            {NameObject(CA.NAMES): names}
+        return _flatten_name_tree(
+            embedded_files_names_tree,
+            maximum_entries=configuration.embedded_files_maximum_count
         )
-        names_dict[NameObject("/EmbeddedFiles")] = writer._add_object(embedded_files_names_dictionary)
-        for kid in kids:
-            # Write the flattened file entries. As we do not change the actual files,
-            # this should not have any impact on references to them.
-            # There might be further (nested) kids here.
-            # Wait for an example before evaluating an implementation.
-            for name in kid.get_object().get("/Names", []):
-                names.append(name)
-        return names
 
     @classmethod
     def _get_insertion_index(cls, names_array: ArrayObject, name: str) -> int:
@@ -165,7 +164,14 @@ class EmbeddedFile:
 
     @property
     def alternative_name(self) -> str | None:
-        """Retrieve the alternative name (file specification)."""
+        """
+        Retrieve the alternative name (as per the file specification dictionary).
+
+        .. warning::
+
+            This value can contain arbitrary characters. Please make sure to sanitize it before
+            using it to write the file content to the disk for example.
+        """
         for key in [FileSpecificationDictionaryEntries.UF, FileSpecificationDictionaryEntries.F]:
             # PDF 2.0 reference, table 43:
             #   > A PDF reader shall use the value of the UF key, when present, instead of the F key.
@@ -177,7 +183,7 @@ class EmbeddedFile:
 
     @alternative_name.setter
     def alternative_name(self, value: TextStringObject | None) -> None:
-        """Set the alternative name (file specification)."""
+        """Set the alternative name (as per the file specification dictionary)."""
         if value is None:
             if FileSpecificationDictionaryEntries.UF in self.pdf_object:
                 self.pdf_object[NameObject(FileSpecificationDictionaryEntries.UF)] = NullObject()
@@ -208,7 +214,7 @@ class EmbeddedFile:
         """Retrieve the relationship of the referring document to this embedded file."""
         return cast(
             NameObject,
-            self.pdf_object.get("/AFRelationship", NameObject("/Unspecified")),
+            self.pdf_object.get("/AFRelationship", NameObject(AFRelationship.UNSPECIFIED)),
         )
 
     @associated_file_relationship.setter
@@ -219,9 +225,9 @@ class EmbeddedFile:
     @property
     def _embedded_file(self) -> StreamObject:
         """Retrieve the actual embedded file stream."""
-        if "/EF" not in self.pdf_object:
+        if FileSpecificationDictionaryEntries.EF not in self.pdf_object:
             raise PdfReadError(f"/EF entry not found: {self.pdf_object}")
-        ef = cast(DictionaryObject, self.pdf_object["/EF"])
+        ef = cast(DictionaryObject, self.pdf_object[FileSpecificationDictionaryEntries.EF])
         for key in [FileSpecificationDictionaryEntries.UF, FileSpecificationDictionaryEntries.F]:
             if key in ef:
                 return cast(StreamObject, ef[key].get_object())
@@ -260,7 +266,7 @@ class EmbeddedFile:
     @property
     def content(self) -> bytes:
         """Retrieve the actual file content."""
-        return self._embedded_file.get_data()
+        return self._get_content()
 
     @content.setter
     def content(self, value: str | bytes) -> None:
@@ -268,6 +274,15 @@ class EmbeddedFile:
         if isinstance(value, str):
             value = value.encode("latin-1")
         self._embedded_file.set_data(value)
+
+    def _get_content(self, traversal_state: _TraversalState | None = None) -> bytes:
+        """Retrieve the actual file content, but track the overall content budget if requested."""
+        content = self._embedded_file._get_data_without_caching()
+        if traversal_state is not None:
+            traversal_state.entry_count -= len(content)
+            if traversal_state.entry_count < 0:
+                raise LimitReachedError("Maximum aggregate attachment content size exceeded.")
+        return content
 
     @property
     def size(self) -> int | None:
@@ -333,6 +348,12 @@ class EmbeddedFile:
         else:
             params[NameObject("/CheckSum")] = value
 
+    @property
+    def _names(self) -> Iterator[str]:
+        yield self.name
+        if self.alternative_name is not None and self.alternative_name != self.name:
+            yield self.alternative_name
+
     def delete(self) -> None:
         """Delete the file from the document."""
         if not self._parent:
@@ -353,13 +374,27 @@ class EmbeddedFile:
     def __repr__(self) -> str:
         return f"<{self.__class__.__name__} name={self.name!r}>"
 
+    @staticmethod
+    def _report_malformed(message: str, strict: bool) -> None:
+        """Raise an exception in strict mode, warn otherwise."""
+        if strict:
+            raise PdfReadError(message)
+        logger_warning(message, source=__name__)
+
     @classmethod
-    def _load_from_names(cls, names: ArrayObject) -> Generator[EmbeddedFile]:
+    def _load_from_names(
+            cls, names: ArrayObject, strict: bool = False, *,
+            traversal_state: _TraversalState, traversal_limit: int,
+    ) -> Iterator[EmbeddedFile]:
         """
         Convert the given name tree into class instances.
 
         Args:
             names: The name tree to load the data from.
+            strict: Whether to raise an exception on a file specification that is not a dictionary
+                instead of issuing a warning and skipping it.
+            traversal_state: Shared visitor counter.
+            traversal_limit: Allowed number of embedded files.
 
         Returns:
             Iterable of class instances for the files found.
@@ -369,11 +404,22 @@ class EmbeddedFile:
             if not isinstance(name, str):
                 # Skip plain strings and retrieve them as `direct_name` by index.
                 file_dictionary = name.get_object()
+                if isinstance(file_dictionary, NullObject):
+                    # A null value is equivalent to an omitted entry.
+                    continue
+                if not isinstance(file_dictionary, DictionaryObject):
+                    cls._report_malformed(
+                        f"Embedded file specification is not a dictionary: {file_dictionary}", strict=strict
+                    )
+                    continue
+                traversal_state.entry_count += 1
+                if traversal_state.entry_count > traversal_limit:
+                    raise LimitReachedError("Maximum embedded file entry limit exceeded.")
                 direct_name = names[i - 1].get_object()
                 yield EmbeddedFile(name=direct_name, pdf_object=file_dictionary, parent=names)
 
     @classmethod
-    def _load(cls, catalog: DictionaryObject) -> Generator[EmbeddedFile]:
+    def _load(cls, catalog: DictionaryObject, strict: bool = False) -> Iterator[EmbeddedFile]:
         """
         Load the embedded files for the given document catalog.
 
@@ -381,24 +427,50 @@ class EmbeddedFile:
 
         Args:
             catalog: The document catalog to load from.
+            strict: Whether to raise an exception on malformed name trees
+                instead of issuing a warning and skipping them.
 
         Returns:
             Iterable of class instances for the files found.
         """
-        try:
-            container = cast(
-                DictionaryObject,
-                cast(DictionaryObject, catalog["/Names"])["/EmbeddedFiles"],
-            )
-        except KeyError:
+        if CatalogAttributes.NAMES not in catalog:
+            return
+        names = catalog[CatalogAttributes.NAMES]
+        if isinstance(names, NullObject):
+            # A null value is equivalent to an omitted entry.
+            return
+        if not isinstance(names, DictionaryObject):
+            cls._report_malformed(f"Names tree is not a dictionary: {names}", strict=strict)
+            return
+        if "/EmbeddedFiles" not in names:
+            return
+        container = names["/EmbeddedFiles"]
+        if isinstance(container, NullObject):
+            return
+        if not isinstance(container, DictionaryObject):
+            cls._report_malformed(f"Embedded files entry is not a dictionary: {container}", strict=strict)
             return
 
-        if "/Kids" in container:
-            for kid in cast(ArrayObject, container["/Kids"].get_object()):
-                # There might be further (nested) kids here.
-                # Wait for an example before evaluating an implementation.
-                kid = kid.get_object()
-                if "/Names" in kid:
-                    yield from cls._load_from_names(cast(ArrayObject, kid["/Names"]))
-        if "/Names" in container:
-            yield from cls._load_from_names(cast(ArrayObject, container["/Names"]))
+        from pypdf._utils import _TraversalState  # noqa: PLC0415
+        traversal_state = _TraversalState()
+
+        configuration = get_configuration()
+        for node, _ in _iter_name_tree(container):
+            if not isinstance(node, DictionaryObject):
+                cls._report_malformed(f"Embedded files kid is not a dictionary: {node}", strict=strict)
+                continue
+            kids = node.get("/Kids", NullObject()).get_object()
+            if not isinstance(kids, (ArrayObject, NullObject)):
+                cls._report_malformed(f"Embedded files /Kids is not an array: {kids}", strict=strict)
+            node_names = node.get("/Names", NullObject()).get_object()
+            if isinstance(node_names, NullObject):
+                continue
+            if not isinstance(node_names, ArrayObject):
+                cls._report_malformed(f"Embedded files name list is not an array: {node_names}", strict=strict)
+                continue
+            yield from cls._load_from_names(
+                node_names,
+                strict=strict,
+                traversal_state=traversal_state,
+                traversal_limit=configuration.embedded_files_maximum_count
+            )

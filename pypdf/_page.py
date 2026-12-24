@@ -27,46 +27,54 @@
 # ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 
+import contextlib
 import math
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from copy import deepcopy
 from dataclasses import asdict, dataclass
+from dataclasses import field as dataclass_field
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 from typing import (
     Any,
-    Callable,
     Literal,
-    Optional,
-    Union,
+    NoReturn,
     cast,
     overload,
 )
 
-from ._font import Font
+from ._configuration import get_configuration
 from ._protocols import PdfCommonDocProtocol
 from ._text_extraction import (
+    _create_fonts,
+    _get_font_resources,
+    _get_page_resources,
     _layout_mode,
 )
+from ._text_extraction._interpreter import TextExtractionContext, interpret_content
 from ._text_extraction._text_extractor import TextExtraction
 from ._utils import (
     CompressedTransformationMatrix,
     TransformationMatrixType,
     _human_readable_bytes,
-    deprecate,
+    _TraversalState,
+    deprecation,
+    deprecation_no_replacement,
+    deprecation_with_replacement,
     logger_warning,
     matrix_multiply,
 )
+from .actions import Action, PageTrigger
 from .constants import (
     _INLINE_IMAGE_KEY_MAPPING,
     _INLINE_IMAGE_VALUE_MAPPING,
     AnnotationDictionaryAttributes,
     ImageAttributes,
+    PageAttributes,
+    Resources,
 )
-from .constants import PageAttributes as PG
-from .constants import Resources as RES
-from .errors import PageSizeNotDefinedError, PdfReadError
+from .errors import LimitReachedError, PageSizeNotDefinedError, PdfReadError
 from .generic import (
     ArrayObject,
     ContentStream,
@@ -91,30 +99,49 @@ except ImportError:
     Image = object  # type: ignore[assignment,misc,unused-ignore]  # TODO: Remove unused-ignore on Python 3.10
     pil_not_imported = True  # error will be raised only when using images
 
-MERGE_CROP_BOX = "cropbox"  # pypdf <= 3.4.0 used "trimbox"
+MERGE_CROP_BOX = "cropbox"  # DEPRECATED: Use pypdf.Configuration.
 
 
 def _get_rectangle(self: Any, name: str, defaults: Iterable[str]) -> RectangleObject:
-    retval: Union[None, RectangleObject, ArrayObject, IndirectObject] = self.get(name)
+    retval: PdfObject = self.get(name, NullObject()).get_object()
     if isinstance(retval, RectangleObject):
         return retval
     if is_null_or_none(retval):
         for d in defaults:
-            retval = self.get(d)
-            if retval is not None:
+            retval = self.get(d, NullObject()).get_object()
+            if not is_null_or_none(retval):
                 break
-    if isinstance(retval, IndirectObject):
-        retval = self.pdf.get_object(retval)
-    if isinstance(retval, ArrayObject) and (length := len(retval)) > 4:
-        logger_warning(f"Expected four values, got {length}: {retval}", __name__)
-        retval = RectangleObject(tuple(retval[:4]))
+    if not isinstance(retval, ArrayObject):
+        raise TypeError(f"Expected an array of four values for {name}, got {retval}")
+    if (length := len(retval)) != 4:
+        if length > 4:
+            # Keep backwards-compatibility with files previously written in a
+            # broken way by pypdf, which carried more than four values.
+            logger_warning(
+                "Expected four values, got %(length)d: %(retval)s",
+                source=__name__,
+                length=length,
+                retval=retval,
+            )
+            retval = RectangleObject(tuple(retval[:4]))
+        else:
+            raise ValueError(
+                f"Expected four values for {name}, got {length}: {retval}"
+            )
     else:
-        retval = RectangleObject(retval)  # type: ignore
+        retval = RectangleObject(retval)
     _set_rectangle(self, name, retval)
     return retval
 
 
-def _set_rectangle(self: Any, name: str, value: Union[RectangleObject, float]) -> None:
+def _set_rectangle(self: Any, name: str, value: RectangleObject | float) -> None:
+    if isinstance(value, (list, tuple)) and len(value) < 4:
+        # The getter tolerates more than four values for backwards compatibility
+        # but cannot do anything with fewer, so writing them would produce a page
+        # whose box cannot be read back.
+        raise ValueError(
+            f"Expected four values for {name}, got {len(value)}: {value}"
+        )
     self[NameObject(name)] = value
 
 
@@ -241,7 +268,7 @@ class Transformation:
         return Transformation(ctm=(m[0], m[1], m[2], m[3], m[4] + tx, m[5] + ty))
 
     def scale(
-        self, sx: Optional[float] = None, sy: Optional[float] = None
+        self, sx: float | None = None, sy: float | None = None
     ) -> "Transformation":
         """
         Scale the contents of a page towards the origin of the coordinate system.
@@ -304,9 +331,9 @@ class Transformation:
 
     def apply_on(
         self,
-        pt: Union[tuple[float, float], list[float]],
+        pt: tuple[float, float] | list[float],
         as_object: bool = False,
-    ) -> Union[tuple[float, float], list[float]]:
+    ) -> tuple[float, float] | list[float]:
         """
         Apply the transformation matrix on the given point.
 
@@ -327,52 +354,125 @@ class Transformation:
 
 
 @dataclass
+class _ImageData:
+    """Cached image data extracted from a PDF image object."""
+
+    extension: str
+    data: bytes | None
+    image: Image | None
+
+
+@dataclass
 class ImageFile:
     """
-    Image within the PDF file. *This object is not designed to be built.*
+    Image within a PDF file.
 
-    This object should not be modified except using :func:`ImageFile.replace` to replace the image with a new one.
-    """
+    This object is not designed to be instantiated directly.
 
-    name: str = ""
-    """
-    Filename as identified within the PDF file.
+    The object should not be modified except using :meth:`replace`
+    to replace the image with a new one.
     """
 
-    data: bytes = b""
-    """
-    Data as bytes.
-    """
+    _name_stem: str = dataclass_field(default="", init=False, repr=False)
+    _inline_image_data: EncodedStreamObject | None = dataclass_field(
+        default=None, init=False, repr=False
+    )
+    _image_data: _ImageData | None = dataclass_field(
+        default=None, init=False, repr=False
+    )
 
-    image: Optional[Image] = None
-    """
-    Data as PIL image.
-    """
+    _indirect_reference: IndirectObject | None = None
+    _is_inline: bool = False
+    _is_displayed: bool = False
 
-    indirect_reference: Optional[IndirectObject] = None
-    """
-    Reference to the object storing the stream.
-    """
+    @property
+    def indirect_reference(self) -> IndirectObject | None:
+        """Reference to the object storing the stream."""
+        return self._indirect_reference
+
+    @property
+    def is_inline(self) -> bool:
+        """Whether this is an inline image."""
+        return self._is_inline
+
+    @property
+    def is_displayed(self) -> bool:
+        """Whether this image is displayed in the page content stream."""
+        return self._is_displayed
+
+    @property
+    def _stream(self) -> StreamObject:
+        if self.is_inline:
+            if self._inline_image_data is None:
+                raise ValueError("Inline image data is missing.")
+            return self._inline_image_data
+
+        if self.indirect_reference is None:
+            raise ValueError("Image indirect reference is missing.")
+
+        return cast(StreamObject, self.indirect_reference.get_object())
+
+    def _load(self) -> _ImageData:
+        if self._image_data is None:
+            from .generic._image_xobject import _xobj_to_image  # noqa: PLC0415
+
+            extension, data, image = _xobj_to_image(self._stream)
+            self._image_data = _ImageData(
+                extension=extension or "",
+                data=data,
+                image=image,
+            )
+
+        return self._image_data
+
+    @property
+    def name(self) -> str:
+        """
+        Filename as identified within the PDF file.
+
+        .. warning::
+
+            This value can contain arbitrary characters. Please make sure to
+            sanitize it before using it to write the file content to disk.
+        """
+        return f"{self._name_stem}{self._load().extension}"
+
+    @property
+    def data(self) -> bytes | None:
+        """Image data as bytes."""
+        return self._load().data
+
+    @property
+    def image(self) -> Image | None:
+        """Image data as PIL image."""
+        return self._load().image
+
+    @property
+    def width(self) -> int | None:
+        """The image width as declared on the stream."""
+        return self._stream.get(ImageAttributes.WIDTH)
+
+    @property
+    def height(self) -> int | None:
+        """The image height as declared on the stream."""
+        return self._stream.get(ImageAttributes.HEIGHT)
 
     def replace(self, new_image: Image, **kwargs: Any) -> None:
         """
         Replace the image with a new PIL image.
 
         Args:
-            new_image (PIL.Image.Image): The new PIL image to replace the existing image.
-            **kwargs: Additional keyword arguments to pass to `Image.save()`.
+            new_image: The new PIL image.
+            **kwargs: Additional keyword arguments passed to Image.save().
 
         Raises:
-            TypeError: If the image is inline or in a PdfReader.
-            TypeError: If the image does not belong to a PdfWriter.
-            TypeError: If `new_image` is not a PIL Image.
+            ImportError: If Pillow is not installed.
+            TypeError: If the image cannot be replaced in its current state.
+            TypeError: If new_image is not a PIL Image.
 
         Note:
-            This method replaces the existing image with a new image.
-            It is not allowed for inline images or images within a PdfReader.
-            The `kwargs` parameter allows passing additional parameters
-            to `Image.save()`, such as quality.
-
+            Replacement is not supported for inline images or images
+            belonging to a PdfReader.
         """
         if pil_not_imported:
             raise ImportError(
@@ -385,37 +485,68 @@ class ImageFile:
         from .generic._image_xobject import _xobj_to_image  # noqa: PLC0415
 
         if self.indirect_reference is None:
-            raise TypeError("Cannot update an inline image.")
+            raise TypeError("Cannot replace an inline image.")
+
         if not hasattr(self.indirect_reference.pdf, "_id_translated"):
-            raise TypeError("Cannot update an image not belonging to a PdfWriter.")
+            raise TypeError(
+                "Cannot replace an image not belonging to a PdfWriter."
+            )
+
         if not isinstance(new_image, Image):
             raise TypeError("new_image shall be a PIL Image")
+
         b = BytesIO()
         new_image.save(b, "PDF", **kwargs)
+
         reader = PdfReader(b)
         page_image = reader.pages[0].images[0]
+
         assert page_image.indirect_reference is not None
-        self.indirect_reference.pdf._objects[self.indirect_reference.idnum - 1] = (
-            page_image.indirect_reference.get_object()
-        )
+
+        self.indirect_reference.pdf._objects[
+            self.indirect_reference.idnum - 1
+        ] = page_image.indirect_reference.get_object()
+
         cast(
             PdfObject, self.indirect_reference.get_object()
         ).indirect_reference = self.indirect_reference
-        # change the object attributes
+
         extension, byte_stream, img = _xobj_to_image(
             cast(DictionaryObject, self.indirect_reference.get_object()),
             pillow_parameters=kwargs,
         )
+
         assert extension is not None
-        self.name = self.name[: self.name.rfind(".")] + extension
-        self.data = byte_stream
-        self.image = img
+        self._image_data = _ImageData(
+            extension=extension,
+            data=byte_stream,
+            image=img,
+        )
 
     def __str__(self) -> str:
-        return f"{self.__class__.__name__}(name={self.name}, data: {_human_readable_bytes(len(self.data))})"
+        image_data = self._load()
+
+        if image_data.data is None:
+            return f"{self.__class__.__name__}(name={self.name}, data: unavailable)"
+
+        return (
+            f"{self.__class__.__name__}("
+            f"name={self.name}, "
+            f"data: {_human_readable_bytes(len(image_data.data))})"
+        )
 
     def __repr__(self) -> str:
-        return self.__str__()[:-1] + f", hash: {hash(self.data)})"
+        if self._image_data is None:
+            return (
+                f"{self.__class__.__name__}("
+                f"is_inline={self.is_inline}, "
+                f"is_displayed={self.is_displayed}, "
+                "loaded=False)"
+            )
+
+        return self.__str__()[:-1] + (
+            f", hash: {hash(self._image_data.data)})"
+        )
 
 
 class VirtualListImages(Sequence[ImageFile]):
@@ -427,8 +558,8 @@ class VirtualListImages(Sequence[ImageFile]):
 
     def __init__(
         self,
-        ids_function: Callable[[], list[Union[str, list[str]]]],
-        get_function: Callable[[Union[str, list[str], tuple[str]]], ImageFile],
+        ids_function: Callable[[], list[str | list[str]]],
+        get_function: Callable[[str | list[str] | tuple[str]], ImageFile],
     ) -> None:
         self.ids_function = ids_function
         self.get_function = get_function
@@ -437,14 +568,14 @@ class VirtualListImages(Sequence[ImageFile]):
     def __len__(self) -> int:
         return len(self.ids_function())
 
-    def keys(self) -> list[Union[str, list[str]]]:
+    def keys(self) -> list[str | list[str]]:
         return self.ids_function()
 
-    def items(self) -> list[tuple[Union[str, list[str]], ImageFile]]:
-        return [(x, self[x]) for x in self.ids_function()]
+    def items(self) -> list[tuple[str | list[str], ImageFile]]:
+        return [(x, self.get_function(x)) for x in self.ids_function()]
 
     @overload
-    def __getitem__(self, index: Union[int, str, list[str]]) -> ImageFile:
+    def __getitem__(self, index: int | str | list[str]) -> ImageFile:
         ...
 
     @overload
@@ -452,8 +583,8 @@ class VirtualListImages(Sequence[ImageFile]):
         ...
 
     def __getitem__(
-        self, index: Union[int, slice, str, list[str], tuple[str]]
-    ) -> Union[ImageFile, Sequence[ImageFile]]:
+        self, index: int | slice | str | list[str] | tuple[str]
+    ) -> ImageFile | Sequence[ImageFile]:
         lst = self.ids_function()
         if isinstance(index, slice):
             indices = range(*index.indices(len(self)))
@@ -473,8 +604,8 @@ class VirtualListImages(Sequence[ImageFile]):
         return self.get_function(lst[index])
 
     def __iter__(self) -> Iterator[ImageFile]:
-        for i in range(len(self)):
-            yield self[i]
+        for image_id in self.ids_function():
+            yield self.get_function(image_id)
 
     def __str__(self) -> str:
         p = [f"Image_{i}={n}" for i, n in enumerate(self.ids_function())]
@@ -485,7 +616,7 @@ class PageObject(DictionaryObject):
     """
     PageObject represents a single page within a PDF file.
 
-    Typically these objects will be created by accessing the
+    Typically, these objects will be created by accessing the
     :attr:`pages<pypdf.PdfReader.pages>` property of the
     :class:`PdfReader<pypdf.PdfReader>` class, but it is
     also possible to create an empty page with the
@@ -502,17 +633,16 @@ class PageObject(DictionaryObject):
 
     def __init__(
         self,
-        pdf: Optional[PdfCommonDocProtocol] = None,
-        indirect_reference: Optional[IndirectObject] = None,
+        pdf: PdfCommonDocProtocol | None = None,
+        indirect_reference: IndirectObject | None = None,
     ) -> None:
         DictionaryObject.__init__(self)
         self.pdf = pdf
-        self.inline_images: Optional[dict[str, ImageFile]] = None
+        self._content_stream_images: dict[str, ImageFile | None] | None = None
         self.indirect_reference = indirect_reference
         if not is_null_or_none(indirect_reference):
             assert indirect_reference is not None, "mypy"
             self.update(cast(DictionaryObject, indirect_reference.get_object()))
-        self._font_width_maps: dict[str, tuple[dict[str, float], str, float]] = {}
 
     def hash_bin(self) -> int:
         """
@@ -543,13 +673,13 @@ class PageObject(DictionaryObject):
         space unit is 1/72 inch, and a value of 3 means that a user
         space unit is 3/72 inch.
         """
-        return cast(float, self.get(PG.USER_UNIT, 1))
+        return cast(float, self.get(PageAttributes.USER_UNIT, 1))
 
     @staticmethod
     def create_blank_page(
-        pdf: Optional[PdfCommonDocProtocol] = None,
-        width: Union[float, Decimal, None] = None,
-        height: Union[float, Decimal, None] = None,
+        pdf: PdfCommonDocProtocol | None = None,
+        width: float | Decimal | None = None,
+        height: float | Decimal | None = None,
     ) -> "PageObject":
         """
         Return a new blank page.
@@ -575,9 +705,9 @@ class PageObject(DictionaryObject):
         page = PageObject(pdf)
 
         # Creates a new page (cf PDF Reference §7.7.3.3)
-        page.__setitem__(NameObject(PG.TYPE), NameObject("/Page"))
-        page.__setitem__(NameObject(PG.PARENT), NullObject())
-        page.__setitem__(NameObject(PG.RESOURCES), DictionaryObject())
+        page.__setitem__(NameObject(PageAttributes.TYPE), NameObject("/Page"))
+        page.__setitem__(NameObject(PageAttributes.PARENT), NullObject())
+        page.__setitem__(NameObject(PageAttributes.RESOURCES), DictionaryObject())
         if width is None or height is None:
             if pdf is not None and len(pdf.pages) > 0:
                 lastpage = pdf.pages[len(pdf.pages) - 1]
@@ -586,92 +716,139 @@ class PageObject(DictionaryObject):
             else:
                 raise PageSizeNotDefinedError
         page.__setitem__(
-            NameObject(PG.MEDIABOX), RectangleObject((0, 0, width, height))  # type: ignore
+            NameObject(PageAttributes.MEDIABOX), RectangleObject((0, 0, width, height))
         )
 
         return page
 
     def _get_ids_image(
         self,
-        obj: Optional[DictionaryObject] = None,
-        ancest: Optional[list[str]] = None,
-        call_stack: Optional[list[Any]] = None,
-    ) -> list[Union[str, list[str]]]:
+        obj: DictionaryObject | None = None,
+        ancest: list[str] | None = None,
+        call_stack: list[Any] | None = None,
+    ) -> list[str | list[str]]:
         if call_stack is None:
             call_stack = []
         _i = getattr(obj, "indirect_reference", None)
         if _i in call_stack:
             return []
         call_stack.append(_i)
-        if self.inline_images is None:
-            self.inline_images = self._get_inline_images()
+        if self._content_stream_images is None:
+            self._content_stream_images = self._parse_images_from_content_stream()
         if obj is None:
             obj = self
         if ancest is None:
             ancest = []
-        lst: list[Union[str, list[str]]] = []
-        if (
-                PG.RESOURCES not in obj or
-                is_null_or_none(resources := obj[PG.RESOURCES]) or
-                RES.XOBJECT not in cast(DictionaryObject, resources)
-        ):
-            return [] if self.inline_images is None else list(self.inline_images.keys())
+        lst: list[str | list[str]] = []
+        resources = obj.get(PageAttributes.RESOURCES, NullObject()).get_object()
+        if not isinstance(resources, DictionaryObject):
+            if not is_null_or_none(resources):
+                logger_warning(
+                    "Resources are not a dictionary: %(resources)s",
+                    source=__name__,
+                    resources=resources,
+                )
+            resources = DictionaryObject()
+        if Resources.XOBJECT not in resources:
+            # Forms without XObject resources have no images inside them
+            if len(ancest) > 0:
+                return []
+            # for inline images, cache dict entries are not None
+            return [image_name for image_name, image_value in self._content_stream_images.items() if image_value]
 
-        x_object = resources[RES.XOBJECT].get_object()  # type: ignore
+        x_object = resources[Resources.XOBJECT].get_object()
+        if not isinstance(x_object, DictionaryObject):
+            logger_warning(
+                "XObject resources are not a dictionary: %(x_object)s",
+                source=__name__,
+                x_object=x_object,
+            )
+            return []
+
+        # Iterate through all XObject resources
         for o in x_object:
-            if not isinstance(x_object[o], StreamObject):
+            entry = x_object[o]
+            # Skip non-stream objects (only process StreamObject)
+            if not isinstance(entry, StreamObject):
                 continue
-            if x_object[o][ImageAttributes.SUBTYPE] == "/Image":
+            if entry.get(ImageAttributes.SUBTYPE, "") == "/Image":
+                # If it's an image, add it to lst for further processing
                 lst.append(o if len(ancest) == 0 else [*ancest, o])
-            else:  # is a form with possible images inside
-                lst.extend(self._get_ids_image(x_object[o], [*ancest, o], call_stack))
-        assert self.inline_images is not None
-        lst.extend(list(self.inline_images.keys()))
-        return lst
+            else:
+                # If it's a form, recursively search for images inside it
+                # Forms may contain images that are Do-referenced in their content stream
+                lst.extend(self._get_ids_image(entry, [*ancest, o], call_stack))
+
+        # Removes duplicates and preserves order
+        deduplicated = lst.copy()
+        # A set for the membership check below; a list makes it O(n) per image.
+        # lst can already hold inline image names: a form XObject with its own
+        # /XObject resources returns them from the recursive call.
+        # The lists in lst are images inside forms. They are unhashable and
+        # never equal an inline image name, so they are left out.
+        seen = {name for name in lst if isinstance(name, str)}
+
+        # Add inline images from _content_stream_images
+        for object_name, object_value in self._content_stream_images.items():
+            # inline images have cache populated
+            if object_name not in seen and object_value:
+                deduplicated.append(object_name)
+                seen.add(object_name)
+
+        return deduplicated
 
     def _get_image(
         self,
-        id: Union[str, list[str], tuple[str]],
-        obj: Optional[DictionaryObject] = None,
+        image_id: str | list[str] | tuple[str],
+        obj: DictionaryObject | None = None,
     ) -> ImageFile:
         if obj is None:
             obj = cast(DictionaryObject, self)
-        if isinstance(id, tuple):
-            id = list(id)
-        if isinstance(id, list) and len(id) == 1:
-            id = id[0]
-        xobjs: Optional[DictionaryObject] = None
-        try:
-            xobjs = cast(
-                DictionaryObject, cast(DictionaryObject, obj[PG.RESOURCES])[RES.XOBJECT]
+        if isinstance(image_id, tuple):
+            image_id = list(image_id)
+        if isinstance(image_id, list) and len(image_id) == 1:
+            image_id = image_id[0]
+        xobjs: DictionaryObject | None = None
+        resources = obj.get(PageAttributes.RESOURCES, NullObject()).get_object()
+        if isinstance(resources, DictionaryObject) and Resources.XOBJECT in resources:
+            xobjs = cast(DictionaryObject, resources[Resources.XOBJECT])
+        elif not (image_id[0] == "~" and image_id[-1] == "~"):
+            raise KeyError(
+                f"Cannot access image object {image_id} without XObject resources"
             )
-        except KeyError as exc:
-            if not (id[0] == "~" and id[-1] == "~"):
-                raise KeyError(
-                    f"Cannot access image object {id} without XObject resources"
-                ) from exc
-        if isinstance(id, str):
-            if id[0] == "~" and id[-1] == "~":
-                if self.inline_images is None:
-                    self.inline_images = self._get_inline_images()
-                if self.inline_images is None:
-                    raise KeyError("No inline image can be found")
-                return self.inline_images[id]
+        if isinstance(image_id, str):
+            if image_id[0] == "~" and image_id[-1] == "~":
+                if self._content_stream_images is None:
+                    self._content_stream_images = self._parse_images_from_content_stream()
+                if image_id not in self._content_stream_images:
+                    raise KeyError(f"Image {image_id} not found")
+                image_file = self._content_stream_images[image_id]
+                assert image_file is not None
+                return image_file
 
+            # Do-referenced image name (non-inline string keys like /Im0)
             assert xobjs is not None
-            from .generic._image_xobject import _xobj_to_image  # noqa: PLC0415
-            imgd = _xobj_to_image(cast(DictionaryObject, xobjs[id]))
-            extension, byte_stream = imgd[:2]
-            return ImageFile(
-                name=f"{id[1:]}{extension}",
-                data=byte_stream,
-                image=imgd[2],
-                indirect_reference=xobjs[id].indirect_reference,
+            if image_id not in xobjs:
+                raise KeyError(f"Image {image_id} not found")
+            xobj = cast(DictionaryObject, xobjs[image_id])
+            if xobj.get(ImageAttributes.SUBTYPE, "") != "/Image":
+                raise KeyError(f"XObject {image_id} is not an image")
+
+            # Check if displayed (in content stream)
+            is_displayed = self._content_stream_images is not None and image_id in self._content_stream_images
+
+            image_file = ImageFile(
+                _indirect_reference=xobj.indirect_reference,
+                _is_inline=False,
+                _is_displayed=is_displayed
             )
+            image_file._name_stem = image_id[1:]
+            return image_file
+
         # in a subobject
         assert xobjs is not None
-        ids = id[1:]
-        return self._get_image(ids, cast(DictionaryObject, xobjs[id[0]]))
+        ids = image_id[1:]
+        return self._get_image(ids, cast(DictionaryObject, xobjs[image_id[0]]))
 
     @property
     def images(self) -> VirtualListImages:
@@ -689,63 +866,111 @@ class PageObject(DictionaryObject):
             * `reader.pages[0].images['/TP1','/Image1']` # return image '/Image1' within '/TP1' XObject form
             * `for img in reader.pages[0].images:` # loops through all objects
 
-        images.keys() and images.items() can be used.
-
-        The ImageFile has the following properties:
-
-            * `.name` : name of the object
-            * `.data` : bytes of the object
-            * `.image` : PIL Image Object
-            * `.indirect_reference` : object reference
-
-        and the following methods:
-            `.replace(new_image: PIL.Image.Image, **kwargs)` :
-                replace the image in the pdf with the new image
-                applying the saving parameters indicated (such as quality)
-
         Example usage:
 
-            reader.pages[0].images[0].replace(Image.open("new_image.jpg"), quality=20)
-
-        Inline images are extracted and named ~0~, ~1~, ..., with the
-        indirect_reference set to None.
+            >>> from pypdf import PdfWriter
+            >>> writer = PdfWriter()
+            >>> page = writer.add_blank_page(800, 600)
+            >>> images = page.images
 
         """
         return VirtualListImages(self._get_ids_image, self._get_image)
+
+    @property
+    def inline_images(self) -> NoReturn:
+        """
+        Return only inline images from the page.
+
+        .. deprecated::
+            Use :attr:`images` and filter by :attr:`ImageFile.is_inline` instead.
+            This property has been removed in pypdf 7.0.
+
+        Examples:
+            >>> from pypdf import PdfWriter
+            >>> writer = PdfWriter()
+            >>> page = writer.add_blank_page(800,600)
+            >>> for image_name, image_file in page.images.items():
+            ...     if image_file.is_inline:
+            ...         print(f"{image_name} is inline")
+        """
+        deprecation_with_replacement(
+            "PageObject.inline_images",
+            "PageObject.images",
+            "7.0.0",
+        )
+
+    @inline_images.setter
+    def inline_images(self, value: dict[str, ImageFile] | None) -> NoReturn:
+        deprecation_no_replacement(
+            "PageObject.inline_images",
+            "7.0.0",
+        )
 
     def _translate_value_inline_image(self, k: str, v: PdfObject) -> PdfObject:
         """Translate values used in inline image"""
         try:
             v = NameObject(_INLINE_IMAGE_VALUE_MAPPING[cast(str, v)])
-        except (TypeError, KeyError):
+        except (TypeError, KeyError) as exception:
             if isinstance(v, NameObject):
                 # It is a custom name, thus we have to look in resources.
                 # The only applicable case is for ColorSpace.
-                try:
-                    res = cast(DictionaryObject, self["/Resources"])["/ColorSpace"]
-                    v = cast(DictionaryObject, res)[v]
-                except KeyError:  # for res and v
-                    raise PdfReadError(f"Cannot find resource entry {v} for {k}")
+                resources = self.get("/Resources", NullObject()).get_object()
+                if not isinstance(resources, DictionaryObject):
+                    if not is_null_or_none(resources):
+                        logger_warning(
+                            "Resources are not a dictionary: %(resources)s",
+                            source=__name__,
+                            resources=resources,
+                        )
+                    resources = DictionaryObject()
+                if "/ColorSpace" in resources and v in (
+                    color_space := cast(DictionaryObject, resources["/ColorSpace"])
+                ):
+                    return color_space[v]
+                raise PdfReadError(f"Cannot find resource entry {v} for {k}") from exception
         return v
 
-    def _get_inline_images(self) -> dict[str, ImageFile]:
-        """Load inline images. Entries will be identified as `~1~`."""
+    def _parse_images_from_content_stream(self) -> dict[str, ImageFile | None]:
+        """Load images from content stream. Includes both inline images and Do-referenced images.
+
+        This method scans the page content stream and extracts:
+
+        1. **Inline images** (~0~, ~1~...): Embedded directly in content stream via BI/EI operators
+           - is_inline=True, is_displayed=True, indirect_reference=None
+
+        2. **Do-referenced objects** (/Im0, /Im1..., /Form1...): Referenced via "Do" operator
+           - is_inline=False, is_displayed=True, indirect_reference=<image object>
+
+        3. **Pure XObject images** (/I0, /Image1...): Defined in Resources only (not in content stream)
+           - is_inline=False, is_displayed=False, indirect_reference=<image object>
+
+        Returns:
+            Dictionary mapping names to ImageFile instances (inline) or None (Do-referenced).
+        """
         content = self.get_contents()
         if is_null_or_none(content):
             return {}
         imgs_data = []
+        do_image_names: list[bytes] = []
         assert content is not None, "mypy"
         for param, ope in content.operations:
             if ope == b"INLINE IMAGE":
                 imgs_data.append(
                     {"settings": param["settings"], "__streamdata__": param["data"]}
                 )
+            elif ope == b"Do" and param:
+                do_image_names.append(param[0])  # First operand is the XObject name
             elif ope in (b"BI", b"EI", b"ID"):  # pragma: no cover
                 raise PdfReadError(
                     f"{ope!r} operator met whereas not expected, "
                     "please share use case with pypdf dev team"
                 )
-        files = {}
+
+        files: dict[str, ImageFile | None] = {}
+        # Process Do-referenced objects first (images + forms, no subtype check)
+        files = dict.fromkeys(list(map(str, do_image_names)), None)
+
+        # Then process inline images
         for num, ii in enumerate(imgs_data):
             init = {
                 "__streamdata__": ii["__streamdata__"],
@@ -760,18 +985,28 @@ class PageObject(DictionaryObject):
                     )
                 else:
                     v = self._translate_value_inline_image(k, v)
-                k = NameObject(_INLINE_IMAGE_KEY_MAPPING[k])
+                if k in _INLINE_IMAGE_KEY_MAPPING:
+                    k = NameObject(_INLINE_IMAGE_KEY_MAPPING[k])
+                else:
+                    logger_warning(
+                        "Unknown inline image key %(key)s, keeping it as-is.",
+                        source=__name__,
+                        key=k,
+                    )
+                    k = NameObject(k)
                 if k not in init:
                     init[k] = v
             ii["object"] = EncodedStreamObject.initialize_from_dictionary(init)
-            from .generic._image_xobject import _xobj_to_image  # noqa: PLC0415
-            extension, byte_stream, img = _xobj_to_image(ii["object"])
-            files[f"~{num}~"] = ImageFile(
-                name=f"~{num}~{extension}",
-                data=byte_stream,
-                image=img,
-                indirect_reference=None,
+
+            image_file = ImageFile(
+                _indirect_reference=None,
+                _is_inline=True,
+                _is_displayed=True
             )
+            image_file._inline_image_data = ii["object"]
+            image_file._name_stem = f"~{num}~"
+            files[f"~{num}~"] = image_file
+
         return files
 
     @property
@@ -782,12 +1017,14 @@ class PageObject(DictionaryObject):
         This number has to be a multiple of 90 degrees: 0, 90, 180, or 270 are
         valid values. This property does not affect ``/Contents``.
         """
-        rotate_obj = self.get(PG.ROTATE, 0)
+        rotate_obj = self.get(PageAttributes.ROTATE, 0)
+        if is_null_or_none(rotate_obj):
+            return 0
         return rotate_obj if isinstance(rotate_obj, int) else rotate_obj.get_object()
 
     @rotation.setter
     def rotation(self, r: float) -> None:
-        self[NameObject(PG.ROTATE)] = NumberObject((((int(r) + 45) // 90) * 90) % 360)
+        self[NameObject(PageAttributes.ROTATE)] = NumberObject((((int(r) + 45) // 90) * 90) % 360)
 
     def transfer_rotation_to_content(self) -> None:
         """
@@ -812,7 +1049,7 @@ class PageObject(DictionaryObject):
         self.add_transformation(trsf, False)
         for b in ["/MediaBox", "/CropBox", "/BleedBox", "/TrimBox", "/ArtBox"]:
             if b in self:
-                rr = RectangleObject(self[b])  # type: ignore
+                rr = RectangleObject(self[b])  # type: ignore[arg-type]
                 pt1 = trsf.apply_on(rr.lower_left)
                 pt2 = trsf.apply_on(rr.upper_right)
                 self[NameObject(b)] = RectangleObject(
@@ -837,15 +1074,15 @@ class PageObject(DictionaryObject):
         """
         if angle % 90 != 0:
             raise ValueError("Rotation angle must be a multiple of 90")
-        self[NameObject(PG.ROTATE)] = NumberObject(self.rotation + angle)
+        self[NameObject(PageAttributes.ROTATE)] = NumberObject(self.rotation + angle)
         return self
 
     def _merge_resources(
         self,
-        res1: DictionaryObject,
-        res2: DictionaryObject,
-        resource: Any,
-        new_res1: bool = True,
+        original_resources: DictionaryObject,
+        page2_resources: DictionaryObject,
+        resource_type: Any,
+        copy_original: bool = True,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         try:
             assert isinstance(self.indirect_reference, IndirectObject)
@@ -871,7 +1108,7 @@ class PageObject(DictionaryObject):
                 value.
 
             """
-            value = page2res.raw_get(base_key)
+            value = page2_type_resources.raw_get(base_key)
             # TODO: a possible improvement for writer, the indirect_reference
             # cannot be found because translated
 
@@ -881,8 +1118,8 @@ class PageObject(DictionaryObject):
             # to be maximally annoying.
             computed_key = base_key
             idx = 0
-            while computed_key in new_res:
-                if new_res.raw_get(computed_key) == value:
+            while computed_key in merged_type_resources:
+                if merged_type_resources.raw_get(computed_key) == value:
                     # there's already a resource of this name, with the exact
                     # same value
                     return computed_key, True
@@ -890,42 +1127,40 @@ class PageObject(DictionaryObject):
                 idx += 1
             return computed_key, False
 
-        if new_res1:
-            new_res = DictionaryObject()
-            new_res.update(res1.get(resource, DictionaryObject()).get_object())
+        if copy_original:
+            merged_type_resources = DictionaryObject()
+            merged_type_resources.update(original_resources.get(resource_type, DictionaryObject()).get_object())
         else:
-            new_res = cast(DictionaryObject, res1[resource])
-        page2res = cast(
-            DictionaryObject, res2.get(resource, DictionaryObject()).get_object()
+            merged_type_resources = cast(DictionaryObject, original_resources[resource_type])
+        page2_type_resources = cast(
+            DictionaryObject, page2_resources.get(resource_type, DictionaryObject()).get_object()
         )
-        rename_res = {}
-        for key in page2res:
+        rename_mapping = {}
+        for key in page2_type_resources:
             unique_key, same_value = compute_unique_key(key)
-            newname = NameObject(unique_key)
+            new_name = NameObject(unique_key)
             if key != unique_key:
                 # we have to use a different name for this
-                rename_res[key] = newname
+                rename_mapping[key] = new_name
 
             if not same_value:
                 if is_pdf_writer:
-                    new_res[newname] = page2res.raw_get(key).clone(pdf)
-                    try:
-                        new_res[newname] = new_res[newname].indirect_reference
-                    except AttributeError:
-                        pass
+                    merged_type_resources[new_name] = page2_type_resources.raw_get(key).clone(pdf)
+                    with contextlib.suppress(AttributeError):
+                        merged_type_resources[new_name] = merged_type_resources[new_name].indirect_reference
                 else:
-                    new_res[newname] = page2res.raw_get(key)
-            lst = sorted(new_res.items())
-            new_res.clear()
+                    merged_type_resources[new_name] = page2_type_resources.raw_get(key)
+            lst = sorted(merged_type_resources.items())
+            merged_type_resources.clear()
             for el in lst:
-                new_res[el[0]] = el[1]
-        return new_res, rename_res
+                merged_type_resources[el[0]] = el[1]
+        return merged_type_resources, rename_mapping
 
     @staticmethod
     def _content_stream_rename(
         stream: ContentStream,
         rename: dict[Any, Any],
-        pdf: Optional[PdfCommonDocProtocol],
+        pdf: PdfCommonDocProtocol | None,
     ) -> ContentStream:
         if not rename:
             return stream
@@ -940,27 +1175,36 @@ class PageObject(DictionaryObject):
                     if isinstance(op, NameObject):
                         operands[i] = rename.get(op, op)
             else:
-                raise KeyError(f"Type of operands is {type(operands)}")
+                # It's not expected to ever hit this branch.
+                # The new content stream parses the data of the old one instead
+                # of copying its operations, so the operands are a list or the
+                # dictionary of an inline image.
+                raise AssertionError(f"Type of operands is {type(operands)}")  # noqa: TRY004
         return stream
 
     @staticmethod
     def _add_transformation_matrix(
         contents: Any,
-        pdf: Optional[PdfCommonDocProtocol],
+        pdf: PdfCommonDocProtocol | None,
         ctm: CompressedTransformationMatrix,
     ) -> ContentStream:
         """Add transformation matrix at the beginning of the given contents stream."""
-        content_stream = ContentStream(contents, pdf)
-        content_stream.operations.insert(
-            0,
-            (
-                [FloatObject(x) for x in ctm],
-                b"cm",
-            ),
-        )
+        # A content stream is changed in place, without being serialized and parsed again.
+        content_stream = contents if isinstance(contents, ContentStream) else ContentStream(contents, pdf)
+        operands = [FloatObject(x) for x in ctm]
+        if content_stream._operations or not content_stream._data:
+            content_stream._operations.insert(0, (operands, b"cm"))
+            content_stream._data = b""
+        else:
+            # The content is not parsed: the bytes of the operation are put in front, like in isolate_graphics_state().
+            operation = BytesIO()
+            for operand in operands:
+                operand.write_to_stream(operation)
+                operation.write(b" ")
+            content_stream._data = operation.getvalue() + b"cm\n" + content_stream._data
         return content_stream
 
-    def _get_contents_as_bytes(self) -> Optional[bytes]:
+    def _get_contents_as_bytes(self) -> bytes | None:
         """
         Return the page contents as bytes.
 
@@ -968,14 +1212,14 @@ class PageObject(DictionaryObject):
             The ``/Contents`` object as bytes, or ``None`` if it doesn't exist.
 
         """
-        if PG.CONTENTS in self:
-            obj = self[PG.CONTENTS].get_object()
+        if PageAttributes.CONTENTS in self:
+            obj = self[PageAttributes.CONTENTS].get_object()
             if isinstance(obj, list):
                 return b"".join(x.get_object().get_data() for x in obj)
             return cast(EncodedStreamObject, obj).get_data()
         return None
 
-    def get_contents(self) -> Optional[ContentStream]:
+    def get_contents(self) -> ContentStream | None:
         """
         Access the page contents.
 
@@ -984,20 +1228,27 @@ class PageObject(DictionaryObject):
             ``/Contents`` is optional, as described in §7.7.3.3 of the PDF Reference.
 
         """
-        if PG.CONTENTS in self:
+        if PageAttributes.CONTENTS in self:
             try:
                 pdf = cast(IndirectObject, self.indirect_reference).pdf
             except AttributeError:
                 pdf = None
-            obj = self[PG.CONTENTS]
+            obj = self[PageAttributes.CONTENTS]
             if is_null_or_none(obj):
                 return None
             resolved_object = obj.get_object()
+            if not isinstance(resolved_object, (ArrayObject, StreamObject)):
+                logger_warning(
+                    "Page contents are not a stream or an array: %(contents)s",
+                    source=__name__,
+                    contents=resolved_object,
+                )
+                return None
             return ContentStream(resolved_object, pdf)
         return None
 
     def replace_contents(
-        self, content: Union[None, ContentStream, EncodedStreamObject, ArrayObject]
+        self, content: ContentStream | EncodedStreamObject | ArrayObject | None
     ) -> None:
         """
         Replace the page contents with the new content and nullify old objects
@@ -1006,58 +1257,53 @@ class PageObject(DictionaryObject):
         """
         if not hasattr(self, "indirect_reference") or self.indirect_reference is None:
             # the page is not attached : the content is directly attached.
-            self[NameObject(PG.CONTENTS)] = content
+            self[NameObject(PageAttributes.CONTENTS)] = content
             return
 
         from pypdf._writer import PdfWriter  # noqa: PLC0415
         if not isinstance(self.indirect_reference.pdf, PdfWriter):
-            deprecate(
+            deprecation(
                 "Calling `PageObject.replace_contents()` for pages not assigned to a writer is deprecated "
-                "and will be removed in pypdf 7.0.0. Attach the page to the writer first or use "
+                "and has been removed in pypdf 7.0.0. Attach the page to the writer first or use "
                 "`PdfWriter(clone_from=...)` directly. The existing approach has proved being unreliable."
             )
 
         writer = self.indirect_reference.pdf
-        if isinstance(self.get(PG.CONTENTS, None), ArrayObject):
-            content_array = cast(ArrayObject, self[PG.CONTENTS])
-            for reference in content_array:
-                try:
-                    writer._replace_object(indirect_reference=reference.indirect_reference, obj=NullObject())
-                except ValueError:
-                    # Occurs when called on PdfReader.
-                    pass
+        # Resolve /Contents because it may be an indirect reference to an
+        # ArrayObject. Without resolving it, an indirect contents array is not
+        # recognized and its stream objects are left in the writer's object list.
+        old_contents = self.get(PageAttributes.CONTENTS, None)
+        if old_contents is not None:
+            old_contents = old_contents.get_object()
+        if isinstance(old_contents, ArrayObject):
+            for reference in old_contents:
+                if not isinstance(reference, IndirectObject):
+                    # Direct objects are not part of the writer's object list.
+                    continue
+                writer._replace_object(indirect_reference=reference, obj=NullObject())
 
         if isinstance(content, ArrayObject):
             content = ArrayObject(writer._add_object(obj) for obj in content)
 
         if is_null_or_none(content):
-            if PG.CONTENTS not in self:
+            if PageAttributes.CONTENTS not in self:
                 return
-            assert self[PG.CONTENTS].indirect_reference is not None
-            writer._replace_object(indirect_reference=self[PG.CONTENTS].indirect_reference, obj=NullObject())
-            del self[PG.CONTENTS]
-        elif not hasattr(self.get(PG.CONTENTS, None), "indirect_reference"):
-            try:
-                self[NameObject(PG.CONTENTS)] = writer._add_object(content)
-            except AttributeError:
-                # applies at least for page not in writer
-                # as a backup solution, we put content as an object although not in accordance with pdf ref
-                # this will be fixed with the _add_object
-                self[NameObject(PG.CONTENTS)] = content
+            contents_reference = self[PageAttributes.CONTENTS].indirect_reference
+            assert contents_reference is not None, "mypy"
+            writer._replace_object(indirect_reference=contents_reference, obj=NullObject())
+            del self[PageAttributes.CONTENTS]
+        elif not hasattr(self.get(PageAttributes.CONTENTS, None), "indirect_reference"):
+            assert content is not None, "mypy"
+            self[NameObject(PageAttributes.CONTENTS)] = writer._add_object(content)
         else:
             assert content is not None, "mypy"
             content.indirect_reference = self[
-                PG.CONTENTS
+                PageAttributes.CONTENTS
             ].indirect_reference  # TODO: in the future may require generation management
-            try:
-                writer._replace_object(indirect_reference=content.indirect_reference, obj=content)
-            except AttributeError:
-                # applies at least for page not in writer
-                # as a backup solution, we put content as an object although not in accordance with pdf ref
-                # this will be fixed with the _add_object
-                self[NameObject(PG.CONTENTS)] = content
-        # forces recalculation of inline_images
-        self.inline_images = None
+            assert content.indirect_reference is not None, "mypy"
+            writer._replace_object(indirect_reference=content.indirect_reference, obj=content)
+        # forces recalculation of images
+        self._content_stream_images = None
 
     def merge_page(
         self, page2: "PageObject", expand: bool = False, over: bool = True
@@ -1084,8 +1330,8 @@ class PageObject(DictionaryObject):
     def _merge_page(
         self,
         page2: "PageObject",
-        page2_transformation: Optional[Callable[[Any], ContentStream]] = None,
-        ctm: Optional[CompressedTransformationMatrix] = None,
+        page2_transformation: Callable[[Any], ContentStream] | None = None,
+        ctm: CompressedTransformationMatrix | None = None,
         over: bool = True,
         expand: bool = False,
     ) -> None:
@@ -1103,40 +1349,40 @@ class PageObject(DictionaryObject):
 
         new_resources = DictionaryObject()
         rename: dict[str, Any] = {}
-        original_resources = cast(DictionaryObject, self.get(PG.RESOURCES, DictionaryObject()).get_object())
-        page2_resources = cast(DictionaryObject, page2.get(PG.RESOURCES, DictionaryObject()).get_object())
-        new_annots = ArrayObject()
+        original_resources = cast(DictionaryObject, self.get(PageAttributes.RESOURCES, DictionaryObject()).get_object())
+        page2_resources = cast(DictionaryObject, page2.get(PageAttributes.RESOURCES, DictionaryObject()).get_object())
+        new_annotations = ArrayObject()
 
         for page in (self, page2):
-            if PG.ANNOTS in page:
-                annots = page[PG.ANNOTS]
-                if isinstance(annots, ArrayObject):
-                    new_annots.extend(annots)
-        self[NameObject(PG.ANNOTS)] = new_annots
+            if PageAttributes.ANNOTS in page:
+                annotations = page[PageAttributes.ANNOTS]
+                if isinstance(annotations, ArrayObject):
+                    new_annotations.extend(annotations)
+        self[NameObject(PageAttributes.ANNOTS)] = new_annotations
 
-        for res in (
-            RES.EXT_G_STATE,
-            RES.COLOR_SPACE,
-            RES.PATTERN,
-            RES.SHADING,
-            RES.XOBJECT,
-            RES.FONT,
-            RES.PROPERTIES,
+        for resource_type in (
+            Resources.EXT_G_STATE,
+            Resources.COLOR_SPACE,
+            Resources.PATTERN,
+            Resources.SHADING,
+            Resources.XOBJECT,
+            Resources.FONT,
+            Resources.PROPERTIES,
         ):
-            new, new_resource_name = self._merge_resources(
-                original_resources, page2_resources, res
+            merged_type_resources, rename_mapping = self._merge_resources(
+                original_resources, page2_resources, resource_type
             )
-            if new:
-                new_resources[NameObject(res)] = new
-                rename.update(new_resource_name)
+            if merged_type_resources:
+                new_resources[NameObject(resource_type)] = merged_type_resources
+                rename.update(rename_mapping)
 
         # Combine /ProcSet sets, making sure there is a consistent order
-        new_resources[NameObject(RES.PROC_SET)] = ArrayObject(
+        new_resources[NameObject(Resources.PROC_SET)] = ArrayObject(
             sorted(
                 set(
-                    original_resources.get(RES.PROC_SET, ArrayObject()).get_object()
+                    original_resources.get(Resources.PROC_SET, ArrayObject()).get_object()
                 ).union(
-                    set(page2_resources.get(RES.PROC_SET, ArrayObject()).get_object())
+                    set(page2_resources.get(Resources.PROC_SET, ArrayObject()).get_object())
                 )
             )
         )
@@ -1149,19 +1395,17 @@ class PageObject(DictionaryObject):
 
         page2_content = page2.get_contents()
         if page2_content is not None:
-            rect = getattr(page2, MERGE_CROP_BOX)
+            configuration = get_configuration()
+            rect = getattr(page2, configuration.page_merge_box)
             page2_content.operations.insert(
                 0,
                 (
-                    map(
-                        FloatObject,
-                        [
-                            rect.left,
-                            rect.bottom,
-                            rect.width,
-                            rect.height,
-                        ],
-                    ),
+                    [
+                        FloatObject(rect.left),
+                        FloatObject(rect.bottom),
+                        FloatObject(rect.width),
+                        FloatObject(rect.height),
+                    ],
                     b"re",
                 ),
             )
@@ -1183,15 +1427,15 @@ class PageObject(DictionaryObject):
             self._expand_mediabox(page2, ctm)
 
         self.replace_contents(ContentStream(new_content_array, self.pdf))
-        self[NameObject(PG.RESOURCES)] = new_resources
+        self[NameObject(PageAttributes.RESOURCES)] = new_resources
 
         return None
 
     def _merge_page_writer(
         self,
         page2: "PageObject",
-        page2transformation: Optional[Callable[[Any], ContentStream]] = None,
-        ctm: Optional[CompressedTransformationMatrix] = None,
+        page2_transformation: Callable[[Any], ContentStream] | None = None,
+        ctm: CompressedTransformationMatrix | None = None,
         over: bool = True,
         expand: bool = False,
     ) -> None:
@@ -1201,86 +1445,107 @@ class PageObject(DictionaryObject):
         assert isinstance(self.indirect_reference, IndirectObject)
         pdf = self.indirect_reference.pdf
 
-        if PG.RESOURCES not in self:
-            self[NameObject(PG.RESOURCES)] = DictionaryObject()
-        original_resources = cast(DictionaryObject, self[PG.RESOURCES].get_object())
-        if PG.RESOURCES not in page2:
-            page2resources = DictionaryObject()
-        else:
-            page2resources = cast(DictionaryObject, page2[PG.RESOURCES].get_object())
+        original_resources = _get_page_resources(self, inherit=False)
+        if self.get(PageAttributes.RESOURCES, NullObject()).get_object() is not original_resources:
+            # missing, null or malformed: the merged resources are stored in a new dictionary
+            self[NameObject(PageAttributes.RESOURCES)] = original_resources
+        page2_resources = _get_page_resources(page2, inherit=False)
 
         rename = {}
-        for res in (
-            RES.EXT_G_STATE,
-            RES.COLOR_SPACE,
-            RES.PATTERN,
-            RES.SHADING,
-            RES.XOBJECT,
-            RES.FONT,
-            RES.PROPERTIES,
+        for resource_type in (
+            Resources.EXT_G_STATE,
+            Resources.COLOR_SPACE,
+            Resources.PATTERN,
+            Resources.SHADING,
+            Resources.XOBJECT,
+            Resources.FONT,
+            Resources.PROPERTIES,
         ):
-            if res in page2resources:
-                if res not in original_resources:
-                    original_resources[NameObject(res)] = DictionaryObject()
-                _, newrename = self._merge_resources(
-                    original_resources, page2resources, res, False
+            if resource_type in page2_resources:
+                if resource_type not in original_resources:
+                    original_resources[NameObject(resource_type)] = DictionaryObject()
+                _, new_rename = self._merge_resources(
+                    original_resources, page2_resources, resource_type, False
                 )
-                rename.update(newrename)
+                rename.update(new_rename)
         # Combine /ProcSet sets
-        if RES.PROC_SET in page2resources:
-            if RES.PROC_SET not in original_resources:
-                original_resources[NameObject(RES.PROC_SET)] = ArrayObject()
-            arr = cast(ArrayObject, original_resources[RES.PROC_SET])
-            for x in cast(ArrayObject, page2resources[RES.PROC_SET]):
-                if x not in arr:
-                    arr.append(x)
-            arr.sort()
+        if Resources.PROC_SET in page2_resources:
+            if Resources.PROC_SET not in original_resources:
+                original_resources[NameObject(Resources.PROC_SET)] = ArrayObject()
+            procedure_sets = cast(ArrayObject, original_resources[Resources.PROC_SET])
+            for procedure_set in cast(ArrayObject, page2_resources[Resources.PROC_SET]):
+                if procedure_set not in procedure_sets:
+                    procedure_sets.append(procedure_set)
+            procedure_sets.sort()
 
-        if not is_null_or_none(page2.get(PG.ANNOTS, None)):
-            if PG.ANNOTS not in self:
-                self[NameObject(PG.ANNOTS)] = ArrayObject()
-            annots = cast(ArrayObject, self[PG.ANNOTS].get_object())
+        if not is_null_or_none(page2.get(PageAttributes.ANNOTS, None)):
+            annotations = self.get(PageAttributes.ANNOTS, NullObject()).get_object()
+            if not isinstance(annotations, ArrayObject):
+                if not is_null_or_none(annotations):
+                    logger_warning(
+                        "Annotations are not an array: %(annotations)s",
+                        source=__name__,
+                        annotations=annotations,
+                    )
+                annotations = ArrayObject()
+                self[NameObject(PageAttributes.ANNOTS)] = annotations
             if ctm is None:
-                trsf = Transformation()
+                transformation = Transformation()
             else:
-                trsf = Transformation(ctm)
+                transformation = Transformation(ctm)
+            page2_annotations = cast(ArrayObject, page2[PageAttributes.ANNOTS])
+            configuration = get_configuration()
+            if len(page2_annotations) > configuration.annotations_maximum_per_page:
+                raise LimitReachedError(
+                    f"Maximum annotations per page exceeded: "
+                    f"{len(page2_annotations)} > {configuration.annotations_maximum_per_page}."
+                )
             # Ensure we are working on a copy of the list. Otherwise, if both pages
             # are the same object, we might run into an infinite loop.
-            for a in cast(ArrayObject, deepcopy(page2[PG.ANNOTS])):
-                a = a.get_object()
-                aa = a.clone(
+            for annotation in deepcopy(page2_annotations):
+                annotation = annotation.get_object()
+                annotation_copy = annotation.clone(
                     pdf,
                     ignore_fields=("/P", "/StructParent", "/Parent"),
                     force_duplicate=True,
                 )
-                r = cast(ArrayObject, a["/Rect"])
-                pt1 = trsf.apply_on((r[0], r[1]), True)
-                pt2 = trsf.apply_on((r[2], r[3]), True)
-                aa[NameObject("/Rect")] = ArrayObject(
+                rectangle = cast(ArrayObject, annotation["/Rect"])
+                # Rotation and shear can move the other corners beyond this diagonal.
+                points = [
+                    transformation.apply_on((rectangle[0], rectangle[1]), True),  # Original lower-left corner.
+                    transformation.apply_on((rectangle[2], rectangle[1]), True),  # Original lower-right corner.
+                    transformation.apply_on((rectangle[0], rectangle[3]), True),  # Original upper-left corner.
+                    transformation.apply_on((rectangle[2], rectangle[3]), True),  # Original upper-right corner.
+                ]
+                x_coordinates = [point[0] for point in points]
+                y_coordinates = [point[1] for point in points]
+                annotation_copy[NameObject("/Rect")] = ArrayObject(
                     (
-                        min(pt1[0], pt2[0]),
-                        min(pt1[1], pt2[1]),
-                        max(pt1[0], pt2[0]),
-                        max(pt1[1], pt2[1]),
+                        min(x_coordinates),
+                        min(y_coordinates),
+                        max(x_coordinates),
+                        max(y_coordinates),
                     )
                 )
-                if "/QuadPoints" in a:
-                    q = cast(ArrayObject, a["/QuadPoints"])
-                    aa[NameObject("/QuadPoints")] = ArrayObject(
-                        trsf.apply_on((q[0], q[1]), True)
-                        + trsf.apply_on((q[2], q[3]), True)
-                        + trsf.apply_on((q[4], q[5]), True)
-                        + trsf.apply_on((q[6], q[7]), True)
+                if "/QuadPoints" in annotation:
+                    quad_points = cast(ArrayObject, annotation["/QuadPoints"])
+                    annotation_copy[NameObject("/QuadPoints")] = ArrayObject(
+                        value
+                        for i in range(0, len(quad_points), 2)
+                        for value in transformation.apply_on((quad_points[i], quad_points[i + 1]), True)
                     )
-                try:
-                    aa["/Popup"][NameObject("/Parent")] = aa.indirect_reference
-                except KeyError:
-                    pass
-                try:
-                    aa[NameObject("/P")] = self.indirect_reference
-                    annots.append(aa.indirect_reference)
-                except AttributeError:
-                    pass
+                # The /Rect update above only repositions and resizes the
+                # annotation's bounding box; it does not touch the
+                # appearance stream's own coordinate system. See
+                # transform_annotation_appearance for why that matters.
+                from pypdf.generic._appearance_stream import (  # noqa: PLC0415
+                    transform_annotation_appearance,
+                )
+                transform_annotation_appearance(annotation_copy, transformation)
+                with contextlib.suppress(KeyError):
+                    annotation_copy["/Popup"][NameObject("/Parent")] = annotation_copy.indirect_reference
+                annotation_copy[NameObject("/P")] = self.indirect_reference
+                annotations.append(annotation_copy.indirect_reference)
 
         new_content_array = ArrayObject()
         original_content = self.get_contents()
@@ -1288,36 +1553,34 @@ class PageObject(DictionaryObject):
             original_content.isolate_graphics_state()
             new_content_array.append(original_content)
 
-        page2content = page2.get_contents()
-        if page2content is not None:
-            rect = getattr(page2, MERGE_CROP_BOX)
-            page2content.operations.insert(
+        page2_content = page2.get_contents()
+        if page2_content is not None:
+            configuration = get_configuration()
+            rect = getattr(page2, configuration.page_merge_box)
+            page2_content.operations.insert(
                 0,
                 (
-                    map(
-                        FloatObject,
-                        [
-                            rect.left,
-                            rect.bottom,
-                            rect.width,
-                            rect.height,
-                        ],
-                    ),
+                    [
+                        FloatObject(rect.left),
+                        FloatObject(rect.bottom),
+                        FloatObject(rect.width),
+                        FloatObject(rect.height),
+                    ],
                     b"re",
                 ),
             )
-            page2content.operations.insert(1, ([], b"W"))
-            page2content.operations.insert(2, ([], b"n"))
-            if page2transformation is not None:
-                page2content = page2transformation(page2content)
-            page2content = PageObject._content_stream_rename(
-                page2content, rename, self.pdf
+            page2_content.operations.insert(1, ([], b"W"))
+            page2_content.operations.insert(2, ([], b"n"))
+            if page2_transformation is not None:
+                page2_content = page2_transformation(page2_content)
+            page2_content = PageObject._content_stream_rename(
+                page2_content, rename, self.pdf
             )
-            page2content.isolate_graphics_state()
+            page2_content.isolate_graphics_state()
             if over:
-                new_content_array.append(page2content)
+                new_content_array.append(page2_content)
             else:
-                new_content_array.insert(0, page2content)
+                new_content_array.insert(0, page2_content)
 
         # if expanding the page to fit a new page, calculate the new media box size
         if expand:
@@ -1326,7 +1589,7 @@ class PageObject(DictionaryObject):
         self.replace_contents(new_content_array)
 
     def _expand_mediabox(
-        self, page2: "PageObject", ctm: Optional[CompressedTransformationMatrix]
+        self, page2: "PageObject", ctm: CompressedTransformationMatrix | None
     ) -> None:
         corners1 = (
             self.mediabox.left.as_numeric(),
@@ -1371,7 +1634,7 @@ class PageObject(DictionaryObject):
     def merge_transformed_page(
         self,
         page2: "PageObject",
-        ctm: Union[CompressedTransformationMatrix, Transformation],
+        ctm: CompressedTransformationMatrix | Transformation,
         over: bool = True,
         expand: bool = False,
     ) -> None:
@@ -1466,7 +1729,7 @@ class PageObject(DictionaryObject):
 
     def add_transformation(
         self,
-        ctm: Union[Transformation, CompressedTransformationMatrix],
+        ctm: Transformation | CompressedTransformationMatrix,
         expand: bool = False,
     ) -> None:
         """
@@ -1534,8 +1797,8 @@ class PageObject(DictionaryObject):
         self.cropbox = self.cropbox.scale(sx, sy)
         self.mediabox = self.mediabox.scale(sx, sy)
 
-        if PG.ANNOTS in self:
-            annotations = self[PG.ANNOTS]
+        if PageAttributes.ANNOTS in self:
+            annotations = self[PageAttributes.ANNOTS]
             if isinstance(annotations, ArrayObject):
                 for annotation in annotations:
                     annotation_obj = annotation.get_object()
@@ -1547,26 +1810,24 @@ class PageObject(DictionaryObject):
                             rectangle[2] = FloatObject(float(rectangle[2]) * sx)
                             rectangle[3] = FloatObject(float(rectangle[3]) * sy)
 
-        if PG.VP in self:
-            viewport = self[PG.VP]
-            if isinstance(viewport, ArrayObject):
-                bbox = viewport[0]["/BBox"]
-            else:
-                bbox = viewport["/BBox"]  # type: ignore
-            scaled_bbox = RectangleObject(
-                (
-                    float(bbox[0]) * sx,
-                    float(bbox[1]) * sy,
-                    float(bbox[2]) * sx,
-                    float(bbox[3]) * sy,
-                )
-            )
-            if isinstance(viewport, ArrayObject):
-                self[NameObject(PG.VP)][NumberObject(0)][  # type: ignore
-                    NameObject("/BBox")
-                ] = scaled_bbox
-            else:
-                self[NameObject(PG.VP)][NameObject("/BBox")] = scaled_bbox  # type: ignore
+        if PageAttributes.VP in self:
+            viewports = self[PageAttributes.VP]
+            if not isinstance(viewports, ArrayObject):
+                # /VP has to be an array, but a single dictionary is scaled as well.
+                viewports = ArrayObject([viewports])
+            for viewport in viewports:
+                viewport_obj = viewport.get_object()
+                bbox = viewport_obj.get("/BBox") if isinstance(viewport_obj, DictionaryObject) else None
+                if isinstance(bbox, IndirectObject):
+                    bbox = bbox.get_object()
+                if not isinstance(bbox, ArrayObject) or len(bbox) != 4:
+                    logger_warning(
+                        "Not scaling the viewport without a valid /BBox: %(viewport)s",
+                        source=__name__,
+                        viewport=viewport_obj,
+                    )
+                    continue
+                viewport_obj[NameObject("/BBox")] = RectangleObject(bbox).scale(sx, sy)
 
     def scale_by(self, factor: float) -> None:
         """
@@ -1605,19 +1866,19 @@ class PageObject(DictionaryObject):
         if content is not None:
             content_obj = content.flate_encode(level)
             try:
-                content.indirect_reference.pdf._objects[  # type: ignore
-                    content.indirect_reference.idnum - 1  # type: ignore
+                content.indirect_reference.pdf._objects[  # type: ignore[union-attr]
+                    content.indirect_reference.idnum - 1  # type: ignore[union-attr]
                 ] = content_obj
-            except AttributeError:
+            except AttributeError as exception:
                 if self.indirect_reference is not None and hasattr(
                     self.indirect_reference.pdf, "_add_object"
                 ):
                     self.replace_contents(content_obj)
                 else:
-                    raise ValueError("Page must be part of a PdfWriter")
+                    raise ValueError("Page must be part of a PdfWriter") from exception
 
     @property
-    def page_number(self) -> Optional[int]:
+    def page_number(self) -> int | None:
         """
         Read-only property which returns the page number within the PDF file.
 
@@ -1627,11 +1888,10 @@ class PageObject(DictionaryObject):
         """
         if self.indirect_reference is None:
             return None
-        try:
-            lst = self.indirect_reference.pdf.pages
-            return int(lst.index(self))
-        except ValueError:
-            return None
+        page_number: int | None = self.indirect_reference.pdf._get_page_number_by_indirect(
+            self.indirect_reference
+        )
+        return page_number
 
     def _debug_for_extract(self) -> str:  # pragma: no cover
         out = ""
@@ -1645,25 +1905,29 @@ class PageObject(DictionaryObject):
             out += op.decode("utf-8") + " " + "".join(s) + ope.__repr__() + "\n"
         out += "\n=============================\n"
         try:
-            for fo in self[PG.RESOURCES]["/Font"]:  # type:ignore
+            for fo in self[PageAttributes.RESOURCES]["/Font"]:  # type: ignore[index]
                 out += fo + "\n"
-                out += self[PG.RESOURCES]["/Font"][fo].__repr__() + "\n"  # type:ignore
+                out += self[PageAttributes.RESOURCES]["/Font"][fo].__repr__() + "\n"  # type: ignore[index]
                 try:
-                    enc_repr = self[PG.RESOURCES]["/Font"][fo][  # type:ignore
+                    enc_repr = self[PageAttributes.RESOURCES]["/Font"][fo][  # type: ignore[index]
                         "/Encoding"
                     ].__repr__()
                     out += enc_repr + "\n"
+                except MemoryError:  # pragma: no cover  # TODO: BLE001
+                    raise
                 except Exception:
                     pass
                 try:
                     out += (
-                        self[PG.RESOURCES]["/Font"][fo][  # type:ignore
+                        self[PageAttributes.RESOURCES]["/Font"][fo][  # type: ignore[index]
                             "/ToUnicode"
                         ]
                         .get_data()
                         .decode()
                         + "\n"
                     )
+                except MemoryError:  # pragma: no cover  # TODO: BLE001
+                    raise
                 except Exception:
                     pass
 
@@ -1673,14 +1937,17 @@ class PageObject(DictionaryObject):
 
     def _extract_text(
         self,
-        obj: Any,
+        obj: DictionaryObject,
         pdf: Any,
         orientations: tuple[int, ...] = (0, 90, 180, 270),
-        space_width: float = 200.0,
-        content_key: Optional[str] = PG.CONTENTS,
-        visitor_operand_before: Optional[Callable[[Any, Any, Any, Any], None]] = None,
-        visitor_operand_after: Optional[Callable[[Any, Any, Any, Any], None]] = None,
-        visitor_text: Optional[Callable[[Any, Any, Any, Any, Any], None]] = None,
+        space_width: float | None = None,
+        content_key: str | None = PageAttributes.CONTENTS,
+        visitor_operand_before: Callable[[Any, Any, Any, Any], None] | None = None,
+        visitor_operand_after: Callable[[Any, Any, Any, Any], None] | None = None,
+        visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None = None,
+        *,
+        known_ids: set[int] | None = None,
+        traversal_state: _TraversalState | None = None
     ) -> str:
         """
         See extract_text for most arguments.
@@ -1692,180 +1959,27 @@ class PageObject(DictionaryObject):
 
         """
         extractor = TextExtraction()
-        font_resources: dict[str, DictionaryObject] = {}
-        fonts: dict[str, Font] = {}
-
-        try:
-            objr = obj
-            while NameObject(PG.RESOURCES) not in objr:
-                # /Resources can be inherited so we look to parents
-                objr = objr["/Parent"].get_object()
-                # If no parents then no /Resources will be available,
-                # so an exception will be raised
-            resources_dict = cast(DictionaryObject, objr[PG.RESOURCES])
-        except Exception:
-            # No resources means no text is possible (no font); we consider the
-            # file as not damaged, no need to check for TJ or Tj
-            return ""
-
-        if (
-            not is_null_or_none(resources_dict)
-            and "/Font" in resources_dict
-            and (font_resources_dict := cast(DictionaryObject, resources_dict["/Font"]))
-        ):
-            for font_resource in font_resources_dict:
-                try:
-                    font_resource_object = cast(DictionaryObject, font_resources_dict[font_resource].get_object())
-                    font_resources[font_resource] = font_resource_object
-                    fonts[font_resource] = Font.from_font_resource(font_resource_object)
-                    # Override space width, if applicable
-                    if fonts[font_resource].character_widths.get(" ", 0) == 0:
-                        fonts[font_resource].space_width = space_width
-                except (AttributeError, TypeError):
-                    pass
-
-        try:
-            content = (
-                obj[content_key].get_object() if isinstance(content_key, str) else obj
-            )
-            if not isinstance(content, ContentStream):
-                content = ContentStream(content, pdf, "bytes")
-        except (AttributeError, KeyError):  # no content can be extracted (certainly empty page)
-            return ""
-        # We check all strings are TextStringObjects. ByteStringObjects
-        # are strings where the byte->string encoding was unknown, so adding
-        # them to the text here would be gibberish.
-
-        # Initialize the extractor with the necessary parameters
-        extractor.initialize_extraction(orientations, visitor_text, font_resources, fonts)
-
-        for operands, operator in content.operations:
-            if visitor_operand_before is not None:
-                visitor_operand_before(operator, operands, extractor.cm_matrix, extractor.tm_matrix)
-            # Multiple operators are handled here
-            if operator == b"'":
-                extractor.process_operation(b"T*", [])
-                extractor.process_operation(b"Tj", operands)
-            elif operator == b'"':
-                extractor.process_operation(b"Tw", [operands[0]])
-                extractor.process_operation(b"Tc", [operands[1]])
-                extractor.process_operation(b"T*", [])
-                extractor.process_operation(b"Tj", operands[2:])
-            elif operator == b"TJ":
-                # The space width may be smaller than the font width, so the width should be 95%.
-                _confirm_space_width = extractor._space_width * 0.95
-                if operands:
-                    for op in operands[0]:
-                        if isinstance(op, (str, bytes)):
-                            extractor.process_operation(b"Tj", [op])
-                        if isinstance(op, (int, float, NumberObject, FloatObject)) and (
-                            abs(float(op)) >= _confirm_space_width
-                            and extractor.text
-                            and extractor.text[-1] != " "
-                        ):
-                            extractor.process_operation(b"Tj", [" "])
-            elif operator == b"TD":
-                extractor.process_operation(b"TL", [-operands[1]])
-                extractor.process_operation(b"Td", operands)
-            elif operator == b"Do":
-                extractor.output += extractor.text
-                if visitor_text is not None:
-                    visitor_text(
-                        extractor.text,
-                        extractor.memo_cm,
-                        extractor.memo_tm,
-                        extractor.font_resource,
-                        extractor.font_size,
-                    )
-                try:
-                    if extractor.output[-1] != "\n":
-                        extractor.output += "\n"
-                        if visitor_text is not None:
-                            visitor_text(
-                                "\n",
-                                extractor.memo_cm,
-                                extractor.memo_tm,
-                                extractor.font_resource,
-                                extractor.font_size,
-                            )
-                except IndexError:
-                    pass
-                try:
-                    xobj = resources_dict["/XObject"]
-                    if xobj[operands[0]]["/Subtype"] != "/Image":  # type: ignore
-                        text = self.extract_xform_text(
-                            xobj[operands[0]],  # type: ignore
-                            orientations,
-                            space_width,
-                            visitor_operand_before,
-                            visitor_operand_after,
-                            visitor_text,
-                        )
-                        extractor.output += text
-                        if visitor_text is not None:
-                            visitor_text(
-                                text,
-                                extractor.memo_cm,
-                                extractor.memo_tm,
-                                extractor.font_resource,
-                                extractor.font_size,
-                            )
-                except Exception as exception:
-                    logger_warning(
-                        f"Impossible to decode XFormObject {operands[0]}: {exception}",
-                        __name__,
-                    )
-                finally:
-                    extractor.text = ""
-                    extractor.memo_cm = extractor.cm_matrix.copy()
-                    extractor.memo_tm = extractor.tm_matrix.copy()
-            else:
-                extractor.process_operation(operator, operands)
-            if visitor_operand_after is not None:
-                visitor_operand_after(operator, operands, extractor.cm_matrix, extractor.tm_matrix)
-        extractor.output += extractor.text  # just in case
-        if extractor.text != "" and visitor_text is not None:
-            visitor_text(
-                extractor.text,
-                extractor.memo_cm,
-                extractor.memo_tm,
-                extractor.font_resource,
-                extractor.font_size,
-            )
-        return extractor.output
-
-    def _layout_mode_fonts(self) -> dict[str, Font]:
-        """
-        Get fonts formatted for "layout" mode text extraction.
-
-        Returns:
-            Dict[str, Font]: dictionary of Font instances keyed by font name
-
-        """
-        # Font retrieval logic adapted from pypdf.PageObject._extract_text()
-        objr: Any = self
-        fonts: dict[str, Font] = {}
-        while objr is not None:
-            try:
-                resources_dict: Any = objr[PG.RESOURCES]
-            except KeyError:
-                resources_dict = {}
-            if "/Font" in resources_dict and self.pdf is not None:
-                for font_name in resources_dict["/Font"]:
-                    fonts[font_name] = Font.from_font_resource(resources_dict["/Font"][font_name])
-            try:
-                objr = objr["/Parent"].get_object()
-            except KeyError:
-                objr = None
-
-        return fonts
+        extractor.initialize_extraction(orientations, visitor_text)
+        context = TextExtractionContext(
+            pdf,
+            space_width,
+            visitor_operand_before,
+            visitor_operand_after,
+            has_visitor=any(
+                visitor is not None for visitor in (visitor_operand_before, visitor_operand_after, visitor_text)
+            ),
+            known_ids=known_ids if known_ids is not None else set(),
+            traversal_state=traversal_state if traversal_state is not None else _TraversalState(),
+        )
+        interpret_content(obj, extractor, context, content_key)
+        return extractor.finish()
 
     def _layout_mode_text(
         self,
         space_vertically: bool = True,
         scale_weight: float = 1.25,
         strip_rotated: bool = True,
-        debug_path: Optional[Path] = None,
+        debug_path: Path | None = None,
         font_height_weight: float = 1,
     ) -> str:
         """
@@ -1881,7 +1995,7 @@ class PageObject(DictionaryObject):
             debug_path (Path | None): if supplied, must target a directory.
                 creates the following files with debug information for layout mode
                 functions if supplied:
-                  - fonts.json: output of self._layout_mode_fonts
+                  - fonts.json: the fonts of the page resources
                   - tjs.json: individual text render ops with corresponding transform matrices
                   - bts.json: text render ops left justified and grouped by BT/ET operators
                   - bt_groups.json: BT/ET operations grouped by rendered y-coord (aka lines)
@@ -1894,7 +2008,7 @@ class PageObject(DictionaryObject):
                 closely adheres to the rendered layout in the source pdf.
 
         """
-        fonts = self._layout_mode_fonts()
+        fonts = _create_fonts(_get_font_resources(_get_page_resources(self)))
         if debug_path:  # pragma: no cover
             import json  # noqa: PLC0415
 
@@ -1903,9 +2017,14 @@ class PageObject(DictionaryObject):
                 "utf-8"
             )
 
-        ops = iter(
-            ContentStream(self["/Contents"].get_object(), self.pdf, "bytes").operations
-        )
+        contents = self.get("/Contents")
+        if contents is not None:
+            contents = contents.get_object()
+        if not isinstance(contents, (ArrayObject, StreamObject)):
+            # No content can be extracted (certainly an empty page).
+            return ""
+
+        ops = iter(ContentStream(contents, self.pdf, "bytes").operations)
         bt_groups = _layout_mode.text_show_operations(
             ops, fonts, strip_rotated, debug_path
         )
@@ -1922,11 +2041,11 @@ class PageObject(DictionaryObject):
     def extract_text(
         self,
         *args: Any,
-        orientations: Union[int, tuple[int, ...]] = (0, 90, 180, 270),
-        space_width: float = 200.0,
-        visitor_operand_before: Optional[Callable[[Any, Any, Any, Any], None]] = None,
-        visitor_operand_after: Optional[Callable[[Any, Any, Any, Any], None]] = None,
-        visitor_text: Optional[Callable[[Any, Any, Any, Any, Any], None]] = None,
+        orientations: int | tuple[int, ...] = (0, 90, 180, 270),
+        space_width: float | None = None,
+        visitor_operand_before: Callable[[Any, Any, Any, Any], None] | None = None,
+        visitor_operand_after: Callable[[Any, Any, Any, Any], None] | None = None,
+        visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None = None,
         extraction_mode: Literal["plain", "layout"] = "plain",
         **kwargs: Any,
     ) -> str:
@@ -1954,8 +2073,7 @@ class PageObject(DictionaryObject):
                 note: currently only 0 (up),90 (turned left), 180 (upside down),
                 270 (turned right)
                 Silently ignored in "layout" mode.
-            space_width: force default space width
-                if not extracted from font (default: 200)
+            space_width: override default space width
                 Silently ignored in "layout" mode.
             visitor_operand_before: function to be called before processing an operation.
                 It has four arguments: operator, operand-arguments,
@@ -1988,7 +2106,7 @@ class PageObject(DictionaryObject):
                 creates the following files with debug information for layout mode
                 functions if supplied:
 
-                  - fonts.json: output of self._layout_mode_fonts
+                  - fonts.json: the fonts of the page resources
                   - tjs.json: individual text render ops with corresponding transform matrices
                   - bts.json: text render ops left justified and grouped by BT/ET operators
                   - bt_groups.json: BT/ET operations grouped by rendered y-coord (aka lines)
@@ -2009,8 +2127,9 @@ class PageObject(DictionaryObject):
             ):
                 if locals()[visitor]:
                     logger_warning(
-                        f"Argument {visitor} is ignored in layout mode",
-                        __name__,
+                        "Argument %(visitor)s is ignored in layout mode",
+                        source=__name__,
+                        visitor=visitor,
                     )
             return self._layout_mode_text(
                 space_vertically=kwargs.get("layout_mode_space_vertically", True),
@@ -2049,7 +2168,7 @@ class PageObject(DictionaryObject):
             self.pdf,
             orientations,
             space_width,
-            PG.CONTENTS,
+            PageAttributes.CONTENTS,
             visitor_operand_before,
             visitor_operand_after,
             visitor_text,
@@ -2059,10 +2178,13 @@ class PageObject(DictionaryObject):
         self,
         xform: EncodedStreamObject,
         orientations: tuple[int, ...] = (0, 90, 270, 360),
-        space_width: float = 200.0,
-        visitor_operand_before: Optional[Callable[[Any, Any, Any, Any], None]] = None,
-        visitor_operand_after: Optional[Callable[[Any, Any, Any, Any], None]] = None,
-        visitor_text: Optional[Callable[[Any, Any, Any, Any, Any], None]] = None,
+        space_width: float | None = None,
+        visitor_operand_before: Callable[[Any, Any, Any, Any], None] | None = None,
+        visitor_operand_after: Callable[[Any, Any, Any, Any], None] | None = None,
+        visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None = None,
+        *,
+        known_ids: set[int] | None = None,
+        traversal_state: Any | None = None
     ) -> str:
         """
         Extract text from an XObject.
@@ -2070,15 +2192,19 @@ class PageObject(DictionaryObject):
         Args:
             xform:
             orientations:
-            space_width:  force default space width (if not extracted from font (default 200)
+            space_width: override default space width
             visitor_operand_before:
             visitor_operand_after:
             visitor_text:
+            known_ids:
+            traversal_state:
 
         Returns:
             The extracted text
 
         """
+        # The type hint would have to use an internal type otherwise, which is not desired.
+        assert traversal_state is None or isinstance(traversal_state, _TraversalState)
         return self._extract_text(
             xform,
             self.pdf,
@@ -2088,6 +2214,8 @@ class PageObject(DictionaryObject):
             visitor_operand_before,
             visitor_operand_after,
             visitor_text,
+            known_ids=known_ids,
+            traversal_state=traversal_state,
         )
 
     def _get_fonts(self) -> tuple[set[str], set[str]]:
@@ -2106,12 +2234,12 @@ class PageObject(DictionaryObject):
         unembedded = fonts - embedded
         return embedded, unembedded
 
-    mediabox = _create_rectangle_accessor(PG.MEDIABOX, ())
+    mediabox = _create_rectangle_accessor(PageAttributes.MEDIABOX, ())
     """A :class:`RectangleObject<pypdf.generic.RectangleObject>`, expressed in
     default user space units, defining the boundaries of the physical medium on
     which the page is intended to be displayed or printed."""
 
-    cropbox = _create_rectangle_accessor("/CropBox", (PG.MEDIABOX,))
+    cropbox = _create_rectangle_accessor("/CropBox", (PageAttributes.MEDIABOX,))
     """
     A :class:`RectangleObject<pypdf.generic.RectangleObject>`, expressed in
     default user space units, defining the visible region of default user
@@ -2123,29 +2251,37 @@ class PageObject(DictionaryObject):
     :attr:`mediabox<mediabox>`.
     """
 
-    bleedbox = _create_rectangle_accessor("/BleedBox", ("/CropBox", PG.MEDIABOX))
+    bleedbox = _create_rectangle_accessor("/BleedBox", ("/CropBox", PageAttributes.MEDIABOX))
     """A :class:`RectangleObject<pypdf.generic.RectangleObject>`, expressed in
     default user space units, defining the region to which the contents of the
     page should be clipped when output in a production environment."""
 
-    trimbox = _create_rectangle_accessor("/TrimBox", ("/CropBox", PG.MEDIABOX))
+    trimbox = _create_rectangle_accessor("/TrimBox", ("/CropBox", PageAttributes.MEDIABOX))
     """A :class:`RectangleObject<pypdf.generic.RectangleObject>`, expressed in
     default user space units, defining the intended dimensions of the finished
     page after trimming."""
 
-    artbox = _create_rectangle_accessor("/ArtBox", ("/CropBox", PG.MEDIABOX))
+    artbox = _create_rectangle_accessor("/ArtBox", ("/CropBox", PageAttributes.MEDIABOX))
     """A :class:`RectangleObject<pypdf.generic.RectangleObject>`, expressed in
     default user space units, defining the extent of the page's meaningful
     content as intended by the page's creator."""
 
     @property
-    def annotations(self) -> Optional[ArrayObject]:
+    def annotations(self) -> ArrayObject | None:
         if "/Annots" not in self:
             return None
-        return cast(ArrayObject, self["/Annots"])
+        annotations = self["/Annots"].get_object()
+        if not isinstance(annotations, ArrayObject):
+            logger_warning(
+                "Annotations are not an array: %(annotations)s",
+                source=__name__,
+                annotations=annotations,
+            )
+            return None
+        return annotations
 
     @annotations.setter
-    def annotations(self, value: Optional[ArrayObject]) -> None:
+    def annotations(self, value: ArrayObject | None) -> None:
         """
         Set the annotations array of the page.
 
@@ -2159,6 +2295,65 @@ class PageObject(DictionaryObject):
             del self[NameObject("/Annots")]
         else:
             self[NameObject("/Annots")] = value
+
+    def add_action(self, trigger: PageTrigger, action: Action) -> None:
+        """
+        Add an action which will launch on the given trigger event of this page.
+
+        Args:
+            trigger: The action trigger to use.
+            action: The action to be done.
+
+        Example:
+            >>> from pypdf import PdfWriter
+            >>> from pypdf.actions import JavaScript, PageTrigger
+            >>> writer = PdfWriter()
+            >>> page = writer.add_blank_page(595, 842)
+            >>> # Display the page number when the page is opened
+            >>> page.add_action(PageTrigger("open"), JavaScript("app.alert('This is page ' + this.pageNum);"))
+            >>> # Display the page number when the page is closed
+            >>> page.add_action(PageTrigger("close"), JavaScript("app.alert('This is page ' + this.pageNum);"))
+        """
+        return Action._create_new(self, trigger, action)
+
+    def delete_action(self, trigger: PageTrigger) -> None:
+        """
+        Delete all actions associated with an open or close trigger event of this page.
+
+        Args:
+            trigger: An open or close trigger.
+
+        Example:
+            >>> from pypdf import PdfWriter
+            >>> from pypdf.actions import JavaScript, PageTrigger
+            >>> writer = PdfWriter()
+            >>> page = writer.add_blank_page(595, 842)
+            >>> page.add_action(PageTrigger("open"), JavaScript("app.alert('This is page ' + this.pageNum);"))
+            >>> page.add_action(PageTrigger("close"), JavaScript("app.alert('This is page ' + this.pageNum);"))
+            >>> # Delete all actions triggered by a page open
+            >>> page.delete_action(PageTrigger("open"))
+            >>> # Delete all actions triggered by a page close
+            >>> page.delete_action(PageTrigger("close"))
+        """
+        return Action._delete(self, trigger)
+
+
+def _get_kid_position(
+    kids: ArrayObject, ind: IndirectObject, index: int, pages: Sequence[PageObject]
+) -> int:
+    """
+    Position in ``kids`` of the reference to the page at document ``index``.
+
+    A page can be referenced more than once, so ``kids.index()`` may find the
+    wrong reference.
+    """
+    if len(kids) == len(pages) and kids[index] == ind:
+        return index  # flat page tree, as PdfWriter keeps it
+    occurrences = kids.count(ind)
+    if occurrences > 1 and sum(ind == page.indirect_reference for page in pages) == occurrences:
+        earlier = sum(ind == page.indirect_reference for page in pages[:index])
+        return [i for i, kid in enumerate(kids) if kid == ind][earlier]
+    return kids.index(ind)
 
 
 class _VirtualList(Sequence[PageObject]):
@@ -2183,8 +2378,8 @@ class _VirtualList(Sequence[PageObject]):
         ...
 
     def __getitem__(
-        self, index: Union[int, slice]
-    ) -> Union[PageObject, Sequence[PageObject]]:
+        self, index: int | slice
+    ) -> PageObject | Sequence[PageObject]:
         if isinstance(index, slice):
             indices = range(*index.indices(len(self)))
             cls = type(self)
@@ -2199,7 +2394,7 @@ class _VirtualList(Sequence[PageObject]):
             raise IndexError("Sequence index out of range")
         return self.get_function(index)
 
-    def __delitem__(self, index: Union[int, slice]) -> None:
+    def __delitem__(self, index: int | slice) -> None:
         if isinstance(index, slice):
             r = list(range(*index.indices(len(self))))
             # pages have to be deleted from last to first
@@ -2218,19 +2413,23 @@ class _VirtualList(Sequence[PageObject]):
             raise IndexError("Index out of range")
         ind = self[index].indirect_reference
         assert ind is not None
-        parent: Optional[PdfObject] = cast(DictionaryObject, ind.get_object()).get(
+        page_ref = ind  # ind moves up the tree below; page_ref keeps the narrowed type
+        parent: PdfObject | None = cast(DictionaryObject, ind.get_object()).get(
             "/Parent", None
         )
         first = True
         while parent is not None:
             parent = cast(DictionaryObject, parent.get_object())
             try:
-                i = cast(ArrayObject, parent["/Kids"]).index(ind)
-                del cast(ArrayObject, parent["/Kids"])[i]
+                kids = cast(ArrayObject, parent["/Kids"])
+                i = _get_kid_position(kids, page_ref, index, self) if first else kids.index(ind)
+                del kids[i]
                 first = False
                 try:
                     assert ind is not None
                     del ind.pdf.flattened_pages[index]  # case of page in a Reader
+                except MemoryError:  # pragma: no cover  # TODO: BLE001
+                    raise
                 except Exception:  # pragma: no cover
                     pass
                 if "/Count" in parent:
@@ -2241,9 +2440,9 @@ class _VirtualList(Sequence[PageObject]):
                     # No more objects in this part of this subtree
                     ind = parent.indirect_reference
                 parent = parent.get("/Parent", None)
-            except ValueError:  # from index
+            except ValueError as exception:  # from index
                 if first:
-                    raise PdfReadError(f"Page not found in page tree: {ind}")
+                    raise PdfReadError(f"Page not found in page tree: {ind}") from exception
                 break
 
     def __iter__(self) -> Iterator[PageObject]:
@@ -2281,7 +2480,7 @@ def _get_fonts_walk(
     """
     fontkeys = ("/FontFile", "/FontFile2", "/FontFile3")
 
-    def process_font(f: DictionaryObject) -> None:
+    def process_font(f: PdfObject) -> None:
         nonlocal fnt, emb
         f = cast(DictionaryObject, f.get_object())  # to be sure
         if "/BaseFont" in f:
@@ -2322,35 +2521,45 @@ def _get_fonts_walk(
                 emb.add("(" + cast(str, f["/Subtype"]) + ")")
 
     if "/DR" in obj and "/Font" in cast(DictionaryObject, obj["/DR"]):
-        for f in cast(DictionaryObject, cast(DictionaryObject, obj["/DR"])["/Font"]):
+        for f in cast(
+            DictionaryObject, cast(DictionaryObject, obj["/DR"])["/Font"]
+        ).values():
             process_font(f)
     if "/Resources" in obj:
-        if "/Font" in cast(DictionaryObject, obj["/Resources"]):
-            for f in cast(
-                DictionaryObject, cast(DictionaryObject, obj["/Resources"])["/Font"]
-            ).values():
+        resources = cast(DictionaryObject, obj["/Resources"]).get_object()
+        if not isinstance(resources, DictionaryObject):
+            if not is_null_or_none(resources):
+                logger_warning(
+                    "Resources are not a dictionary: %(resources)s",
+                    source=__name__,
+                    resources=resources,
+                )
+            resources = DictionaryObject()
+        if "/Font" in resources:
+            for f in cast(DictionaryObject, resources["/Font"]).values():
                 process_font(f)
-        if "/XObject" in cast(DictionaryObject, obj["/Resources"]):
-            for x in cast(
-                DictionaryObject, cast(DictionaryObject, obj["/Resources"])["/XObject"]
-            ).values():
+        if "/XObject" in resources:
+            for x in cast(DictionaryObject, resources["/XObject"]).values():
                 _get_fonts_walk(cast(DictionaryObject, x.get_object()), fnt, emb)
     if "/Annots" in obj:
         for a in cast(ArrayObject, obj["/Annots"]):
             _get_fonts_walk(cast(DictionaryObject, a.get_object()), fnt, emb)
     if "/AP" in obj:
-        if (
-            cast(DictionaryObject, cast(DictionaryObject, obj["/AP"])["/N"]).get(
-                "/Type"
+        # /N is optional, and may refer to a missing object
+        normal = cast(DictionaryObject, obj["/AP"]).get("/N")
+        if normal is not None:
+            normal = normal.get_object()
+        if isinstance(normal, StreamObject):
+            # /Type is optional in an appearance stream
+            _get_fonts_walk(normal, fnt, emb)
+        elif isinstance(normal, DictionaryObject):
+            # One appearance stream per state, e.g. /Off and /Yes of a check box
+            for a in normal.values():
+                _get_fonts_walk(cast(DictionaryObject, a.get_object()), fnt, emb)
+        elif not is_null_or_none(normal):
+            logger_warning(
+                "The normal appearance is not a stream or a dictionary: %(normal)s",
+                source=__name__,
+                normal=normal,
             )
-            == "/XObject"
-        ):
-            _get_fonts_walk(
-                cast(DictionaryObject, cast(DictionaryObject, obj["/AP"])["/N"]),
-                fnt,
-                emb,
-            )
-        else:
-            for a in cast(DictionaryObject, cast(DictionaryObject, obj["/AP"])["/N"]):
-                _get_fonts_walk(cast(DictionaryObject, a), fnt, emb)
     return fnt, emb  # return the sets for each page

@@ -4,26 +4,38 @@ Tests which ensure that image extraction works properly go here.
 Typically, tests in here should compare the extracted images count, names,
 and/or the actual image data with the expected value.
 """
-
+import zlib
 from io import BytesIO
 from pathlib import Path
-from typing import Union
 from unittest import mock
 from zipfile import ZipFile
 
 import pytest
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageStat
 
-from pypdf import PageObject, PdfReader, PdfWriter
-from pypdf.errors import LimitReachedError
+from pypdf import PageObject, PdfReader, PdfWriter, apply_configuration
+from pypdf._page import ImageFile
+from pypdf.errors import DeprecationError, LimitReachedError, PdfReadError
 from pypdf.filters import JBIG2Decode
-from pypdf.generic import ContentStream, NameObject, NullObject
+from pypdf.generic import (
+    ArrayObject,
+    ByteStringObject,
+    ContentStream,
+    DecodedStreamObject,
+    DictionaryObject,
+    IndirectObject,
+    NameObject,
+    NullObject,
+    NumberObject,
+    TextStringObject,
+)
+from pypdf.generic._image_xobject import _handle_flate, _xobj_to_image
 
 from . import RESOURCE_ROOT, SAMPLE_ROOT, get_data_from_url
-from .utils import get_image_data
+from .generic.test_image_xobject import _create_image
 
 
-def open_image(path: Union[Path, Image.Image, BytesIO]) -> Image.Image:
+def open_image(path: Path | Image.Image | BytesIO) -> Image.Image:
     if isinstance(path, Image.Image):
         img = path
     else:
@@ -43,7 +55,7 @@ def image_size(image: Image.Image):
 
 
 def image_similarity(
-    path1: Union[Path, Image.Image, BytesIO], path2: Union[Path, Image.Image, BytesIO]
+    path1: Path | Image.Image | BytesIO, path2: Path | Image.Image | BytesIO
 ) -> float:
     """
     Check image similarity.
@@ -67,14 +79,9 @@ def image_similarity(
 
     # Calculate the Mean Squared Error (MSE)
     diff = ImageChops.difference(image1, image2)
-    pixels = get_image_data(diff)
-
-    if isinstance(pixels[0], tuple):
-        mse = sum(sum((c / 255.0) ** 2 for c in p) for p in pixels) / (
-            len(pixels) * len(pixels[0])
-        )
-    else:
-        mse = sum((p / 255.0) ** 2 for p in pixels) / len(pixels)
+    squared_sums = ImageStat.Stat(diff).sum2
+    value_count = diff.width * diff.height * len(squared_sums)
+    mse = sum(squared_sums) / ((255.0 ** 2) * value_count)
 
     return 1 - mse
 
@@ -156,9 +163,11 @@ def test_image_new_property():
     ]
     assert len(reader.pages[0].images.items()) == 36
     assert reader.pages[0].images[0].name == "I0.png"
+    for image in reader.pages[0].images:
+        _ = image.image
 
-    expected_image_url = "https://github.com/user-attachments/assets/3bf25760-2113-4e25-b4c2-fc1d3a84a263"
-    expected_image_name = "pdf_font_garbled_image30.png"
+    expected_image_url = "https://github.com/user-attachments/assets/4292a195-9c28-44cf-bd83-2d5522cfbde6"
+    expected_image_name = "pdf_font_garbled_image30_unpremultiplied.png"
     expected_image_data = BytesIO(get_data_from_url(url=expected_image_url, name=expected_image_name))
     assert image_similarity(
         expected_image_data,
@@ -179,6 +188,14 @@ def test_image_new_property():
     with pytest.raises(KeyError):
         reader.pages[0]._get_image(["test"], reader.pages[0])
     assert list(PageObject(None, None).images) == []
+
+
+@pytest.mark.enable_socket
+def test_get_image_keyerror_for_non_image_xobject():
+    """Test that accessing an XObject which is not a image directly raises KeyError."""
+    reader = PdfReader(BytesIO(get_data_from_url(name="pdf_font_garbled.pdf")))
+    with pytest.raises(KeyError):
+        reader.pages[0].images["/TPL1"]  # /TPL1 is a form, not /Image
 
 
 @pytest.mark.parametrize(
@@ -229,20 +246,52 @@ def test_image_extraction(src, page_index, image_key, expected):
 
 def test_get_inline_image_without_xobject_resources():
     page = PageObject(None, None)
-    inline_image = object()
+    inline_image = ImageFile(_is_inline=True, _is_displayed=True)
 
-    with mock.patch.object(page, "_get_inline_images", return_value={"~0~": inline_image}):
+    with mock.patch.object(page, "_parse_images_from_content_stream", return_value={"~0~": inline_image}):
         assert page._get_image("~0~") is inline_image
 
 
 def test_get_inline_image_without_xobject_resources_raises_when_missing():
     page = PageObject(None, None)
 
+    # Force cache population
+    _ = list(page.images)
+
     with (
-        mock.patch.object(page, "_get_inline_images", return_value=None),
-        pytest.raises(KeyError, match="No inline image can be found"),
+        mock.patch.object(page, "_parse_images_from_content_stream", return_value=None),
+        pytest.raises(KeyError, match="Image ~0~ not found"),
     ):
         page._get_image("~0~")
+
+
+def test_inline_image_with_unknown_key(caplog):
+    """
+    An inline image carrying a key outside the abbreviation map must not
+    crash image extraction.
+    """
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=200, height=200)
+    # 2x2 RGB image with a non-standard `/Foo` key that is absent from
+    # _INLINE_IMAGE_KEY_MAPPING. A numeric value keeps value translation from
+    # bailing out first so the key lookup is reached.
+    content = (
+        b"q 20 0 0 20 0 0 cm "
+        b"BI /W 2 /H 2 /CS /RGB /BPC 8 /Foo 1 ID " + b"\x00" * 12 + b" EI Q"
+    )
+    stream = ContentStream(stream=None, pdf=writer)
+    stream.set_data(content)
+    page.replace_contents(stream)
+
+    buffer = BytesIO()
+    writer.write(buffer)
+    buffer.seek(0)
+
+    reader = PdfReader(buffer)
+    images = reader.pages[0].images
+    assert len(images) == 1
+    assert images[0].image is not None
+    assert "Unknown inline image key /Foo" in caplog.text
 
 
 def test_get_xobject_image_without_xobject_resources_raises():
@@ -288,6 +337,7 @@ def test_bi_in_text():
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
     assert reader.pages[0].images.keys() == ["~0~"]
     assert reader.pages[0].images[0].name == "~0~.png"
+    assert reader.pages[0].images[0].image is not None
 
 
 @pytest.mark.enable_socket
@@ -297,6 +347,35 @@ def test_cmyk_no_filter():
     name = "iss2522.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
     reader.pages[0].images[0].image
+
+
+@pytest.mark.enable_socket
+def test_cmyk_dct_with_identity_decode_is_not_inverted():
+    """Cf #2931"""
+    url = "https://github.com/user-attachments/files/17602693/example.pdf"
+    name = "iss2931.pdf"
+    reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
+    image = reader.pages[0].images[0].image
+
+    # Adobe CMYK JPEGs store inverted values. This one also carries an explicit
+    # identity /Decode array, which must not cancel out that inversion.
+    #
+    # The exact samples come out of the JPEG decoder, so they are not asserted
+    # directly: they can shift by a step or two between libjpeg builds. What
+    # the fix changes is far larger than that - every channel comes back as its
+    # 255-complement when the inversion is dropped - so the assertions below
+    # pin the sample against that complement with a tolerance.
+    assert image.mode == "CMYK"
+    for xy, expected in (
+        ((0, 0), (121, 102, 114, 42)),        # light grey wall
+        ((449, 629), (153, 137, 74, 82)),     # dark suit
+    ):
+        actual = image.getpixel(xy)
+        assert all(abs(a - e) <= 8 for a, e in zip(actual, expected, strict=True)), (
+            f"pixel {xy}: got {actual}, expected close to {expected}. "
+            f"Without the fix this decodes to roughly "
+            f"{tuple(255 - value for value in expected)}."
+        )
 
 
 @pytest.mark.enable_socket
@@ -311,8 +390,8 @@ def test_separation_1byte_to_rgb_inverted():
     assert image_similarity(reader.pages[0].images[0].image, img) >= 0.99
     obj = reader.pages[0].images[0].indirect_reference.get_object()
     obj.set_data(obj.get_data() + b"\x00")
-    with pytest.raises(ValueError):
-        reader.pages[0].images[0]
+    with pytest.raises(ValueError, match=r"^not enough image data$"):
+        reader.pages[0].images[0].image
 
 
 @pytest.mark.enable_socket
@@ -333,7 +412,7 @@ def test_oserror():
     url = "https://github.com/py-pdf/pypdf/files/13127130/Binance.discovery.responses.2.gov.uscourts.dcd.256060.140.1.pdf"
     name = "iss2265.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
-    reader.pages[2].images[1]
+    reader.pages[2].images[1].image
     # Due to errors in translation in pillow we may not get
     # the correct image. Therefore we cannot use `image_similarity`.
 
@@ -370,7 +449,7 @@ def test_corrupted_jpeg_iss2266(pdf, pdf_name, images, images_name, filtr):
         print(i.name)
         b=BytesIO()
         i.image.save(b,"JPEG")
-        z.writestr(f"image_{p.page_number}_{ii}_{i.name}",b.getbuffer())
+        z.writestr(f"image_{p.page_number}_{ii}_{i.name}", b.getbuffer())
     """
     url = pdf
     name = pdf_name
@@ -392,11 +471,26 @@ def test_corrupted_jpeg_iss2266(pdf, pdf_name, images, images_name, filtr):
 @pytest.mark.enable_socket
 @pytest.mark.timeout(30)
 def test_large_compressed_image():
+    """This test ensures that a small stream which expands past the default limit decodes once the limit is raised."""
     url = "https://github.com/py-pdf/pypdf/files/15306199/file_with_large_compressed_image.pdf"
     reader = PdfReader(
         BytesIO(get_data_from_url(url=url, name="file_with_large_compressed_image.pdf"))
     )
-    list(reader.pages[0].images)
+    with apply_configuration(image_maximum_buffer_size=80_000_000):
+        for image in reader.pages[0].images:
+            assert image.image is not None
+
+
+@pytest.mark.timeout(timeout=1, method="thread")
+def test_1bit_indexed_flate_image_extraction_performance() -> None:
+    """1-bit indexed FlateDecode extraction times out on the old per-pixel path."""
+    reader = PdfReader(RESOURCE_ROOT / "issue-3850-1bit-indexed-flate.pdf")
+    image = reader.pages[0].images["/Im1"].image
+
+    assert isinstance(image, Image.Image)
+    image.load()
+    assert image.mode == "L"
+    assert image.size == (2550, 3300)
 
 
 @pytest.mark.enable_socket
@@ -442,9 +536,9 @@ def test_inline_image_extraction():
         assert image_similarity(writer.pages[0].images[i].image, img) == 1
     writer.pages[0].extract_text()
     # check recalculation of inline images
-    assert writer.pages[0].inline_images is not None
+    assert writer.pages[0]._content_stream_images is not None
     writer.pages[0].merge_scaled_page(writer.pages[0], 0.25)
-    assert writer.pages[0].inline_images is None
+    assert writer.pages[0]._content_stream_images is None
     reader = PdfReader(RESOURCE_ROOT / "imagemagick-ASCII85Decode.pdf")
     writer.pages[0].merge_page(reader.pages[0])
     assert list(writer.pages[0].images.keys()) == [
@@ -466,6 +560,8 @@ def test_inline_image_extraction():
         "~14~",
         "~15~",
     ]
+    for image in writer.pages[0].images:
+        assert image.image is not None
 
     url = "https://github.com/py-pdf/pypdf/files/15233597/bug1065245.pdf"
     name = "iss2598c.pdf"
@@ -493,13 +589,13 @@ def test_extract_image_from_object(caplog):
         "/X1"
     ].decode_as_image()
     assert isinstance(image, Image.Image)
-    with pytest.raises(Exception):
+    with pytest.raises(Exception, match=r"^'/Width'$"):
         co = reader.pages[0].get_contents()
         co.decode_as_image()
     assert "does not seem to be an Image" in caplog.text
     caplog.clear()
     co.indirect_reference = "for_test"
-    with pytest.raises(Exception):
+    with pytest.raises(Exception, match=r"^'/Width'$"):
         co = reader.pages[0].get_contents()
         co.decode_as_image()
     assert "does not seem to be an Image" in caplog.text
@@ -528,6 +624,117 @@ def test_4bits_images(caplog):
     assert image_similarity(reader.pages[0].images[1].image, img) == 1.0
 
 
+def test_low_bit_devicergb_image_mode():
+    """Low-bit (2/4) /DeviceRGB images decode to RGB, not palette (#3924)."""
+    # 2x2, 4-bit DeviceRGB: red, green / blue, white.
+    # Samples are 3 interleaved 4-bit components per pixel, high nibble first.
+    data = bytes([0xF0, 0x00, 0xF0, 0x00, 0xFF, 0xFF])
+    img = _handle_flate((2, 2), data, "4bits", "/DeviceRGB", 3, "")[0]
+    assert img.mode == "RGB"
+    assert img.size == (2, 2)
+    assert img.tobytes() == bytes(
+        [255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255]
+    )
+
+    # A single-component /DeviceGray space decodes to scaled grayscale ("L").
+    gray = _handle_flate((2, 2), bytes([0xF0, 0x0F]), "4bits", "/DeviceGray", 1, "")[0]
+    assert gray.mode == "L"
+
+
+def test_low_bit_devicergb_image_without_filter():
+    """Low-bit /DeviceRGB images decode even without a filter (#3367)."""
+    # Same 2x2 4-bit DeviceRGB samples as above, but stored uncompressed:
+    # images without a filter never reach the FlateDecode handler.
+    writer = PdfWriter()
+    image = DecodedStreamObject()
+    image.set_data(bytes([0xF0, 0x00, 0xF0, 0x00, 0xFF, 0xFF]))
+    image[NameObject("/Type")] = NameObject("/XObject")
+    image[NameObject("/Subtype")] = NameObject("/Image")
+    image[NameObject("/Width")] = NumberObject(2)
+    image[NameObject("/Height")] = NumberObject(2)
+    image[NameObject("/BitsPerComponent")] = NumberObject(4)
+    image[NameObject("/ColorSpace")] = NameObject("/DeviceRGB")
+    image[NameObject("/Colors")] = NumberObject(3)
+
+    page = writer.add_blank_page(20, 20)
+    page[NameObject("/Resources")] = DictionaryObject()
+    page["/Resources"][NameObject("/XObject")] = DictionaryObject()
+    page["/Resources"]["/XObject"][NameObject("/Im0")] = writer._add_object(image)
+
+    output = BytesIO()
+    writer.write(output)
+    output.seek(0)
+
+    img = PdfReader(output).pages[0].images[0].image
+    assert img.mode == "RGB"
+    assert img.tobytes() == bytes(
+        [255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255]
+    )
+
+
+@pytest.mark.parametrize(
+    ("color_space", "data", "mode", "expected"),
+    [
+        pytest.param(
+            "/DeviceGray",
+            b"\x00\x00\xff\xff\x80\x00\x40\x00",
+            "L",
+            bytes([0, 255, 128, 64]),
+            id="gray",
+        ),
+        pytest.param(
+            "/DeviceRGB",
+            b"\xff\xff\x00\x00\x80\x00\x00\x00\xff\xff\x00\x00\x12\x34\x56\x78\x9a\xbc\x00\x01\xfe\x01\x7f\xff",
+            "RGB",
+            bytes([255, 0, 128, 0, 255, 0, 0x12, 0x56, 0x9A, 0, 0xFE, 0x7F]),
+            id="rgb",
+        ),
+        pytest.param(
+            "/DeviceCMYK",
+            bytes(range(0, 256, 8)),
+            "CMYK",
+            bytes(range(0, 256, 16)),
+            id="cmyk",
+        ),
+    ],
+)
+@pytest.mark.parametrize("compressed", [False, True], ids=["no-filter", "flate"])
+def test_images__keep_high_byte_of_16_bit_samples(compressed, color_space, data, mode, expected):
+    """
+    Images with 16 bits per component are extracted with their high bytes.
+
+    ISO 32000-2:2020, 8.9.3: samples are packed most significant bit first, so
+    a sample of 16 bits is two bytes, high byte first. Pillow has no mode for
+    16-bit RGB or CMYK, so every sample is reduced to its high byte instead of
+    being read as two samples of 8 bits.
+    """
+    writer = PdfWriter()
+    image = DecodedStreamObject()
+    image.set_data(data)
+    image[NameObject("/Type")] = NameObject("/XObject")
+    image[NameObject("/Subtype")] = NameObject("/Image")
+    image[NameObject("/Width")] = NumberObject(2)
+    image[NameObject("/Height")] = NumberObject(2)
+    image[NameObject("/BitsPerComponent")] = NumberObject(16)
+    image[NameObject("/ColorSpace")] = NameObject(color_space)
+    if compressed:
+        image = image.flate_encode()
+
+    page = writer.add_blank_page(20, 20)
+    page[NameObject("/Resources")] = DictionaryObject()
+    page["/Resources"][NameObject("/XObject")] = DictionaryObject()
+    page["/Resources"]["/XObject"][NameObject("/Im0")] = writer._add_object(image)
+
+    output = BytesIO()
+    writer.write(output)
+    output.seek(0)
+
+    img = PdfReader(output).pages[0].images[0].image
+    assert img.mode == mode
+    assert img.size == (2, 2)
+    assert img.tobytes() == expected
+
+
 @pytest.mark.enable_socket
 def test_no_filter_with_colorspace_as_list():
     """Tests for #2998"""
@@ -536,7 +743,29 @@ def test_no_filter_with_colorspace_as_list():
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
 
     page = reader.pages[0]
-    page.images.items()
+    for image in page.images:
+        assert image.image is not None
+
+
+@pytest.mark.parametrize("tail", [b"", b"\n", b"\nQ\n"])
+def test_run_length_inline_image_at_end_of_stream(tail, caplog):
+    """EOF extraction preserves pixels without warning about a spurious newline."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=10, height=10)
+    stream = DecodedStreamObject()
+    stream.set_data(b"BI /W 1 /H 1 /BPC 8 /CS /G /F /RL ID\n\x00A\x80\nEI" + tail)
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    output = BytesIO()
+    writer.write(output)
+    output.seek(0)
+
+    images = list(PdfReader(output).pages[0].images)
+
+    assert len(images) == 1
+    assert images[0].image.mode == "L"
+    assert images[0].image.size == (1, 1)
+    assert images[0].image.tobytes() == b"A"
+    assert "Found trailing newline in stream data" not in caplog.text
 
 
 def test_contentstream__read_inline_image__fallback_is_successful():
@@ -556,12 +785,47 @@ EI Q
     )
     page = PageObject(pdf=None)
     with mock.patch.object(page, "get_contents", return_value=stream):
-        images = page._get_inline_images()
+        images = page._parse_images_from_content_stream()
         assert list(images) == ["~0~"]
         assert images["~0~"].data == (
             b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x02\x00\x00\x00\x01\x08\x02\x00\x00\x00{@\xe8\xdd\x00\x00\x00\x0f"
             b"IDATx\x9cc\xe8\xee\xee\xfe\xf7\xef\x1f\x00\x0e \x04\x9cpr_\x96\x00\x00\x00\x00IEND\xaeB`\x82"
         )
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        # Empty `/Filter` array (a spec-legal way to say "no filter").
+        b"q BI /W 2 /H 2 /CS /RGB /BPC 8 /F [] ID " + b"\x00" * 12 + b" EI Q",
+        # `/Filter` that is not a name.
+        b"q BI /W 2 /H 2 /CS /RGB /BPC 8 /F 5 ID " + b"\x00" * 12 + b" EI Q",
+        # Empty `/ColorSpace` array.
+        b"q BI /W 2 /H 2 /CS [] /BPC 8 ID " + b"\x00" * 12 + b" EI Q",
+        # `/ColorSpace` that is not a name.
+        b"q BI /W 2 /H 2 /CS 5 /BPC 8 ID " + b"\x00" * 12 + b" EI Q",
+        # `/BitsPerComponent` that is not a number.
+        b"q BI /W 2 /H 2 /CS /DeviceGray /BPC /X ID " + b"\x00" * 12 + b" EI Q",
+        # Missing `/Height`.
+        b"q BI /W 2 /CS /RGB /BPC 8 ID " + b"\x00" * 12 + b" EI Q",
+        # Missing `/Width`.
+        b"q BI /H 2 /CS /CMYK /BPC 8 ID " + b"\x00" * 16 + b" EI Q",
+        # `/Width` that is not a number.
+        b"q BI /W (x) /H 2 /CS /RGB /BPC 8 ID " + b"\x00" * 12 + b" EI Q",
+    ],
+    ids=[
+        "Empty filter array", "Non-name filter", "Empty color space", "Non-name color space",
+        "Non-number bits per component", "Missing height", "Missing width", "Non-number width"
+    ]
+)
+def test_contentstream__read_inline_image__malformed_settings(data):
+    """A malformed inline image dictionary must not crash content stream parsing."""
+    stream = ContentStream(stream=None, pdf=None)
+    stream.set_data(data)
+
+    operations = stream.operations
+
+    assert any(operator == b"INLINE IMAGE" for _, operator in operations)
 
 
 @pytest.mark.enable_socket
@@ -572,7 +836,7 @@ AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA^D
 <8b>²: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA5>^D
 é^EAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD<98>AAAAAA<8d><82>
 AAAAAAAA^B
-EI\nQ\n""".encode("latin1")  # noqa: E501
+EI Q\nQ\n""".encode("latin1")  # noqa: E501
     url = "https://github.com/user-attachments/files/18943249/testing.pdf"
     name = "issue3107.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
@@ -644,11 +908,12 @@ def test_jbig2decode__memory_limit():
         ),
     ]
 
-    with mock.patch("pypdf.filters.JBIG2_MAX_OUTPUT_LENGTH", 5_000_000):
+    with apply_configuration(jbig2_maximum_output_length=5_000_000):
         reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
         page = reader.pages[0]
         with pytest.raises(expected_exception=LimitReachedError, match=rf"({'|'.join(error_messages)})"):
-            _ = next(iter(page.images))
+            image = next(iter(page.images))
+            _ = image.image
 
 
 @pytest.mark.enable_socket
@@ -658,3 +923,523 @@ def test_get_ids_image__resources_is_none():
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
     page = reader.pages[2]
     assert list(page.images.items()) == []
+
+
+@pytest.mark.samples
+def test_is_xobject_image_displayed():
+    """Test XObject image display detection via _content_stream_images membership."""
+    path = SAMPLE_ROOT / "028-image-references-deduplication/wrong-references.pdf"
+    reader = PdfReader(path)
+
+    expected_results = [
+        # Page 1: /Im20 not displayed, /Im8 displayed
+        (0, "/Im20", False),
+        (0, "/Im8", True),
+        # Page 2: Neither displayed
+        (1, "/Im20", False),
+        (1, "/Im8", False),
+        # Page 3: /Im20 displayed, /Im8 not displayed
+        (2, "/Im20", True),
+        (2, "/Im8", False),
+    ]
+
+    for page_num, image_id, expected in expected_results:
+        page = reader.pages[page_num]
+        _ = page.images[image_id]  # trigger parsing
+        assert page._content_stream_images is not None
+        in_content_stream = image_id in page._content_stream_images
+        assert in_content_stream == expected, (
+            f"Page {page_num}: {image_id} expected {expected}, got {in_content_stream}"
+        )
+
+
+@pytest.mark.samples
+def test_is_inline_image_displayed():
+    """This test ensures that displayed inline images are detected by `ImageFile.is_displayed`"""
+    path = SAMPLE_ROOT / "008-reportlab-inline-image/inline-image.pdf"
+    reader = PdfReader(path)
+
+    # Page 1:
+    expected_results = [
+        (0, "~0~", True),
+    ]
+
+    for page_num, image_id, expected in expected_results:
+        page = reader.pages[page_num]
+        img = page.images[image_id]
+        assert img.is_displayed == expected, f"Page {page_num}: {image_id} expected {expected}, got {img.is_displayed}"
+
+
+@pytest.mark.samples
+def test_inline_images_property_deprecation_error():
+    """Test that inline_images property emits a deprecation error."""
+    reader = PdfReader(SAMPLE_ROOT / "008-reportlab-inline-image/inline-image.pdf")
+    page = reader.pages[0]
+
+    with pytest.raises(DeprecationError, match=r"PageObject\.inline_images is deprecated.*"):
+        _ = page.inline_images
+
+
+@pytest.mark.samples
+def test_inline_images_setter_deprecation_error():
+    """Test that setting inline_images raises a deprecation error."""
+    reader = PdfReader(SAMPLE_ROOT / "008-reportlab-inline-image/inline-image.pdf")
+    page = reader.pages[0]
+
+    # Force cache population by accessing images
+    _ = list(page.images)
+    assert page._content_stream_images is not None
+
+    # Clear cache via setter
+    with pytest.raises(DeprecationError, match=r"PageObject\.inline_images is deprecated.*"):
+        page.inline_images = None
+
+
+def test_do_images_stored_as_none_in_cache():
+    """Test that Do-referenced images are stored as None in _content_stream_images."""
+    reader = PdfReader(RESOURCE_ROOT / "imagemagick-ASCII85Decode.pdf")
+    page = reader.pages[0]
+
+    # Force cache population
+    _ = list(page.images)
+    assert page._content_stream_images is not None
+
+    # Do images should be in the cache with None value
+    do_images = {
+        image_name: image_value for image_name, image_value in page._content_stream_images.items()
+        if not image_value
+    }
+    assert len(do_images) == 1, "Document should contain only 1 Do-referenced image."
+    do_image_key = next(iter(do_images.keys()))
+    assert do_images[do_image_key] is None, f"Image {do_image_key} should be None (lazy placeholder)"
+
+
+@pytest.mark.enable_socket
+def test_do_image_lazy_decode_preserves_none():
+    """Test that Do images remain as None after access (never cached by design)."""
+    url = "https://github.com/py-pdf/pypdf/files/13127130/Binance.discovery.responses.2.gov.uscourts.dcd.256060.140.1.pdf"
+    name = "iss2265.pdf"
+    reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
+    page = reader.pages[2]
+
+    # First access: triggers lazy decode in _get_image()
+    img = page.images[1]
+    assert img is not None
+    assert page._content_stream_images is not None
+    # Do images should remain as None (never cached, decoded on demand each time)
+    assert page._content_stream_images["/Im1"] is None
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(
+            NumberObject(1), "XObject resources are not a dictionary: 1", id="number"
+        ),
+        pytest.param(
+            ArrayObject(), "XObject resources are not a dictionary: []", id="array"
+        ),
+        pytest.param(
+            TextStringObject("x"),
+            "XObject resources are not a dictionary: x",
+            id="string",
+        ),
+    ],
+)
+def test_images__xobject_is_not_a_dictionary(caplog, value, expected):
+    """A malformed /XObject raised a TypeError when the loop tried to iterate it."""
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    writer.pages[0][NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/XObject"): value}
+    )
+    stream = BytesIO()
+    writer.write(stream)
+    stream.seek(0)
+
+    assert list(PdfReader(stream).pages[0].images) == []
+    assert expected in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(NumberObject(1), "Resources are not a dictionary: 1", id="number"),
+        pytest.param(ArrayObject(), "Resources are not a dictionary: []", id="array"),
+        pytest.param(
+            TextStringObject("x"), "Resources are not a dictionary: x", id="string"
+        ),
+    ],
+)
+def test_images__resources_are_not_a_dictionary(caplog, value, expected):
+    """Resources which are not a dictionary give no images and a warning."""
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    writer.pages[0][NameObject("/Resources")] = value
+    stream = BytesIO()
+    writer.write(stream)
+    stream.seek(0)
+
+    assert list(PdfReader(stream).pages[0].images) == []
+    assert expected in caplog.text
+
+
+def test_images__inline_image_with_resources_not_a_dictionary(caplog):
+    """An inline image does not need the resources, so it is still returned."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=72, height=72)
+    page[NameObject("/Resources")] = NumberObject(1)
+    content = DecodedStreamObject()
+    content.set_data(b"q 10 0 0 10 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /G ID \x80 EI Q")
+    page[NameObject("/Contents")] = writer._add_object(content)
+    stream = BytesIO()
+    writer.write(stream)
+    stream.seek(0)
+
+    images = PdfReader(stream).pages[0].images
+    assert len(images) == 1
+    assert images[0].image.size == (1, 1)
+    assert "Resources are not a dictionary: 1" in caplog.text
+
+
+def _create_gray_2x2_image_stream(data: bytes, filter_name: str) -> DecodedStreamObject:
+    stream = DecodedStreamObject()
+    stream.set_data(data)
+    stream.update(
+        {
+            NameObject("/Width"): NumberObject(2),
+            NameObject("/Height"): NumberObject(2),
+            NameObject("/ColorSpace"): NameObject("/DeviceGray"),
+            NameObject("/BitsPerComponent"): NumberObject(8),
+            NameObject("/Filter"): NameObject(filter_name),
+        }
+    )
+    return stream
+
+
+@pytest.mark.parametrize(
+    ("filter_name", "container_format", "expected_extension"),
+    [
+        # Data without a TIFF/PNG container: raw samples, the format is guessed from the filter.
+        ("/LZWDecode", None, ".tiff"),
+        ("/ASCII85Decode", None, ".png"),
+        # Data with a container: the format is detected by Pillow, regardless of the filter.
+        ("/LZWDecode", "PNG", ".png"),
+        ("/ASCII85Decode", "TIFF", ".tiff"),
+        ("/LZWDecode", "TIFF", ".tiff"),
+        ("/ASCII85Decode", "PNG", ".png"),
+    ],
+)
+def test_xobj_to_image__lzw_ascii85_image_format(filter_name, container_format, expected_extension):
+    samples = bytes([0, 64, 128, 255])
+    if container_format is None:
+        data = samples
+    else:
+        buffer = BytesIO()
+        Image.frombytes("L", (2, 2), samples).save(buffer, container_format)
+        data = buffer.getvalue()
+
+    extension, image_data, img = _xobj_to_image(_create_gray_2x2_image_stream(data, filter_name))
+
+    assert extension == expected_extension
+    assert img.mode == "L"
+    assert img.size == (2, 2)
+    assert img.tobytes() == samples
+    with Image.open(BytesIO(image_data)) as saved:
+        assert saved.format == expected_extension.lstrip(".").upper()
+        assert saved.tobytes() == samples
+
+
+@pytest.mark.parametrize("filter_name", ["/LZWDecode", "/ASCII85Decode"], ids=["lzw", "ascii85"])
+@pytest.mark.parametrize("container_format", [None, "TIFF", "PNG"], ids=["raw", "tiff", "png"])
+def test_xobj_to_image__lzw_ascii85_16_bit_samples(filter_name, container_format):
+    """
+    Only raw 16-bit samples of LZW and ASCII85 images are reduced to 8 bits.
+
+    The data of these filters can also be a TIFF or PNG file, which Pillow
+    decodes with its own sample depth, so that is kept.
+    """
+    samples = [0, 0x4000, 0x8000, 0xFFFF]
+    if container_format is None:
+        data = b"".join(sample.to_bytes(2, "big") for sample in samples)
+    else:
+        buffer = BytesIO()
+        Image.frombytes("I;16", (2, 2), b"".join(sample.to_bytes(2, "little") for sample in samples)).save(
+            buffer, container_format
+        )
+        data = buffer.getvalue()
+    stream = _create_gray_2x2_image_stream(data, filter_name)
+    stream[NameObject("/BitsPerComponent")] = NumberObject(16)
+
+    _, image_data, img = _xobj_to_image(stream)
+
+    def pixels(image: Image.Image) -> list[int]:
+        return [image.getpixel((x, y)) for y in range(2) for x in range(2)]
+
+    assert img.size == (2, 2)
+    if container_format is None:
+        # Raw samples: the most significant byte of each sample is kept.
+        assert img.mode == "L"
+        assert pixels(img) == [0, 0x40, 0x80, 0xFF]
+    else:
+        # Container: Pillow decodes the 16-bit samples itself.
+        assert img.mode in ("I;16", "I")
+        assert pixels(img) == samples
+    with Image.open(BytesIO(image_data)) as saved:
+        assert pixels(saved) == pixels(img)
+
+
+def test_handle_flate__indexed_cmyk_palette():
+    """An /Indexed image with a CMYK base is converted to RGB and returned as a PNG.
+
+    This test is a regression test for issue #4532.
+    """
+    # CMYK: white, cyan, mid-tone, black
+    lookup = bytes([0, 0, 0, 0,  255, 0, 0, 0,  128, 64, 32, 16,  0, 0, 0, 255])
+    color_space = ArrayObject(
+        [NameObject("/Indexed"), NameObject("/DeviceCMYK"), NumberObject(3), ByteStringObject(lookup)]
+    )
+
+    img, image_format, extension, _ = _handle_flate(
+        (4, 1), bytes([0, 1, 2, 3]), "P", color_space, 1, ""
+    )
+
+    # The palette has to be converted to RGB regardless of the installed Pillow version:
+    # Starting with Pillow 12.2.0, `putpalette(..., rawmode="CMYK")` keeps a CMYK palette.
+    assert img.mode == "RGB"
+    assert [img.getpixel((x, 0)) for x in range(4)] == [
+        (255, 255, 255),
+        (0, 255, 255),
+        (119, 179, 209),
+        (0, 0, 0),
+    ]
+    # The converted palette is RGB, so the container is a PNG, not an uncompressed TIFF.
+    assert image_format == "PNG"
+    assert extension == ".png"
+
+
+def test_inline_image__perceptual() -> None:
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=10, height=10)
+
+    image = _create_image(size=(5, 5), mode="RGB")
+    contents = (
+        b"BI\n/BPC 8\n/Intent /Perceptual\n/W 5\n/F /FlateDecode\n/CS /RGB\n/H 5\nID\n"
+        + zlib.compress(image.tobytes())
+        + b"\nEI\n"
+    )
+    stream = ContentStream(stream=None, pdf=writer)
+    stream.set_data(contents)
+
+    page.replace_contents(stream)
+
+    assert len(page.images) == 1
+    assert image_similarity(image, page.images[0].image) > 0.9999
+
+
+def test_inline_image__custom_color_space_resources__not_a_dictionary():
+    """A custom inline-image color space with non-dictionary resources raises the clear input error."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=72, height=72)
+    page[NameObject("/Resources")] = NumberObject(1)
+    content = DecodedStreamObject()
+    content.set_data(b"q BI /CS /CS0 /W 1 /H 1 /BPC 8 ID 00 EI Q")
+    page[NameObject("/Contents")] = writer._add_object(content)
+    stream = BytesIO()
+    writer.write(stream)
+    stream.seek(0)
+
+    with pytest.raises(PdfReadError, match=r"^Cannot find resource entry /CS0 for /CS$"):
+        for image in PdfReader(stream).pages[0].images:
+            assert image.image is not None
+
+
+def test_inline_image__custom_color_space__resolved_from_resources():
+    """A custom inline-image color space is resolved through dictionary /Resources."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=72, height=72)
+    resources = DictionaryObject()
+    resources[NameObject("/ColorSpace")] = DictionaryObject(
+        {NameObject("/CS0"): NameObject("/DeviceGray")}
+    )
+    page[NameObject("/Resources")] = resources
+    content = DecodedStreamObject()
+    content.set_data(b"q BI /CS /CS0 /W 1 /H 1 /BPC 8 ID 00 EI Q")
+    page[NameObject("/Contents")] = writer._add_object(content)
+    stream = BytesIO()
+    writer.write(stream)
+    stream.seek(0)
+
+    images = list(PdfReader(stream).pages[0].images)
+    assert len(images) == 1
+    for image in images:
+        assert image.image is not None
+
+
+def test_images__identifiers_are_listed_once():
+    """Iterating over the images of a page or getting its items lists the image identifiers only once."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=72, height=72)
+    content = DecodedStreamObject()
+    content.set_data(b"q BI /CS /G /W 1 /H 1 /BPC 8 ID 00 EI Q\n" * 3)
+    page[NameObject("/Contents")] = writer._add_object(content)
+
+    with mock.patch.object(page, "_get_ids_image", wraps=page._get_ids_image) as ids_function:
+        assert [image.name for image in page.images] == ["~0~.png", "~1~.png", "~2~.png"]
+        assert ids_function.call_count == 1
+
+        ids_function.reset_mock()
+        assert [identifier for identifier, _ in page.images.items()] == ["~0~", "~1~", "~2~"]
+        assert ids_function.call_count == 1
+
+
+@pytest.mark.timeout(10)
+def test_images__index_access_on_page_with_many_inline_images():
+    """Accessing every image by index on a page with thousands of inline images is fast."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=72, height=72)
+    content = DecodedStreamObject()
+    content.set_data(b"q BI /CS /G /W 1 /H 1 /BPC 8 ID 00 EI Q\n" * 2000)
+    page[NameObject("/Contents")] = writer._add_object(content)
+    image = DecodedStreamObject()
+    image.set_data(b"\x00")
+    image.update({
+        NameObject("/Type"): NameObject("/XObject"),
+        NameObject("/Subtype"): NameObject("/Image"),
+        NameObject("/Width"): NumberObject(1),
+        NameObject("/Height"): NumberObject(1),
+        NameObject("/ColorSpace"): NameObject("/DeviceGray"),
+        NameObject("/BitsPerComponent"): NumberObject(8),
+    })
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/XObject"): DictionaryObject({NameObject("/Im0"): writer._add_object(image)})
+    })
+
+    images = [page.images[i] for i in range(len(page.images))]
+
+    assert len(images) == 2001
+    assert images[0].name == "Im0.png"
+    assert images[-1].name == "~1999~.png"
+
+
+def _add_gray_image(writer: PdfWriter, value: int) -> IndirectObject:
+    image = DecodedStreamObject()
+    image.set_data(bytes([value]))
+    image.update({
+        NameObject("/Type"): NameObject("/XObject"),
+        NameObject("/Subtype"): NameObject("/Image"),
+        NameObject("/Width"): NumberObject(1),
+        NameObject("/Height"): NumberObject(1),
+        NameObject("/ColorSpace"): NameObject("/DeviceGray"),
+        NameObject("/BitsPerComponent"): NumberObject(8),
+    })
+    return writer._add_object(image)
+
+
+def _add_form(writer: PdfWriter, content: bytes, x_objects: DictionaryObject | None = None) -> IndirectObject:
+    form = DecodedStreamObject()
+    form.set_data(content)
+    form.update({
+        NameObject("/Type"): NameObject("/XObject"),
+        NameObject("/Subtype"): NameObject("/Form"),
+    })
+    if x_objects is not None:
+        form[NameObject("/Resources")] = DictionaryObject({NameObject("/XObject"): x_objects})
+    return writer._add_object(form)
+
+
+def test_images__identifiers_of_xobject_form_and_inline_images():
+    """
+    The image identifiers of a page keep their order when XObject, form and inline images are mixed.
+
+    The form /Fm0 has its own /XObject resources, so listing its images also returns
+    the inline images of the page. They must not be listed a second time.
+    """
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=72, height=72)
+    content = DecodedStreamObject()
+    content.set_data(
+        b"q /Im0 Do Q q /Fm0 Do Q q /Fm1 Do Q\n"
+        b"q BI /CS /G /W 1 /H 1 /BPC 8 ID A EI Q\n"
+        b"q BI /CS /G /W 1 /H 1 /BPC 8 ID B EI Q\n"
+    )
+    page[NameObject("/Contents")] = writer._add_object(content)
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/XObject"): DictionaryObject({
+            NameObject("/Im0"): _add_gray_image(writer, 0x10),
+            NameObject("/Fm0"): _add_form(
+                writer, b"q /Im1 Do Q", DictionaryObject({NameObject("/Im1"): _add_gray_image(writer, 0x20)})
+            ),
+            NameObject("/Fm1"): _add_form(writer, b""),
+        })
+    })
+    expected = [("Im0.png", b"\x10"), ("Im1.png", b"\x20"), ("~0~.png", b"A"), ("~1~.png", b"B")]
+
+    assert page.images.keys() == ["/Im0", ["/Fm0", "/Im1"], "~0~", "~1~"]
+    assert [(image.name, image.image.tobytes()) for image in page.images] == expected
+    assert [
+        (page.images[i].name, page.images[i].image.tobytes()) for i in range(len(page.images))
+    ] == expected
+    assert [(image.name, image.image.tobytes()) for _, image in page.images.items()] == expected
+
+
+def test_images__inline_image_names_are_not_compared_one_by_one():
+    """Listing the image identifiers does not compare each inline image name with every name before it."""
+    comparisons = 0
+
+    class CountingName(str):
+        __slots__ = ()
+        __hash__ = str.__hash__
+
+        def __eq__(self, other: object) -> bool:
+            nonlocal comparisons
+            comparisons += 1
+            return str.__eq__(self, other)
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=72, height=72)
+    content = DecodedStreamObject()
+    content.set_data(b"q BI /CS /G /W 1 /H 1 /BPC 8 ID 00 EI Q\n" * 200)
+    page[NameObject("/Contents")] = writer._add_object(content)
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/XObject"): DictionaryObject({NameObject("/Im0"): _add_gray_image(writer, 0x00)})
+    })
+    parsed = page._parse_images_from_content_stream()
+    page._content_stream_images = {CountingName(name): image for name, image in parsed.items()}
+
+    identifiers = page._get_ids_image()
+    comparisons_while_listing = comparisons
+
+    assert identifiers == ["/Im0", *(f"~{i}~" for i in range(200))]
+    # Comparing each name with all names before it takes 200 * 199 / 2 = 19,900 comparisons.
+    assert comparisons_while_listing < 200
+
+
+def test_image_file__stream__error_cases() -> None:
+    image_file = ImageFile(_is_inline=True)
+    with pytest.raises(ValueError, match=r"^Inline image data is missing\.$"):
+        _ = image_file._stream
+
+    image_file = ImageFile(_is_inline=False)
+    with pytest.raises(ValueError, match=r"^Image indirect reference is missing\.$"):
+        _ = image_file._stream
+
+
+@pytest.mark.samples
+@pytest.mark.parametrize(
+    ("directory", "filename"),
+    [
+        pytest.param("008-reportlab-inline-image", "inline-image.pdf", id="inline"),
+        pytest.param("007-imagemagick-images", "imagemagick-lzw.pdf", id="regular"),
+    ]
+)
+def test_image_file__width_height(directory: str, filename: str) -> None:
+    reader = PdfReader(SAMPLE_ROOT / directory / filename)
+    image = reader.pages[0].images[0]
+    assert image.width == 16
+    assert image.height == 16
+    assert image._image_data is None  # Image not loaded yet.
+    assert image.image.size == (16, 16)
+    assert image._image_data is not None  # Image loaded now.
+
+    assert image.is_inline is ("inline" in filename)

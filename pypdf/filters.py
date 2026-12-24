@@ -36,7 +36,6 @@ __author__ = "Mathieu Fenniak"
 __author_email__ = "biziqe@mathieu.fenniak.net"
 
 import binascii
-import math
 import os
 import shutil
 import struct
@@ -44,44 +43,49 @@ import subprocess
 import zlib
 from base64 import a85decode
 from dataclasses import dataclass
+from functools import lru_cache
+from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, Optional, Union, cast
+from typing import Any, cast
 
 from ._codecs._codecs import LzwCodec as _LzwCodec
+from ._codecs._predictors import Predictor
+from ._configuration import get_configuration
 from ._utils import (
     WHITESPACES_AS_BYTES,
-    deprecate,
-    deprecation_with_replacement,
+    deprecation,
     logger_warning,
 )
-from .constants import CcittFaxDecodeParameters as CCITT
-from .constants import FilterTypeAbbreviations as FTA
-from .constants import FilterTypes as FT
-from .constants import ImageAttributes, StreamAttributes
-from .constants import LzwFilterParameters as LZW
+from .constants import (
+    CcittFaxDecodeParameters,
+    FilterTypeAbbreviations,
+    FilterTypes,
+    ImageAttributes,
+    StreamAttributes,
+)
 from .errors import DependencyError, LimitReachedError, PdfReadError, PdfStreamError
 from .generic import (
     ArrayObject,
+    BooleanObject,
     DictionaryObject,
     IndirectObject,
-    NullObject,
-    NumberObject,
+    PdfObject,
     StreamObject,
     is_null_or_none,
 )
 
-MAX_DECLARED_STREAM_LENGTH = 75_000_000
-MAX_ARRAY_BASED_STREAM_OUTPUT_LENGTH = 75_000_000
+MAX_DECLARED_STREAM_LENGTH = 75_000_000  # DEPRECATED: Use pypdf.Configuration.
+MAX_ARRAY_BASED_STREAM_OUTPUT_LENGTH = 75_000_000  # DEPRECATED: Use pypdf.Configuration.
 
-JBIG2_MAX_OUTPUT_LENGTH = 75_000_000
-LZW_MAX_OUTPUT_LENGTH = 75_000_000
-RUN_LENGTH_MAX_OUTPUT_LENGTH = 75_000_000
-ZLIB_MAX_OUTPUT_LENGTH = 75_000_000
-ZLIB_MAX_RECOVERY_INPUT_LENGTH = 5_000_000
-FLATE_MAX_COLUMNS = 250_000
-FLATE_MAX_ROW_LENGTH = 4_000_000
-FLATE_MAX_BUFFER_SIZE = 75_000_000
+JBIG2_MAX_OUTPUT_LENGTH = 75_000_000  # DEPRECATED: Use pypdf.Configuration.
+LZW_MAX_OUTPUT_LENGTH = 75_000_000  # DEPRECATED: Use pypdf.Configuration.
+RUN_LENGTH_MAX_OUTPUT_LENGTH = 75_000_000  # DEPRECATED: Use pypdf.Configuration.
+ZLIB_MAX_OUTPUT_LENGTH = 75_000_000  # DEPRECATED: Use pypdf.Configuration.
+ZLIB_MAX_RECOVERY_INPUT_LENGTH = 5_000_000  # DEPRECATED: Use pypdf.Configuration.
+FLATE_MAX_COLUMNS = 250_000  # DEPRECATED: Use pypdf.Configuration.
+FLATE_MAX_ROW_LENGTH = 4_000_000  # DEPRECATED: Use pypdf.Configuration.
+FLATE_MAX_BUFFER_SIZE = 75_000_000  # DEPRECATED: Use pypdf.Configuration.
 
 # Reuse cached 1-byte values in the fallback loop to avoid per-byte allocations.
 _SINGLE_BYTES = tuple(bytes((i,)) for i in range(256))
@@ -89,7 +93,8 @@ _SINGLE_BYTES = tuple(bytes((i,)) for i in range(256))
 
 def _decompress_with_limit(data: bytes) -> bytes:
     decompressor = zlib.decompressobj()
-    result = decompressor.decompress(data, max_length=ZLIB_MAX_OUTPUT_LENGTH)
+    configuration = get_configuration()
+    result = decompressor.decompress(data, max_length=configuration.zlib_maximum_output_length)
     if decompressor.unconsumed_tail:
         raise LimitReachedError(
             f"Limit reached while decompressing. {len(decompressor.unconsumed_tail)} bytes remaining."
@@ -107,7 +112,7 @@ def decompress(data: bytes) -> bytes:
 
     Please note that the output length is limited to avoid memory
     issues. If you need to process larger content streams, consider
-    adapting ``pypdf.filters.ZLIB_MAX_OUTPUT_LENGTH``. In case you
+    adapting ``pypdf.Configuration.zlib_maximum_output_length``. In case you
     are only dealing with trusted inputs and/or want to disable these
     limits, set the value to `0`.
 
@@ -120,7 +125,7 @@ def decompress(data: bytes) -> bytes:
     """
     try:
         return _decompress_with_limit(data)
-    except zlib.error:
+    except zlib.error as exception:
         # First quick approach: There are known issues with faulty added bytes to the
         # tail of the encoded stream from early Adobe Distiller or Pitstop versions
         # with CR char as the default line separator (assumed by reverse engineering)
@@ -141,38 +146,40 @@ def decompress(data: bytes) -> bytes:
 
         # If still failing, then try with increased window size.
         decompressor = zlib.decompressobj(zlib.MAX_WBITS | 32)
-        result_str = b""
-        remaining_limit = ZLIB_MAX_OUTPUT_LENGTH
+        result = bytearray()
+        configuration = get_configuration()
+        remaining_limit = configuration.zlib_maximum_output_length
         data_length = len(data)
         known_errors = set()
         for index in range(data_length):
+            if index >= configuration.zlib_maximum_recovery_input_length:
+                raise LimitReachedError(
+                    f"Recovery limit reached while decompressing. {data_length - index} bytes remaining."
+                ) from exception
+
             chunk = _SINGLE_BYTES[data[index]]
             try:
                 decompressed = decompressor.decompress(chunk, max_length=remaining_limit)
-                result_str += decompressed
+                result += decompressed
                 remaining_limit -= len(decompressed)
                 if remaining_limit <= 0:
                     raise LimitReachedError(
                         f"Limit reached while decompressing. {data_length - index} bytes remaining."
                     )
             except zlib.error as error:
-                if index > ZLIB_MAX_RECOVERY_INPUT_LENGTH:
-                    raise LimitReachedError(
-                        f"Recovery limit reached while decompressing. {data_length - index} bytes remaining."
-                    )
                 error_str = str(error)
                 if error_str in known_errors:
                     continue
-                logger_warning(error_str, __name__)
+                logger_warning(error_str, source=__name__)
                 known_errors.add(error_str)
-        return result_str
+        return bytes(result)
 
 
 class FlateDecode:
     @staticmethod
     def decode(
         data: bytes,
-        decode_parms: Optional[DictionaryObject] = None,
+        decode_parms: DictionaryObject | IndirectObject | None = None,
         **kwargs: Any,
     ) -> bytes:
         """
@@ -189,135 +196,7 @@ class FlateDecode:
           PdfReadError: Unsupported parameters have been found.
 
         """
-        str_data = decompress(data)
-
-        if isinstance(decode_parms, DictionaryObject):
-            parameters = decode_parms
-        else:
-            parameters = DictionaryObject()
-
-        predictor = parameters.get("/Predictor", 1)
-
-        # predictor 1 == no predictor
-        if predictor != 1:
-            columns, colors, bits_per_component = FlateDecode._get_parameters(parameters)
-
-            # PNG predictor can vary by row and so is the lead byte on each row
-            row_length = (
-                math.ceil(columns * colors * bits_per_component / 8) + 1
-            )  # number of bytes
-            if row_length > FLATE_MAX_ROW_LENGTH:
-                raise LimitReachedError(
-                    f"Row length of {row_length} exceeds defined limit of {FLATE_MAX_ROW_LENGTH}."
-                )
-
-            # TIFF prediction:
-            if predictor == 2:
-                row_length -= 1  # remove the predictor byte
-                bpp = row_length // columns
-                str_data_mut = bytearray(str_data)
-                for i in range(len(str_data_mut)):
-                    if i % row_length >= bpp:
-                        str_data_mut[i] = (str_data_mut[i] + str_data_mut[i - bpp]) % 256
-                str_data = bytes(str_data_mut)
-            # PNG prediction:
-            elif 10 <= predictor <= 15:
-                str_data = FlateDecode._decode_png_prediction(
-                    str_data, columns, row_length
-                )
-            else:
-                raise PdfReadError(f"Unsupported flatedecode predictor {predictor!r}")
-        return str_data
-
-    @staticmethod
-    def _get_parameters(parameters: DictionaryObject) -> tuple[int, int, int]:
-        # For details, see table 8 of ISO 32000-2:2020.
-        def get(key: str, default: int) -> int:
-            _value = parameters.get(key, NumberObject(default)).get_object()
-            if not isinstance(_value, int) or _value < 1:
-                raise PdfReadError(f"Expected positive number for {key}, got {_value}!")
-            return _value
-
-        columns = get(key=LZW.COLUMNS, default=1)
-        if columns > FLATE_MAX_COLUMNS:
-            raise LimitReachedError(f"Number of columns {columns} exceeds defined limit of {FLATE_MAX_COLUMNS}.")
-
-        colors = get(key=LZW.COLORS, default=1)
-        if colors > 16:
-            raise LimitReachedError(
-                f"Color value {colors} exceeds limit of 16. "
-                f"Please open an issue if this limits valid use cases."
-            )
-
-        bits_per_component = get(key=LZW.BITS_PER_COMPONENT, default=8)
-        if bits_per_component > 16:
-            raise PdfReadError(f"More than 16 bits per component are not allowed: {bits_per_component}")
-
-        return columns, colors, bits_per_component
-
-    @staticmethod
-    def _decode_png_prediction(data: bytes, columns: int, row_length: int) -> bytes:
-        # PNG prediction can vary from row to row
-        if (remainder := len(data) % row_length) != 0:
-            logger_warning("Image data is not rectangular. Adding padding.", __name__)
-            data += b"\x00" * (row_length - remainder)
-            assert len(data) % row_length == 0
-        output = []
-        previous_row_data = (0,) * row_length
-        bpp = (row_length - 1) // columns  # recomputed locally to not change params
-        for row in range(0, len(data), row_length):
-            row_data: list[int] = list(data[row : row + row_length])
-            filter_byte = row_data[0]
-
-            if filter_byte == 0:
-                # PNG None Predictor
-                pass
-            elif filter_byte == 1:
-                # PNG Sub Predictor
-                for i in range(bpp + 1, row_length):
-                    row_data[i] = (row_data[i] + row_data[i - bpp]) % 256
-            elif filter_byte == 2:
-                # PNG Up Predictor
-                for i in range(1, row_length):
-                    row_data[i] = (row_data[i] + previous_row_data[i]) % 256
-            elif filter_byte == 3:
-                # PNG Average Predictor
-                for i in range(1, bpp + 1):
-                    floor = previous_row_data[i] // 2
-                    row_data[i] = (row_data[i] + floor) % 256
-                for i in range(bpp + 1, row_length):
-                    left = row_data[i - bpp]
-                    floor = (left + previous_row_data[i]) // 2
-                    row_data[i] = (row_data[i] + floor) % 256
-            elif filter_byte == 4:
-                # PNG Paeth Predictor
-                for i in range(1, bpp + 1):
-                    row_data[i] = (row_data[i] + previous_row_data[i]) % 256
-                for i in range(bpp + 1, row_length):
-                    left = row_data[i - bpp]
-                    up = previous_row_data[i]
-                    up_left = previous_row_data[i - bpp]
-
-                    p = left + up - up_left
-                    dist_left = abs(p - left)
-                    dist_up = abs(p - up)
-                    dist_up_left = abs(p - up_left)
-
-                    if dist_left <= dist_up and dist_left <= dist_up_left:
-                        paeth = left
-                    elif dist_up <= dist_up_left:
-                        paeth = up
-                    else:
-                        paeth = up_left
-
-                    row_data[i] = (row_data[i] + paeth) % 256
-            else:
-                raise PdfReadError(
-                    f"Unsupported PNG filter {filter_byte!r}"
-                )  # pragma: no cover
-            previous_row_data = tuple(row_data)
-            output.extend(row_data[1:])
-        return bytes(output)
+        return Predictor(decode_parms).decode(decompress(data))
 
     @staticmethod
     def encode(data: bytes, level: int = -1) -> bytes:
@@ -343,8 +222,8 @@ class ASCIIHexDecode:
 
     @staticmethod
     def decode(
-        data: Union[str, bytes],
-        decode_parms: Optional[DictionaryObject] = None,
+        data: str | bytes,
+        decode_parms: DictionaryObject | None = None,
         **kwargs: Any,
     ) -> bytes:
         """
@@ -371,20 +250,26 @@ class ASCIIHexDecode:
         if eod == -1:
             logger_warning(
                 "missing EOD in ASCIIHexDecode, check if output is OK",
-                __name__,
+                source=__name__,
             )
             hex_data = data
         else:
             hex_data = data[:eod]
 
         # Remove whitespace
-        hex_data = b"".join(hex_data.split())
+        hex_data = hex_data.translate(None, WHITESPACES_AS_BYTES)
 
         # Pad if odd length
         if len(hex_data) % 2 == 1:
             hex_data += b"0"
 
-        return binascii.unhexlify(hex_data)
+        # The spec permits only 0-9, A-F, a-f and whitespace inside the stream.
+        # Stray bytes used to surface as an uncaught binascii.Error; turn them
+        # into a proper PdfStreamError instead.
+        try:
+            return binascii.unhexlify(hex_data)
+        except binascii.Error as error:
+            raise PdfStreamError(f"Invalid hexadecimal character in ASCIIHexDecode stream: {error}") from error
 
 
 class RunLengthDecode:
@@ -404,7 +289,7 @@ class RunLengthDecode:
     @staticmethod
     def decode(
         data: bytes,
-        decode_parms: Optional[DictionaryObject] = None,
+        decode_parms: DictionaryObject | None = None,
         **kwargs: Any,
     ) -> bytes:
         """
@@ -425,10 +310,11 @@ class RunLengthDecode:
         index = 0
         data_length = len(data)
         total_length = 0
+        configuration = get_configuration()
         while True:
             if index >= data_length:
                 logger_warning(
-                    "missing EOD in RunLengthDecode, check if output is OK", __name__
+                    "missing EOD in RunLengthDecode, check if output is OK", source=__name__
                 )
                 break  # Reached end of string without an EOD
             length = data[index]
@@ -440,14 +326,14 @@ class RunLengthDecode:
                     # We will just ignore the last byte and raise a warning ...
                     if (index == data_length - 1) and (data[index : index + 1] == b"\n"):
                         logger_warning(
-                            "Found trailing newline in stream data, check if output is OK", __name__
+                            "Found trailing newline in stream data, check if output is OK", source=__name__
                         )
                         break
                     # Raising an exception here breaks all image extraction for this file, which might
                     # not be desirable. For this reason, indicate that the output is most likely wrong,
                     # as processing stopped after the first EOD marker. See issue #3517.
                     logger_warning(
-                        "Early EOD in RunLengthDecode, check if output is OK", __name__
+                        "Early EOD in RunLengthDecode, check if output is OK", source=__name__
                     )
                 break
             if length < 128:
@@ -455,11 +341,16 @@ class RunLengthDecode:
                 lst.append(data[index : (index + length)])
                 index += length
             else:  # >128
+                if index >= data_length:
+                    logger_warning(
+                        "Missing EOD in RunLengthDecode, check if output is OK", source=__name__
+                    )
+                    break  # Reached end of string without the replicated byte
                 length = 257 - length
                 lst.append(bytes((data[index],)) * length)
                 index += 1
             total_length += length
-            if total_length > RUN_LENGTH_MAX_OUTPUT_LENGTH:
+            if total_length > configuration.run_length_maximum_output_length:
                 raise LimitReachedError("Limit reached while decompressing.")
         return b"".join(lst)
 
@@ -473,12 +364,13 @@ class LZWDecode:
             self.data = data
 
         def decode(self) -> bytes:
-            return _LzwCodec(max_output_length=LZW_MAX_OUTPUT_LENGTH).decode(self.data)
+            configuration = get_configuration()
+            return _LzwCodec(max_output_length=configuration.lzw_maximum_output_length).decode(self.data)
 
     @staticmethod
     def decode(
         data: bytes,
-        decode_parms: Optional[DictionaryObject] = None,
+        decode_parms: DictionaryObject | None = None,
         **kwargs: Any,
     ) -> bytes:
         """
@@ -491,9 +383,11 @@ class LZWDecode:
         Returns:
           decoded data.
 
+        Raises:
+          PdfReadError: Unsupported parameters have been found.
+
         """
-        # decode_parms is unused here
-        return LZWDecode.Decoder(data).decode()
+        return Predictor(decode_parms).decode(LZWDecode.Decoder(data).decode())
 
 
 class ASCII85Decode:
@@ -501,8 +395,8 @@ class ASCII85Decode:
 
     @staticmethod
     def decode(
-        data: Union[str, bytes],
-        decode_parms: Optional[DictionaryObject] = None,
+        data: str | bytes,
+        decode_parms: DictionaryObject | None = None,
         **kwargs: Any,
     ) -> bytes:
         """
@@ -521,20 +415,102 @@ class ASCII85Decode:
         data = data.strip(WHITESPACES_AS_BYTES)
         if len(data) > 2 and data.endswith(b">"):
             data = data[:-1].rstrip(WHITESPACES_AS_BYTES) + data[-1:]
+
+        limit = get_configuration().ascii85_maximum_output_length
+        # Pre-count the `z` shorthand (one byte expands to four zero bytes) before decoding anything.
+        if data.count(b"z") * 4 > limit:
+            raise LimitReachedError("Limit reached while decompressing.")
+
         try:
-            return a85decode(data, adobe=True, ignorechars=WHITESPACES_AS_BYTES)
+            return ASCII85Decode._decode_chunked(data, adobe=True, limit=limit)
         except ValueError as error:
             if error.args[0] == "Ascii85 encoded byte sequences must end with b'~>'":
-                logger_warning("Ignoring missing Ascii85 end marker.", __name__)
-                return a85decode(data, adobe=False, ignorechars=WHITESPACES_AS_BYTES)
-            raise
+                logger_warning("Ignoring missing Ascii85 end marker.", source=__name__)
+                try:
+                    return ASCII85Decode._decode_chunked(data, adobe=False, limit=limit)
+                except ValueError as retry_error:
+                    raise PdfStreamError(f"Invalid Ascii85 encoded data: {retry_error}") from retry_error
+            # Invalid digits or a group overflowing the 32-bit limit:
+            # Surface a pypdf exception instead of the one from the standard
+            # library, consistent with the other stream filters.
+            raise PdfStreamError(f"Invalid Ascii85 encoded data: {error}") from error
+
+    _CHUNK_SIZE = 65_535  # Multiple of five.
+
+    @staticmethod
+    def _decode_chunked(data: bytes, *, adobe: bool, limit: int) -> bytes:
+        if adobe:
+            # Align with the original implementation.
+            if not data.endswith(b"~>"):
+                raise ValueError("Ascii85 encoded byte sequences must end with b'~>'")
+            if data.startswith(b"<~"):
+                data = data[2:-2]  # Strip off start/end markers
+            else:
+                data = data[:-2]
+
+        # Strip ignored whitespace up front (an input-sized copy) so
+        # chunk boundaries only have to respect ``z`` tokens and
+        # five-character groups.
+        data = data.translate(None, WHITESPACES_AS_BYTES)
+        data_length = len(data)
+        output = bytearray()
+        chunk_size = ASCII85Decode._CHUNK_SIZE
+        offset = 0
+        output_length = 0
+        pending = b""
+
+        while offset < data_length or pending:
+            # Prepend any incomplete group retained from the previous
+            # iteration to the next input chunk.
+            chunk = pending + data[offset:offset + chunk_size]
+            offset += min(chunk_size, data_length - offset)
+
+            # The final chunk can be decoded as-is, since a partial
+            # five-character group is valid at the end of ASCII85 data.
+            if offset < data_length:
+                # Find the largest prefix ending at a complete ASCII85
+                # group boundary. `z` represents a complete token and
+                # does not participate in five-character groups.
+                remainder = (len(chunk) - chunk.count(b"z")) % 5
+
+                core = chunk
+                while remainder:
+                    # Remove trailing `z` tokens first, since they are
+                    # complete tokens and do not need to be kept with
+                    # the following partial group. Then remove one
+                    # character from the incomplete five-character
+                    # group.
+                    core = core.rstrip(b"z")[:-1]
+                    remainder -= 1
+
+                if core:
+                    # A complete group remains, so decode only that
+                    # portion. The unconsumed suffix will be processed
+                    # by the next iteration.
+                    pending = chunk[len(core):]
+                    chunk = core
+                else:
+                    # No complete group is available yet. Retain the
+                    # current data and fetch another input chunk.
+                    pending = chunk
+                    continue
+            else:
+                pending = b""
+
+            decoded = a85decode(chunk, adobe=False)
+            output_length += len(decoded)
+            if output_length > limit:
+                raise LimitReachedError("Limit reached while decompressing.")
+            output.extend(decoded)
+
+        return bytes(output)
 
 
 class DCTDecode:
     @staticmethod
     def decode(
         data: bytes,
-        decode_parms: Optional[DictionaryObject] = None,
+        decode_parms: DictionaryObject | None = None,
         **kwargs: Any,
     ) -> bytes:
         """
@@ -557,7 +533,7 @@ class JPXDecode:
     @staticmethod
     def decode(
         data: bytes,
-        decode_parms: Optional[DictionaryObject] = None,
+        decode_parms: DictionaryObject | None = None,
         **kwargs: Any,
     ) -> bytes:
         """
@@ -575,6 +551,87 @@ class JPXDecode:
         return data
 
 
+class BrotliDecode:
+    @staticmethod
+    @lru_cache(maxsize=1)
+    def _check_brotli_available() -> None:
+        if find_spec("brotli") is not None:
+            return
+        raise DependencyError("brotli is required for BrotliDecode. Install it with: pip install pypdf[brotli]")
+
+    @staticmethod
+    def decode(
+        data: bytes,
+        decode_parms: DictionaryObject | None = None,
+        **kwargs: Any,
+    ) -> bytes:
+        """
+        Decompresses data encoded using the Brotli compression method,
+        reproducing the original data.
+
+        Announcement: https://pdfa.org/brotli-compression-coming-to-pdf/
+
+        Specification: https://pdfa.org/download-area/publications/pdf-extension-brotli.pdf
+
+        Args:
+          data: text to decode.
+          decode_parms: a dictionary of parameter values, including the
+            optional /Predictor transform.
+
+        Returns:
+          decoded data.
+
+        Raises:
+          DependencyError: If the ``brotli`` package is not installed.
+          PdfReadError: An unsupported /Predictor value has been found.
+
+        """
+        BrotliDecode._check_brotli_available()
+        import brotli  # noqa: PLC0415
+
+        decompressor = brotli.Decompressor()
+        configuration = get_configuration()
+
+        # TODO: Simplify once fixed upstream.
+        #       https://github.com/google/brotli/issues/1396
+        #       https://github.com/google/brotli/pull/1525
+        output = bytearray()
+        remaining = configuration.brotli_maximum_output_length
+        chunk_size = 65_535
+        for offset in range(0, len(data), chunk_size):
+            chunk = data[offset:offset + chunk_size]
+            try:
+                part = decompressor.process(chunk, output_buffer_limit=remaining)
+            except brotli.error as exception:  # pragma: no cover
+                raise LimitReachedError("Limit reached while decompressing.") from exception
+            output.extend(part)
+            remaining -= len(part)
+            if remaining < 0:
+                raise LimitReachedError("Limit reached while decompressing.")
+
+        return Predictor(decode_parms).decode(bytes(output))
+
+    @staticmethod
+    def encode(data: bytes, **kwargs: Any) -> bytes:
+        """
+        Compresses data using the Brotli compression method.
+
+        Args:
+            data: The data to be compressed.
+
+        Returns:
+            The compressed data.
+
+        Raises:
+            DependencyError: If the ``brotli`` package is not installed.
+
+        """
+        BrotliDecode._check_brotli_available()
+        import brotli  # noqa: PLC0415
+
+        return bytes(brotli.compress(data))
+
+
 @dataclass
 class CCITTParameters:
     """§7.4.6, optional parameters for the CCITTFaxDecode filter."""
@@ -582,35 +639,22 @@ class CCITTParameters:
     K: int = 0
     columns: int = 1728
     rows: int = 0
-    EndOfLine: Union[bool, None] = False
-    EncodedByteAlign: Union[bool, None] = False
-    EndOfBlock: Union[bool, None] = True
+    EndOfLine: bool | None = False
+    EncodedByteAlign: bool | None = False
+    EndOfBlock: bool | None = True
     BlackIs1: bool = False
-    DamagedRowsBeforeError: Union[int, None] = 0
+    DamagedRowsBeforeError: int | None = 0
 
     @property
     def group(self) -> int:
         if self.K < 0:
             # Pure two-dimensional encoding (Group 4)
-            CCITTgroup = 4
+            ccitt_group = 4
         else:
             # K == 0: Pure one-dimensional encoding (Group 3, 1-D)
             # K > 0: Mixed one- and two-dimensional encoding (Group 3, 2-D)
-            CCITTgroup = 3
-        return CCITTgroup
-
-
-def __create_old_class_instance(
-    K: int = 0,
-    columns: int = 0,
-    rows: int = 0
-) -> CCITTParameters:
-    deprecation_with_replacement("CCITParameters", "CCITTParameters", "6.0.0")
-    return CCITTParameters(K, columns, rows)
-
-
-# Create an alias for the old class name
-CCITParameters = __create_old_class_instance
+            ccitt_group = 3
+        return ccitt_group
 
 
 class CCITTFaxDecode:
@@ -623,50 +667,92 @@ class CCITTFaxDecode:
     §7.4.6, optional parameters for the CCITTFaxDecode filter.
     """
 
+    # We use the `L` with standard size, thus have 4 bytes, which corresponds to an upper limit of
+    # 2 ** (struct.calcsize("<L") * 8) - 1 = 2 ** (4 * 8) - 1 = 2 ** 32 - 1 = 4_294_967_295
+    # https://docs.python.org/3/library/struct.html#format-characters
+    _MAXIMUM_UNSIGNED_LONG = 0xFFFFFFFF
+
     @staticmethod
     def _get_parameters(
-        parameters: Union[None, ArrayObject, DictionaryObject, IndirectObject],
-        rows: Union[int, IndirectObject],
+        parameters: ArrayObject | DictionaryObject | IndirectObject | None,
+        rows: int | IndirectObject,
     ) -> CCITTParameters:
-        ccitt_parameters = CCITTParameters(rows=int(rows))
+        def get_integer(value: Any, key: str) -> int:
+            if isinstance(value, PdfObject):
+                value = value.get_object()
+            if not isinstance(value, int):
+                raise PdfReadError(f"Expected integer for {key}, got {type(value).__name__}: {value!r}!")
+            return value
+
+        def get_boolean(value: Any, key: str) -> bool:
+            if not isinstance(value, BooleanObject):
+                raise PdfReadError(f"Expected boolean for {key}, got {type(value).__name__}: {value!r}!")
+            return value.value
+
+        ccitt_parameters = CCITTParameters(
+            rows=0 if is_null_or_none(rows) else get_integer(rows, CcittFaxDecodeParameters.ROWS)
+        )
         if parameters:
-            parameters_unwrapped = cast(
-                Union[ArrayObject, DictionaryObject], parameters.get_object()
-            )
+            parameters_unwrapped = parameters.get_object()
             if isinstance(parameters_unwrapped, ArrayObject):
-                for decode_parm in parameters_unwrapped:
-                    if CCITT.K in decode_parm:
-                        ccitt_parameters.K = decode_parm[CCITT.K].get_object()
-                    if CCITT.COLUMNS in decode_parm:
-                        ccitt_parameters.columns = decode_parm[CCITT.COLUMNS].get_object()
-                    if CCITT.BLACK_IS_1 in decode_parm:
-                        ccitt_parameters.BlackIs1 = decode_parm[CCITT.BLACK_IS_1].get_object().value
+                decode_parm_list = list(parameters_unwrapped)
             else:
-                if CCITT.K in parameters_unwrapped:
-                    ccitt_parameters.K = parameters_unwrapped[CCITT.K].get_object()  # type: ignore
-                if CCITT.COLUMNS in parameters_unwrapped:
-                    ccitt_parameters.columns = parameters_unwrapped[CCITT.COLUMNS].get_object()  # type: ignore
-                if CCITT.BLACK_IS_1 in parameters_unwrapped:
-                    ccitt_parameters.BlackIs1 = parameters_unwrapped[CCITT.BLACK_IS_1].get_object().value  # type: ignore
+                decode_parm_list = [parameters_unwrapped]
+            for decode_parm in decode_parm_list:
+                if isinstance(decode_parm, PdfObject):
+                    decode_parm = decode_parm.get_object()
+                if is_null_or_none(decode_parm):
+                    continue
+                if not isinstance(decode_parm, dict):
+                    logger_warning(
+                        "Ignoring invalid DecodeParms entry: %(value)s",
+                        source=__name__, value=decode_parm,
+                    )
+                    continue
+                if CcittFaxDecodeParameters.K in decode_parm:
+                    ccitt_parameters.K = get_integer(
+                        decode_parm[CcittFaxDecodeParameters.K], CcittFaxDecodeParameters.K
+                    )
+                if CcittFaxDecodeParameters.COLUMNS in decode_parm:
+                    ccitt_parameters.columns = get_integer(
+                        decode_parm[CcittFaxDecodeParameters.COLUMNS], CcittFaxDecodeParameters.COLUMNS
+                    )
+                if CcittFaxDecodeParameters.BLACK_IS_1 in decode_parm:
+                    ccitt_parameters.BlackIs1 = get_boolean(
+                        decode_parm[CcittFaxDecodeParameters.BLACK_IS_1], CcittFaxDecodeParameters.BLACK_IS_1
+                    )
+
+        if ccitt_parameters.columns < 0 or ccitt_parameters.columns > CCITTFaxDecode._MAXIMUM_UNSIGNED_LONG:
+            raise PdfReadError(
+                f"Expected valid 32 bit unsigned value for {CcittFaxDecodeParameters.COLUMNS}, "
+                f"got {ccitt_parameters.columns}!"
+            )
+        if ccitt_parameters.rows < 0 or ccitt_parameters.rows > CCITTFaxDecode._MAXIMUM_UNSIGNED_LONG:
+            raise PdfReadError(
+                f"Expected valid 32 bit unsigned value for {CcittFaxDecodeParameters.ROWS}, "
+                f"got {ccitt_parameters.rows}!"
+            )
         return ccitt_parameters
 
     @staticmethod
     def decode(
         data: bytes,
-        decode_parms: Optional[DictionaryObject] = None,
+        decode_parms: DictionaryObject | None = None,
         height: int = 0,
         **kwargs: Any,
     ) -> bytes:
         params = CCITTFaxDecode._get_parameters(decode_parms, height)
 
         img_size = len(data)
-        tiff_header_struct = "<2shlh" + "hhll" * 8 + "h"
+        # TIFF SHORT and LONG fields are unsigned (TIFF 6.0, §2); pack them with
+        # unsigned codes so dimensions with the high bit set do not overflow.
+        tiff_header_struct = "<2sHLH" + "HHLL" * 9 + "H"
         tiff_header = struct.pack(
             tiff_header_struct,
             b"II",  # Byte order indication: Little endian
             42,     # Version number (always 42)
             8,      # Offset to the first image file directory (IFD)
-            8,      # Number of tags in IFD
+            9,      # Number of tags in IFD
             256,    # ImageWidth, LONG, 1, width
             4,
             1,
@@ -690,7 +776,7 @@ class CCITTFaxDecode:
             273,    # StripOffsets, LONG, 1, length of header
             4,
             1,
-              struct.calcsize(
+            struct.calcsize(
                 tiff_header_struct
             ),
             278,    # RowsPerStrip, LONG, 1, length
@@ -701,23 +787,32 @@ class CCITTFaxDecode:
             4,
             1,
             img_size,
+            # T4Options for Group 3, T6Options for Group 4, LONG, 1, options.
+            # Bit 0 of T4Options flags the mixed one- and two-dimensional
+            # encoding of /K greater than zero (TIFF 6.0, §11). Readers assume
+            # purely one-dimensional data without it.
+            292 if params.group == 3 else 293,
+            4,
+            1,
+            1 if params.K > 0 else 0,
             0,      # last IFD
         )
 
         return tiff_header + data
 
 
-JBIG2DEC_BINARY = shutil.which("jbig2dec")
+JBIG2DEC_BINARY = shutil.which("jbig2dec")  # DEPRECATED: Use pypdf.Configuration.
 
 
 class JBIG2Decode:
     @staticmethod
     def decode(
         data: bytes,
-        decode_parms: Optional[DictionaryObject] = None,
+        decode_parms: DictionaryObject | None = None,
         **kwargs: Any,
     ) -> bytes:
-        if JBIG2DEC_BINARY is None:
+        configuration = get_configuration()
+        if configuration.jbig2dec_binary is None:
             raise DependencyError("jbig2dec binary is not available.")
 
         with TemporaryDirectory() as tempdir:
@@ -741,11 +836,11 @@ class JBIG2Decode:
             environment["LC_ALL"] = "C"
             result = subprocess.run(  # noqa: S603
                 [
-                    JBIG2DEC_BINARY,
+                    configuration.jbig2dec_binary,
                     "--embedded",
                     "--format", "png",
                     "--output", "-",
-                    "-M", str(JBIG2_MAX_OUTPUT_LENGTH),
+                    "-M", str(configuration.jbig2_maximum_output_length),
                     *paths
                 ],
                 capture_output=True,
@@ -759,17 +854,18 @@ class JBIG2Decode:
                 )
             if result.stderr:
                 for line in result.stderr.decode("utf-8").splitlines():
-                    logger_warning(line, __name__)
+                    logger_warning(line, source=__name__)
             if result.returncode != 0:
                 raise PdfStreamError(f"Unable to decode JBIG2 data. Exit code: {result.returncode}")
         return result.stdout
 
     @staticmethod
     def _is_binary_compatible() -> bool:
-        if not JBIG2DEC_BINARY:  # pragma: no cover
+        configuration = get_configuration()
+        if not configuration.jbig2dec_binary:  # pragma: no cover
             return False
         result = subprocess.run(  # noqa: S603
-            [JBIG2DEC_BINARY, "--version"],
+            [configuration.jbig2dec_binary, "--version"],
             capture_output=True,
             text=True,
         )
@@ -782,9 +878,8 @@ class JBIG2Decode:
 def _deprecate_inline_image_filters(filter_name: str, old_name: str, new_name: str) -> None:
     if filter_name != old_name:
         return
-    deprecate(
-        f"The filter name {old_name} is deprecated and will be removed in pypdf 7.0.0. Use {new_name} instead.",
-        4,
+    deprecation(
+        f"The filter name {old_name} is deprecated and has been removed in pypdf 7.0.0. Use {new_name} instead."
     )
 
 
@@ -805,47 +900,93 @@ def decode_stream_data(stream: StreamObject) -> bytes:
         NotImplementedError: If an unsupported filter type is encountered.
 
     """
+    configuration = get_configuration()
     filters = stream.get(StreamAttributes.FILTER, ())
     if isinstance(filters, IndirectObject):
         filters = cast(ArrayObject, filters.get_object())
     if not isinstance(filters, ArrayObject):
         # We have a single filter instance
         filters = (filters,)
-    decode_parms = stream.get(StreamAttributes.DECODE_PARMS, ({},) * len(filters))
+    if (filter_count := len(filters)) > configuration.stream_filters_maximum_length:
+        raise LimitReachedError(
+            f"Maximum filter count {configuration.stream_filters_maximum_length} exceeded: {filter_count}"
+        )
+
+    decode_parms = stream.get(StreamAttributes.DECODE_PARMS, (DictionaryObject(),) * len(filters))
     if not isinstance(decode_parms, (list, tuple)):
         decode_parms = (decode_parms,)
     data: bytes = stream._data
     # If there is no data to decode, we should not try to decode it.
     if not data:
         return data
-    for filter_name, params in zip(filters, decode_parms):
-        if isinstance(params, NullObject):
-            params = {}
-        if filter_name in (FT.ASCII_HEX_DECODE, FTA.AHx):
-            _deprecate_inline_image_filters(filter_name=filter_name, old_name=FTA.AHx, new_name=FT.ASCII_HEX_DECODE)
+
+    accumulated_decoding_work = 0
+    decoding_work_maximum_length = configuration.stream_decoding_work_maximum_length
+
+    def _check_decoding_work(amount: int) -> None:
+        nonlocal accumulated_decoding_work
+        accumulated_decoding_work += amount
+        if accumulated_decoding_work > decoding_work_maximum_length:
+            raise LimitReachedError(
+                "Stream decoding exceeded the maximum accumulated "
+                f"decoding work of {decoding_work_maximum_length} bytes."
+            )
+
+    for filter_name, params in zip(filters, decode_parms, strict=False):
+        _check_decoding_work(amount=len(data))
+
+        params = params.get_object()
+        if is_null_or_none(params):
+            # The decoders are typed for a DictionaryObject; a plain {} is not
+            # one, so a null /DecodeParms entry would hand them the wrong type.
+            params = DictionaryObject()
+        elif not isinstance(params, (dict, list)):
+            logger_warning(
+                "Ignoring invalid DecodeParms: %(value)s",
+                source=__name__, value=params,
+            )
+            params = DictionaryObject()
+        if filter_name in (FilterTypes.ASCII_HEX_DECODE, FilterTypeAbbreviations.AHx):
+            _deprecate_inline_image_filters(
+                filter_name=filter_name, old_name=FilterTypeAbbreviations.AHx, new_name=FilterTypes.ASCII_HEX_DECODE
+            )
             data = ASCIIHexDecode.decode(data)
-        elif filter_name in (FT.ASCII_85_DECODE, FTA.A85):
-            _deprecate_inline_image_filters(filter_name=filter_name, old_name=FTA.A85, new_name=FT.ASCII_85_DECODE)
+        elif filter_name in (FilterTypes.ASCII_85_DECODE, FilterTypeAbbreviations.A85):
+            _deprecate_inline_image_filters(
+                filter_name=filter_name, old_name=FilterTypeAbbreviations.A85, new_name=FilterTypes.ASCII_85_DECODE
+            )
             data = ASCII85Decode.decode(data)
-        elif filter_name in (FT.LZW_DECODE, FTA.LZW):
-            _deprecate_inline_image_filters(filter_name=filter_name, old_name=FTA.LZW, new_name=FT.LZW_DECODE)
+        elif filter_name in (FilterTypes.LZW_DECODE, FilterTypeAbbreviations.LZW):
+            _deprecate_inline_image_filters(
+                filter_name=filter_name, old_name=FilterTypeAbbreviations.LZW, new_name=FilterTypes.LZW_DECODE
+            )
             data = LZWDecode.decode(data, params)
-        elif filter_name in (FT.FLATE_DECODE, FTA.FL):
-            _deprecate_inline_image_filters(filter_name=filter_name, old_name=FTA.FL, new_name=FT.FLATE_DECODE)
+        elif filter_name in (FilterTypes.FLATE_DECODE, FilterTypeAbbreviations.FL):
+            _deprecate_inline_image_filters(
+                filter_name=filter_name, old_name=FilterTypeAbbreviations.FL, new_name=FilterTypes.FLATE_DECODE
+            )
             data = FlateDecode.decode(data, params)
-        elif filter_name in (FT.RUN_LENGTH_DECODE, FTA.RL):
-            _deprecate_inline_image_filters(filter_name=filter_name, old_name=FTA.RL, new_name=FT.RUN_LENGTH_DECODE)
+        elif filter_name in (FilterTypes.RUN_LENGTH_DECODE, FilterTypeAbbreviations.RL):
+            _deprecate_inline_image_filters(
+                filter_name=filter_name, old_name=FilterTypeAbbreviations.RL, new_name=FilterTypes.RUN_LENGTH_DECODE
+            )
             data = RunLengthDecode.decode(data)
-        elif filter_name in (FT.CCITT_FAX_DECODE, FTA.CCF):
-            _deprecate_inline_image_filters(filter_name=filter_name, old_name=FTA.CCF, new_name=FT.CCITT_FAX_DECODE)
-            height = stream.get(ImageAttributes.HEIGHT, ())
+        elif filter_name in (FilterTypes.CCITT_FAX_DECODE, FilterTypeAbbreviations.CCF):
+            _deprecate_inline_image_filters(
+                filter_name=filter_name, old_name=FilterTypeAbbreviations.CCF, new_name=FilterTypes.CCITT_FAX_DECODE
+            )
+            height = stream.get(ImageAttributes.HEIGHT, 0)
             data = CCITTFaxDecode.decode(data, params, height)
-        elif filter_name in (FT.DCT_DECODE, FTA.DCT):
-            _deprecate_inline_image_filters(filter_name=filter_name, old_name=FTA.DCT, new_name=FT.DCT_DECODE)
+        elif filter_name in (FilterTypes.DCT_DECODE, FilterTypeAbbreviations.DCT):
+            _deprecate_inline_image_filters(
+                filter_name=filter_name, old_name=FilterTypeAbbreviations.DCT, new_name=FilterTypes.DCT_DECODE
+            )
             data = DCTDecode.decode(data)
-        elif filter_name == FT.JPX_DECODE:
+        elif filter_name == FilterTypes.JPX_DECODE:
             data = JPXDecode.decode(data)
-        elif filter_name == FT.JBIG2_DECODE:
+        elif filter_name == FilterTypes.BROTLI_DECODE:
+            data = BrotliDecode.decode(data, params)
+        elif filter_name == FilterTypes.JBIG2_DECODE:
             data = JBIG2Decode.decode(data, params)
         elif filter_name == "/Crypt":
             if "/Name" in params or "/Type" in params:
@@ -854,4 +995,7 @@ def decode_stream_data(stream: StreamObject) -> bytes:
                 )
         else:
             raise NotImplementedError(f"Unsupported filter {filter_name}")
+
+        _check_decoding_work(amount=len(data))
+
     return data

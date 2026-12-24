@@ -1,12 +1,15 @@
 """Test the pypdf._utils module."""
 import functools
+import inspect
 import io
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from io import BytesIO, StringIO
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import pytest
 
@@ -18,10 +21,14 @@ from pypdf._utils import (
     _human_readable_bytes,
     check_if_whitespace_only,
     classproperty,
+    deprecate_positional_arguments,
     deprecate_with_replacement,
     deprecation_no_replacement,
     format_iso8824_date,
+    get_stream_data,
+    get_stream_size,
     logger_error,
+    logger_warning,
     mark_location,
     matrix_multiply,
     parse_iso8824_date,
@@ -31,28 +38,29 @@ from pypdf._utils import (
     read_until_whitespace,
     rename_kwargs,
     skip_over_comment,
+    skip_over_comments,
     skip_over_whitespace,
 )
-from pypdf.errors import DeprecationError, PdfReadError, PdfStreamError
+from pypdf.errors import DeprecationError, LimitReachedError, PdfReadError, PdfStreamError
 from pypdf.generic import DictionaryObject, NameObject, TextStringObject
 
-from . import is_sublist
+from . import get_subprocess_environment, is_sublist
 
 
 @pytest.mark.parametrize(
-    ("stream", "expected"),
+    ("data", "expected"),
     [
-        (io.BytesIO(b"foo"), False),
-        (io.BytesIO(b""), False),
-        (io.BytesIO(b" "), True),
-        (io.BytesIO(b"  "), True),
-        (io.BytesIO(b"  \n"), True),
-        (io.BytesIO(b"    \n"), True),
-        (io.BytesIO(b"\f"), True),
+        pytest.param(b"foo", False, id="text"),
+        pytest.param(b"", False, id="empty"),
+        pytest.param(b" ", True, id="space"),
+        pytest.param(b"  ", True, id="two-spaces"),
+        pytest.param(b"  \n", True, id="spaces-and-newline"),
+        pytest.param(b"    \n", True, id="four-spaces-and-newline"),
+        pytest.param(b"\f", True, id="form-feed"),
     ],
 )
-def test_skip_over_whitespace(stream, expected):
-    assert skip_over_whitespace(stream) == expected
+def test_skip_over_whitespace(data, expected):
+    assert skip_over_whitespace(io.BytesIO(data)) == expected
 
 
 @pytest.mark.parametrize(
@@ -73,33 +81,118 @@ def test_check_if_whitespace_only(value, expected):
     assert check_if_whitespace_only(value) is expected
 
 
-def test_read_until_whitespace():
-    assert read_until_whitespace(io.BytesIO(b"foo"), maxchars=1) == b"f"
+def test_read_until_whitespace(caplog):
+    assert read_until_whitespace(io.BytesIO(b"foo "), max_bytes=3) == b"foo"
+    assert read_until_whitespace(io.BytesIO(b"foo "), max_bytes=4) == b"foo"
+
+    with pytest.raises(LimitReachedError, match=r"^Token exceeds maximum length of 2 bytes\.$"):
+        read_until_whitespace(io.BytesIO(b"foo "), max_bytes=2, strict=True)
+
+    assert caplog.messages == []
+    assert read_until_whitespace(io.BytesIO(b"foo "), max_bytes=2, strict=False) == b"fo"
+    assert caplog.messages == ["Token exceeds maximum length of 2 bytes."]
+
+    # PDF specification treats NUL as whitespace.
+    assert read_until_whitespace(io.BytesIO(b"foo\x00bar")) == b"foo"
+
+
+@pytest.mark.timeout(5)
+def test_read_until_whitespace__performance():
+    data = b"A" * 1_000_000
+    assert read_until_whitespace(io.BytesIO(data)) == data
 
 
 @pytest.mark.parametrize(
-    ("stream", "remainder"),
+    ("data", "remainder"),
     [
-        (io.BytesIO(b"% foobar\n"), b""),
-        (io.BytesIO(b""), b""),
-        (io.BytesIO(b" "), b" "),
-        (io.BytesIO(b"% foo%\nbar"), b"bar"),
+        pytest.param(b"% foobar\n", b"", id="comment-only"),
+        pytest.param(b"", b"", id="empty"),
+        pytest.param(b" ", b" ", id="no-comment"),
+        pytest.param(b"% foo%\nbar", b"bar", id="comment-then-text"),
     ],
 )
-def test_skip_over_comment(stream, remainder):
+def test_skip_over_comment(data, remainder):
+    stream = io.BytesIO(data)
     skip_over_comment(stream)
     assert stream.read() == remainder
 
 
+@pytest.mark.parametrize("newline", [b"\n", b"\r", b"\r\n"])
+@pytest.mark.parametrize("limit", [None, 0, 1, 2])
+@pytest.mark.parametrize("count", [0, 1, 2, 3])
+def test_skip_over_comments__limit(count, limit, newline):
+    comment = b"% comment" + newline + b" \t\x00\f"
+    stream = io.BytesIO(b"prefix" + comment * count + b"42 tail")
+    stream.seek(len(b"prefix"))
+    if limit is not None and count > limit:
+        with pytest.raises(
+            expected_exception=LimitReachedError,
+            match=rf"^Maximum number of leading comments reached: {limit}\.$",
+        ):
+            skip_over_comments(stream, limit=limit)
+        assert stream.tell() == len(b"prefix") + len(comment) * limit
+        assert stream.read(1) == b"%"
+    else:
+        skip_over_comments(stream, limit=limit)
+        assert stream.tell() == len(b"prefix") + len(comment) * count
+        assert stream.read() == b"42 tail"
+
+
+def test_skip_over_comments__no_limit():
+    stream = io.BytesIO(b"% comment\n" * 2000 + b"42 tail")
+    skip_over_comments(stream)
+    assert stream.read() == b"42 tail"
+
+
+@pytest.mark.parametrize("data", [b"", b" ", b" \t% comment\n42", b"42"])
+def test_skip_over_comments__no_comment(data):
+    stream = io.BytesIO(b"prefix" + data)
+    stream.seek(len(b"prefix"))
+    skip_over_comments(stream)
+    assert stream.tell() == len(b"prefix")
+    assert stream.read() == data
+
+
+@pytest.mark.parametrize("data", [b"% comment", b"% first\n% comment"])
+def test_skip_over_comments__truncated(data):
+    with pytest.raises(expected_exception=PdfStreamError, match=r"^File ended unexpectedly\.$"):
+        skip_over_comments(io.BytesIO(data))
+
+
+@pytest.mark.parametrize("data", [b"% comment\n", b"% comment\r", b"% comment\r\n \t"])
+def test_skip_over_comments__without_object(data):
+    stream = io.BytesIO(data)
+    skip_over_comments(stream)
+    assert stream.tell() == len(data) - 1
+    assert stream.read() == data[-1:]
+
+
+def test_skip_over_comments__limit_before_scanning():
+    prefix = b"% comment\n"
+    stream = io.BytesIO(prefix + b"%" + b"x" * 100_000)
+    with pytest.raises(
+        expected_exception=LimitReachedError,
+        match=r"^Maximum number of leading comments reached: 1\.$",
+    ):
+        skip_over_comments(stream, limit=1)
+    assert stream.tell() == len(prefix)
+
+
+def test_skip_over_comment__only_skips_one():
+    stream = io.BytesIO(b"% first\r\n \t% second\n42")
+    skip_over_comment(stream)
+    assert stream.read() == b"\n \t% second\n42"
+
+
 def test_read_until_regex_premature_ending_name():
     stream = io.BytesIO(b"")
-    assert read_until_regex(stream, re.compile(b".")) == b""
+    assert read_until_regex(stream=stream, regex=re.compile(b".")) == b""
 
 
 def test_read_until_regex_match_in_first_chunk():
     """Match within the first 16-byte chunk."""
     stream = io.BytesIO(b"hello world")
-    result = read_until_regex(stream, re.compile(b" "))
+    result = read_until_regex(stream=stream, regex=re.compile(b" "))
     assert result == b"hello"
     assert stream.tell() == 5
 
@@ -110,7 +203,7 @@ def test_read_until_regex_match_in_second_chunk():
     assert len(payload) == 20
     data = payload + b" rest"
     stream = io.BytesIO(data)
-    result = read_until_regex(stream, re.compile(b" "))
+    result = read_until_regex(stream=stream, regex=re.compile(b" "))
     assert result == payload
     assert stream.tell() == 20
 
@@ -121,7 +214,7 @@ def test_read_until_regex_match_at_chunk_boundary():
     assert len(payload) == 16
     data = payload + b" after"
     stream = io.BytesIO(data)
-    result = read_until_regex(stream, re.compile(b" "))
+    result = read_until_regex(stream=stream, regex=re.compile(b" "))
     assert result == payload
     assert stream.tell() == 16
 
@@ -133,7 +226,7 @@ def test_read_until_regex_multi_byte_spanning_boundary():
     assert len(payload) == 15
     data = payload + b"XYafter"
     stream = io.BytesIO(data)
-    result = read_until_regex(stream, re.compile(b"XY"))
+    result = read_until_regex(stream=stream, regex=re.compile(b"XY"))
     assert result == payload
     assert stream.tell() == 15
 
@@ -142,7 +235,7 @@ def test_read_until_regex_no_match_exhausted():
     """No match - stream is fully consumed and all data returned."""
     data = b"0123456789" * 10
     stream = io.BytesIO(data)
-    result = read_until_regex(stream, re.compile(b"ZZZ"))
+    result = read_until_regex(stream=stream, regex=re.compile(b"ZZZ"))
     assert result == data
 
 
@@ -152,7 +245,7 @@ def test_read_until_regex_exponential_chunk_growth():
     assert len(payload) == 50_000
     data = payload + b"|done"
     stream = io.BytesIO(data)
-    result = read_until_regex(stream, re.compile(rb"\|"))
+    result = read_until_regex(stream=stream, regex=re.compile(rb"\|"))
     assert result == payload
     assert stream.tell() == 50_000
 
@@ -165,7 +258,7 @@ def test_read_until_regex_match_spanning_later_boundary():
     assert len(payload) == 47
     data = payload + b"ENDrest"
     stream = io.BytesIO(data)
-    result = read_until_regex(stream, re.compile(b"END"))
+    result = read_until_regex(stream=stream, regex=re.compile(b"END"))
     assert result == payload
     assert stream.tell() == 47
 
@@ -185,7 +278,7 @@ def test_read_until_regex_tail_overlap_is_fixed():
     payload = b"x" * 47
     data = payload + pattern + b"rest"
     stream = io.BytesIO(data)
-    result = read_until_regex(stream, re.compile(re.escape(pattern)))
+    result = read_until_regex(stream=stream, regex=re.compile(re.escape(pattern)))
     assert result == payload
     assert stream.tell() == 47
 
@@ -202,10 +295,11 @@ def test_matrix_multiply(a, b, expected):
     assert matrix_multiply(a, b) == expected
 
 
-def test_mark_location():
+def test_mark_location(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     stream = io.BytesIO(b"abde" * 6000)
     mark_location(stream)
-    Path("pypdf_pdfLocation.txt").unlink()  # cleanup
+    assert (tmp_path / "pypdf_pdfLocation.txt").is_file()
 
 
 def test_deprecate_no_replacement():
@@ -298,7 +392,7 @@ def test_read_previous_line2():
 
 
 def test_get_max_pdf_version_header():
-    with pytest.raises(ValueError) as exc:
+    with pytest.raises(ValueError, match=r"^Neither b'' nor b'PDF-1\.2' are proper headers$") as exc:
         _get_max_pdf_version_header(b"", b"PDF-1.2")
     assert exc.value.args[0] == "Neither b'' nor b'PDF-1.2' are proper headers"
 
@@ -322,6 +416,50 @@ def test_deprecate_with_replacement():
         foo()
 
 
+@deprecate_positional_arguments("4.3.2")
+def _join(first: str, *, second: str, third: str = "c") -> str:
+    return first + second + third
+
+
+def test_deprecate_positional_arguments__keyword_arguments() -> None:
+    """Keyword arguments for the keyword-only parameters do not warn."""
+    assert _join("a", second="b") == "abc"
+    assert _join(first="a", second="b", third="d") == "abd"
+
+
+def test_deprecate_positional_arguments__positional_arguments() -> None:
+    """Positional arguments are passed to the keyword-only parameters in the order of the signature, with a warning."""
+    with pytest.warns(
+        DeprecationWarning,
+        match=(
+            r"^Passing positional arguments to _join\(\) is deprecated and will be removed in pypdf 4\.3\.2\. "
+            r"Use keyword arguments instead\.$"
+        ),
+    ) as record:
+        result = _join("a", "b", "d")
+
+    assert result == "abd"
+    # The warning points to the caller, not to the decorator.
+    assert record[0].filename == __file__
+
+
+def test_deprecate_positional_arguments__too_many_arguments() -> None:
+    """More positional arguments than parameters raise a TypeError."""
+    with pytest.raises(TypeError, match=r"^_join\(\) takes 3 positional arguments but 4 were given$"):
+        _join("a", "b", "c", "d")
+
+
+def test_deprecate_positional_arguments__multiple_values() -> None:
+    """A parameter given both as positional and as keyword argument raises a TypeError."""
+    with pytest.raises(TypeError, match=r"^_join\(\) got multiple values for argument 'second'$"):
+        _join("a", "b", second="b")
+
+
+def test_deprecate_positional_arguments__signature() -> None:
+    """The decorated function keeps its signature, for example for the documentation."""
+    assert str(inspect.signature(_join)) == "(first: str, *, second: str, third: str = 'c') -> str"
+
+
 def test_deprecation_no_replacement():
     def foo() -> None:
         deprecation_no_replacement("foo", removed_in="4.3.2")
@@ -343,6 +481,22 @@ def test_logger_error(caplog):
     logger_error(message, source=__name__, encoding=encoding)
     assert "Advanced encoding {'/key': 'value'} not implemented yet" in caplog.text
 
+    caplog.clear()
+    logger_error("No fields to update on this page", source=__name__)
+    assert "No fields to update on this page" in caplog.text
+
+
+def test_logger_warning(caplog):
+    line = b"beginbfrange"
+    error = Exception("odd length string")
+    message = "Skipping broken line %(line)r: %(error)s"
+    logger_warning(message, source=__name__, line=line, error=error)
+    assert "Skipping broken line b'beginbfrange': odd length string" in caplog.text
+
+    caplog.clear()
+    logger_warning("No fields to update on this page", source=__name__)
+    assert "No fields to update on this page" in caplog.text
+
 
 def test_rename_kwargs():
     def deprecation_bookmark_nofail(**aliases: str) -> Callable:
@@ -354,9 +508,9 @@ def test_rename_kwargs():
             outline = a collection of outline items.
         """
 
-        def decoration(func: Callable) -> Any:  # type: ignore
+        def decoration(func: Callable) -> Any:  # type: ignore[type-arg]
             @functools.wraps(func)
-            def wrapper(*args: Any, **kwargs: Any) -> Any:  # type: ignore
+            def wrapper(*args: Any, **kwargs: Any) -> Any:
                 rename_kwargs(func.__name__, kwargs, aliases, fail=False)
                 return func(*args, **kwargs)
 
@@ -409,7 +563,12 @@ warnings.simplefilter("always")
 foo(old_param=12)
     """)
 
-    result = subprocess.run([sys.executable, script], capture_output=True, text=True)  # noqa: S603
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, script],
+        capture_output=True,
+        text=True,
+        env=get_subprocess_environment(),
+    )
     assert result.returncode == 0
     assert result.stderr == (
         f"{script}:23: DeprecationWarning: old_param is deprecated as an argument. "
@@ -477,7 +636,7 @@ def test_parse_datetime_edge_cases(text, expected):
 
 
 def test_parse_datetime_err():
-    with pytest.raises(ValueError) as ex:
+    with pytest.raises(ValueError, match=r"^Can not convert date: D:20210408T054711Z$") as ex:
         parse_iso8824_date("D:20210408T054711Z")
     assert ex.value.args[0] == "Can not convert date: D:20210408T054711Z"
     assert parse_iso8824_date("D:20210408054711").tzinfo is None
@@ -581,7 +740,7 @@ def test_version_compare_equal_str():
 
 def test_version_compare_lt_str():
     a = Version("1.0")
-    with pytest.raises(ValueError) as exc:
+    with pytest.raises(TypeError, match=r"^Version cannot be compared against <class 'str'>$") as exc:
         a < "1.0"  # noqa: B015
     assert exc.value.args[0] == "Version cannot be compared against <class 'str'>"
 
@@ -624,3 +783,27 @@ def test_classproperty():
     assert Container().value1 == 42
     assert Container().value2 == 1337
     assert Container().value3 == 2
+
+
+def test_get_stream_size(tmp_path) -> None:
+    assert get_stream_size(BytesIO(b"Hello World!")) == 12
+    assert get_stream_size(StringIO("Hello World!")) == 12
+
+    tmp_file = tmp_path / "file.txt"
+    tmp_file.write_bytes(b"Hello World!")
+    with tmp_file.open(mode="rb") as fd:
+        assert fd.read(10) == b"Hello Worl"
+        assert get_stream_size(fd) == 12
+        assert fd.read(2) == b"d!"
+
+
+def test_get_stream_data(tmp_path) -> None:
+    assert get_stream_data(BytesIO(b"Hello World!")) == b"Hello World!"
+    assert get_stream_data(StringIO("Hello World!")) == "Hello World!"
+
+    tmp_file = tmp_path / "file.txt"
+    tmp_file.write_bytes(b"Hello World!")
+    with tmp_file.open(mode="rb") as fd:
+        assert fd.read(10) == b"Hello Worl"
+        assert get_stream_data(fd) == b"Hello World!"
+        assert fd.read(2) == b"d!"

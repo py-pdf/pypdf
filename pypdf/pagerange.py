@@ -9,6 +9,7 @@ see https://github.com/py-pdf/pypdf/blob/main/LICENSE
 import re
 from typing import Any, Union
 
+from ._utils import deprecate_no_replacement
 from .errors import ParseError
 
 _INT_RE = r"(0|-?[1-9]\d*)"  # A decimal int, don't allow "-0".
@@ -58,6 +59,8 @@ class PageRange:
             However PageRange(slice(3)) means the first three pages.
         """
         if isinstance(arg, slice):
+            if arg.step == 0:
+                raise ParseError(arg)
             self._slice = arg
             return
 
@@ -74,7 +77,13 @@ class PageRange:
             stop = start + 1 if start != -1 else None
             self._slice = slice(start, stop)
         else:
-            self._slice = slice(*[int(g) if g else None for g in m.group(4, 6, 8)])
+            bounds = [int(g) if g else None for g in m.group(4, 6, 8)]
+            step = bounds[2]
+            if step == 0:
+                # A zero stride cannot select anything; slice() accepts it here
+                # but raises as soon as the range is applied.
+                raise ParseError(arg)
+            self._slice = slice(*bounds)
 
     @staticmethod
     def valid(input: Any) -> bool:
@@ -82,15 +91,21 @@ class PageRange:
         True if input is a valid initializer for a PageRange.
 
         Args:
-            input: A possible PageRange string or a PageRange object.
+            input: A possible PageRange string, slice, or PageRange object.
 
         Returns:
             True, if the ``input`` is a valid PageRange.
 
         """
-        return isinstance(input, (slice, PageRange)) or (
-            isinstance(input, str) and bool(re.match(PAGE_RANGE_RE, input))
-        )
+        if isinstance(input, PageRange):
+            return True
+        if not isinstance(input, (str, slice)):
+            return False
+        try:
+            PageRange(input)
+        except ParseError:
+            return False
+        return True
 
     def to_slice(self) -> slice:
         """Return the slice equivalent of this page range."""
@@ -99,9 +114,11 @@ class PageRange:
     def __str__(self) -> str:
         """A string like "1:2:3"."""
         s = self._slice
-        indices: Union[tuple[int, int], tuple[int, int, int]]
+        indices: tuple[int, int] | tuple[int, int, int]
         if s.step is None:
-            if s.start is not None and s.stop == s.start + 1:
+            # A lone "-1" parses as the last page, which is slice(-1, None),
+            # so slice(-1, 0) cannot be written that way.
+            if s.start is not None and s.stop == s.start + 1 and s.start != -1:
                 return str(s.start)
 
             indices = s.start, s.stop
@@ -145,21 +162,31 @@ class PageRange:
         a = self._slice.start, self._slice.stop
         b = other._slice.start, other._slice.stop
 
-        if a[0] > b[0]:
+        # None start means "beginning" (-inf for ordering); None stop means "end" (+inf).
+        def _start_key(v: int | None) -> float:
+            return float("-inf") if v is None else v
+
+        def _stop_key(v: int | None) -> float:
+            return float("inf") if v is None else v
+
+        # Order by start, and on equal starts put the larger stop first, so that
+        # an empty range such as 2:0 does not decide whether there is a gap.
+        if (_start_key(a[0]), -_stop_key(a[1])) > (_start_key(b[0]), -_stop_key(b[1])):
             a, b = b, a
 
-        # Now a[0] is the smallest
-        if b[0] > a[1]:
+        # Now `a` has the smaller start (and the larger stop on equal starts).
+        if _start_key(b[0]) > _stop_key(a[1]):
             # There is a gap between a and b.
             raise ValueError("Can't add PageRanges with gap")
-        return PageRange(slice(a[0], max(a[1], b[1])))
+        stop = b[1] if _stop_key(b[1]) > _stop_key(a[1]) else a[1]
+        return PageRange(slice(a[0], stop))
 
 
 PAGE_RANGE_ALL = PageRange(":")  # The range of all pages.
 
 
 def parse_filename_page_ranges(
-    args: list[Union[str, PageRange, None]]
+    args: list[str | PageRange | None]
 ) -> list[tuple[str, PageRange]]:
     """
     Given a list of filenames and page ranges, return a list of (filename, page_range) pairs.
@@ -172,9 +199,14 @@ def parse_filename_page_ranges(
     Returns:
         A list of (filename, page_range) pairs.
 
+    .. deprecated:: 7.2.0
+        ``parse_filename_page_ranges`` is deprecated and will be removed in
+        pypdf 8.0.0. pypdf does not use it since the ``pdfcat`` script was removed.
+
     """
+    deprecate_no_replacement("parse_filename_page_ranges", "8.0.0")
     pairs: list[tuple[str, PageRange]] = []
-    pdf_filename: Union[str, None] = None
+    pdf_filename: str | None = None
     did_page_range = False
     for arg in [*args, None]:
         if PageRange.valid(arg):
@@ -197,4 +229,4 @@ def parse_filename_page_ranges(
     return pairs
 
 
-PageRangeSpec = Union[str, PageRange, tuple[int, int], tuple[int, int, int], list[int]]
+PageRangeSpec = str | PageRange | tuple[int, int] | tuple[int, int, int] | list[int]

@@ -1,6 +1,9 @@
 """Utility functions and classes for testing."""
 import logging
-from typing import Callable, Optional, Union, cast
+import sys
+from collections.abc import Callable
+from types import FrameType
+from typing import Any, TypeVar, cast
 
 from PIL import Image
 
@@ -12,6 +15,8 @@ from pypdf.generic import (
     PdfObject,
 )
 
+T = TypeVar("T")
+
 
 class PositionedText:
     """
@@ -20,7 +25,7 @@ class PositionedText:
     The font-dictionary may be None in case of an unknown font.
     """
 
-    def __init__(self, text: str, x: float, y: float, font_dict: Optional[DictionaryObject], font_size: float) -> None:
+    def __init__(self, text: str, x: float, y: float, font_dict: DictionaryObject | None, font_size: float) -> None:
         # TODO: \0-replace: Encoding issue in some files?
         self.text = text.replace("\0", "")
         self.x = x
@@ -56,7 +61,7 @@ class Rectangle:
 
 
 def extract_text_and_rectangles(
-        page: PageObject, rect_filter: Optional[Callable[[Rectangle], bool]] = None
+        page: PageObject, rect_filter: Callable[[Rectangle], bool] | None = None
 ) -> tuple[list[PositionedText], list[Rectangle]]:
     """
     Extracts texts and rectangles of a page of type pypdf._page.PageObject.
@@ -79,7 +84,7 @@ def extract_text_and_rectangles(
             logger.debug("before: %s at %s, %s", op, cm_matrix, tm_matrix)
         if op == b"re":
             if logger.isEnabledFor(logging.DEBUG):
-                logger.debug(f"  add rectangle: {args}")
+                logger.debug("  add rectangle: %s", args)
             w = args[2]
             h = args[3]
             r = Rectangle(args[0], args[1], w, h)
@@ -88,12 +93,12 @@ def extract_text_and_rectangles(
 
     def print_visi(
         text: str, cm_matrix: list[float],
-        tm_matrix: list[float], font_dict: Optional[DictionaryObject],
+        tm_matrix: list[float], font_dict: DictionaryObject | None,
         font_size: float
     ) -> None:
         if text.strip() != "":
             if logger.isEnabledFor(logging.DEBUG):
-                logger.debug(f"at {cm_matrix}, {tm_matrix}, font size={font_size}")
+                logger.debug("at %s, %s, font size=%f", cm_matrix, tm_matrix, font_size)
             texts.append(
                 PositionedText(text, tm_matrix[4], tm_matrix[5], font_dict, font_size)
             )
@@ -110,7 +115,7 @@ def extract_text_and_rectangles(
 
 def extract_table(
         texts: list[PositionedText], rectangles: list[Rectangle]
-) -> list[list[Union[str, list[PositionedText]]]]:
+) -> list[list[str | list[PositionedText]]]:
     """
     Extracts a table containing text.
 
@@ -166,7 +171,7 @@ def extract_table(
     row_nr = 0
     col_nr = 0
     curr_y = None
-    curr_row: list[Union[str, list[PositionedText]]] = []
+    curr_row: list[str | list[PositionedText]] = []
     for r in rectangles_filtered:
         if col2count[r.x] < 3 or row2count[r.y] < 2:
             # We expect at least 3 columns and 2 rows.
@@ -180,7 +185,7 @@ def extract_table(
             rows.append(curr_row)
         col_nr += 1
         if logger.isEnabledFor(logging.DEBUG):
-            logger.debug(f"cell: x={r.x}, y={r.y}, w={r.w}, h={r.h}")
+            logger.debug("cell: x=%f, y=%f, w=%f, h=%f", r.x, r.y, r.w, r.h)
         if r not in rectangle2texts:
             curr_row.append("")
             continue
@@ -196,8 +201,8 @@ def extract_cell_text(cell_texts: list[PositionedText]) -> str:
 
 
 def get_image_data(
-        image: Image.Image, band: Union[int, None] = None
-) -> Union[tuple[tuple[int, ...], ...], tuple[float, ...]]:
+        image: Image.Image, band: int | None = None
+) -> tuple[tuple[int, ...], ...] | tuple[float, ...]:
     try:
         return image.get_flattened_data(band=band)
     except AttributeError:
@@ -218,3 +223,39 @@ class ReaderDummy:
 
     def get_reference(self, obj: PdfObject) -> IndirectObject:
         return IndirectObject(idnum=1, generation=1, pdf=self)
+
+
+def count_function_calls(
+        func: Callable[..., T],
+        *args: Any,
+        names_to_ignore: set[str] | None = None,
+        **kwargs: Any
+) -> tuple[T, int]:
+    """
+    Run func with the given arguments and count the calls of Python functions meanwhile.
+
+    The count measures the work independently of the machine speed. Creating
+    the arguments beforehand keeps their calls out of the count.
+
+    If you need to legitimately exclude some function names, like re-used code for
+    enforcing security limits, pass them explicitly by name. Counting these as
+    performance-related could keep our code fast, but make it more vulnerable than
+    necessary.
+    """
+    calls = 0
+    names_to_ignore_set = names_to_ignore or set()
+
+    def count_calls(frame: FrameType, event: str, arg: Any) -> None:
+        nonlocal calls
+        if frame.f_code.co_name in names_to_ignore_set:
+            return
+        if event == "call":
+            calls += 1
+
+    previous_profile = sys.getprofile()
+    sys.setprofile(count_calls)
+    try:
+        result = func(*args, **kwargs)
+    finally:
+        sys.setprofile(previous_profile)
+    return result, calls

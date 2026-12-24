@@ -27,25 +27,24 @@
 # ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 
+import contextlib
 import decimal
 import enum
-import hashlib
 import re
+import secrets
 import struct
 import sys
-import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from io import BytesIO, FileIO, IOBase
-from itertools import compress
+from itertools import pairwise
 from pathlib import Path
 from re import Pattern
 from types import TracebackType
 from typing import (
     IO,
     Any,
-    Callable,
-    Optional,
-    Union,
+    Literal,
+    NoReturn,
     cast,
 )
 
@@ -54,36 +53,38 @@ if sys.version_info >= (3, 11):
 else:
     from typing_extensions import Self
 
+from ._configuration import get_configuration
 from ._doc_common import DocumentInformation, PdfDocCommon
 from ._encryption import EncryptAlgorithm, Encryption
 from ._page import PageObject, Transformation
-from ._page_labels import nums_clear_range, nums_insert, nums_next
+from ._page_labels import _collect_page_label_nums, nums_clear_range, nums_insert, nums_next
 from ._reader import PdfReader
 from ._utils import (
     StrByteType,
     StreamType,
     _get_max_pdf_version_header,
+    _TraversalState,
+    deprecate_positional_arguments,
     deprecate_with_replacement,
-    deprecation_no_replacement,
+    deprecation_with_replacement,
     logger_warning,
 )
-from .constants import AnnotationDictionaryAttributes as AA
-from .constants import CatalogAttributes as CA
+from .actions import Action
 from .constants import (
-    CatalogDictionary,
+    AnnotationDictionaryAttributes,
+    CatalogAttributes,
+    Core,
+    FieldDictionaryAttributes,
     GoToActionArguments,
     ImageType,
     InteractiveFormDictEntries,
     OutlineFontFlag,
+    PageAttributes,
     PageLabelStyle,
     PagesAttributes,
-    TypFitArguments,
+    TrailerKeys,
     UserAccessPermissions,
 )
-from .constants import Core as CO
-from .constants import FieldDictionaryAttributes as FA
-from .constants import PageAttributes as PG
-from .constants import TrailerKeys as TK
 from .errors import LimitReachedError, PdfReadError, PyPdfError
 from .generic import (
     PAGE_FIT,
@@ -97,6 +98,7 @@ from .generic import (
     Fit,
     FloatObject,
     IndirectObject,
+    NamedReferenceLink,
     NameObject,
     NullObject,
     NumberObject,
@@ -140,11 +142,147 @@ class ObjectDeletionFlag(enum.IntFlag):
     IMAGES = XOBJECT_IMAGES | INLINE_IMAGES | DRAWING_IMAGES
 
 
-def _rolling_checksum(stream: BytesIO, blocksize: int = 65536) -> str:
-    hash = hashlib.md5(usedforsecurity=False)
-    for block in iter(lambda: stream.read(blocksize), b""):
-        hash.update(block)
-    return hash.hexdigest()
+_TEXT_SHOWING_OPERATORS = (b"Tj", b"TJ", b"'", b'"')
+
+
+# Building the index reads the whole /Names array, which costs more than it saves
+# when a document adds only a few named destinations.
+_NAMED_DESTINATION_INDEX_MINIMUM = 32
+
+
+class _NamedDestinationIndex:
+    """
+    Look up and insert named destinations in a ``/Names`` array without scanning it.
+
+    ``PdfWriter.merge`` adds the named destinations of a document one by one, and both
+    looking each one up in the growing array and inserting it there take quadratic time.
+    The string entries are kept in a set instead, as only strings compare equal to a title.
+    If the keys are sorted strings, the new destinations are collected and sorted into the
+    array once by ``flush``: inserting each one before the first greater key gives the same
+    order as this stable sort. Other arrays are scanned as before.
+    """
+
+    def __init__(self, *, is_enabled: bool) -> None:
+        self._is_enabled = is_enabled
+        self._names: list[Any] | None = None
+        self._length = 0
+        self._strings: set[str] = set()
+        self._is_sorted = False
+        self._pending: list[tuple[str, Any]] = []
+
+    def _update(self, names: list[Any]) -> None:
+        if names is self._names and len(names) == self._length:
+            return
+        self.flush()
+        self._names = names
+        self._length = len(names)
+        self._strings = {entry for entry in names if isinstance(entry, str)}
+        keys = names[::2]
+        self._is_sorted = (
+            self._length % 2 == 0
+            and all(isinstance(key, str) for key in keys)
+            and all(previous <= key for previous, key in pairwise(keys))
+        )
+
+    def contains(self, container: Any, title: Any) -> bool:
+        if isinstance(container, IndirectObject):
+            container = container.get_object()
+        if not self._is_enabled or not isinstance(container, list) or not isinstance(title, str):
+            return title in container
+        self._update(container)
+        return title in self._strings
+
+    def insert(self, names: list[Any], title: Any, destination: Any) -> bool:
+        """Insert like ``PdfWriter.add_named_destination_array``; return False if the array has to be scanned."""
+        if not self._is_enabled:
+            return False
+        self._update(names)
+        if not self._is_sorted or not isinstance(title, str):
+            self.flush()
+            return False
+        self._pending.append((title, destination))
+        self._strings.add(title)
+        return True
+
+    def record_insertion(self, names: list[Any], title: Any) -> None:
+        """Update the index after ``add_named_destination_array`` inserted ``title`` into ``names``."""
+        if names is self._names and isinstance(title, str):
+            self._strings.add(title)
+            self._length = len(names)
+
+    def flush(self) -> None:
+        if not self._pending:
+            return
+        names = self._names
+        assert names is not None, "mypy"
+        pairs = [(names[i], names[i + 1]) for i in range(0, len(names), 2)]
+        pairs += [(TextStringObject(title), destination) for title, destination in self._pending]
+        pairs.sort(key=lambda pair: pair[0])
+        names[:] = [entry for pair in pairs for entry in pair]
+        self._pending = []
+        self._length = len(names)
+
+
+class _RootPagePrefix:
+    """
+    Track how many of the first kids of the root ``/Pages`` node are pages, each of them once.
+
+    For a page number below that count, the tree walk in ``PdfDocCommon._get_page_in_node``
+    stops at the root's kid with the same index, so ``PdfWriter`` can skip it. The kids are
+    checked only as far as needed and only once while the same ``/Kids`` array keeps its
+    length. ``PdfWriter._add_page`` reports the pages it inserts; any other change to the
+    length of the array makes the next lookup check the kids again.
+    """
+
+    def __init__(self) -> None:
+        self._kids: ArrayObject | None = None
+        self._length = 0
+        self._page_numbers: set[int] = set()
+        self._has_other_kid = False
+
+    def reset(self) -> None:
+        self._kids = None
+
+    def _update(self, kids: ArrayObject) -> None:
+        if kids is self._kids and len(kids) == self._length:
+            return
+        self._kids = kids
+        self._length = len(kids)
+        self._page_numbers = set()
+        self._has_other_kid = False
+
+    def _is_new_page(self, kid: PdfObject) -> bool:
+        """Check whether the kid is a page that is not in the prefix yet."""
+        # Same checks as in the tree walk, which also rejects an object seen before.
+        # The writer resolves a reference by its object number only.
+        if not isinstance(kid, IndirectObject) or kid.idnum in self._page_numbers:
+            return False
+        page = kid.get_object()
+        return isinstance(page, DictionaryObject) and page.get("/Type") == "/Page"
+
+    def contains(self, kids: ArrayObject, page_number: int) -> bool:
+        self._update(kids)
+        while not self._has_other_kid and len(self._page_numbers) <= page_number < len(kids):
+            kid = kids[len(self._page_numbers)]
+            if self._is_new_page(kid):
+                self._page_numbers.add(kid.idnum)
+            else:
+                self._has_other_kid = True
+        return page_number < len(self._page_numbers)
+
+    def record_insertion(self, kids: ArrayObject, index: int) -> None:
+        """Update the count after ``PdfWriter._add_page`` inserted a page at this index of the kids."""
+        if kids is not self._kids or len(kids) != self._length + 1:
+            self.reset()
+            return
+        self._length += 1
+        if index > len(self._page_numbers):
+            return
+        kid = kids[index]
+        if not self._is_new_page(kid):
+            self.reset()
+            return
+        self._page_numbers.add(kid.idnum)
 
 
 class PdfWriter(PdfDocCommon):
@@ -161,6 +299,8 @@ class PdfWriter(PdfDocCommon):
 
             When writing incrementally, the original document is written first and new/modified
             content is appended. To be used for signed document/forms to keep signature valid.
+            Encryption is not supported in this mode: calling ``encrypt`` or writing changes to an
+            encrypted document raises a ``NotImplementedError``.
 
         full: If true, loads all the objects (always full if incremental = True).
             This parameter may allow loading large PDFs.
@@ -169,18 +309,45 @@ class PdfWriter(PdfDocCommon):
             If false, pypdf will try to be forgiving and do something reasonable, but it will log
             a warning message. It is a best-effort approach.
 
+        keep_initial_header: If true, the PDF header of the cloned document is kept
+            when using ``clone_from`` in non-incremental mode.
+
+    """
+
+    incremental: bool
+    """
+    Returns if the PdfWriter object has been started in incremental mode.
+    """
+
+    _objects: list[PdfObject | None]
+    """
+    The indirect objects in the PDF.
+    For the incremental case, it will be filled with None
+    in clone_reader_document_root.
+    """
+
+    _id_translated: dict[int, dict[tuple[int, int] | Literal["PreventGC"], Any]]
+    """
+    List of already translated IDs.
+    dict[id(pdf)][(idnum, generation)]
+    """
+
+    _reader: PdfReader | None
+    """
+    The document being appended to, in incremental mode only.
     """
 
     def __init__(
         self,
-        fileobj: Union[None, PdfReader, StrByteType, Path] = "",
-        clone_from: Union[None, PdfReader, StrByteType, Path] = None,
+        fileobj: PdfReader | StrByteType | Path | None = "",
+        clone_from: PdfReader | StrByteType | Path | None = None,
         incremental: bool = False,
         full: bool = False,
         strict: bool = False,
         *,
-        incremental_clone_object_count_limit: Optional[int] = 500_000,
-        incremental_clone_object_id_limit: Optional[int] = 1_000_000,
+        keep_initial_header: bool = False,
+        incremental_clone_object_count_limit: int | None = 500_000,
+        incremental_clone_object_id_limit: int | None = 1_000_000,
     ) -> None:
         self.strict = strict
         """
@@ -190,16 +357,8 @@ class PdfWriter(PdfDocCommon):
         """
 
         self.incremental = incremental or full
-        """
-        Returns if the PdfWriter object has been started in incremental mode.
-        """
 
-        self._objects: list[Optional[PdfObject]] = []
-        """
-        The indirect objects in the PDF.
-        For the incremental case, it will be filled with None
-        in clone_reader_document_root.
-        """
+        self._objects = []
 
         self._original_hash: list[int] = []
         """
@@ -212,22 +371,21 @@ class PdfWriter(PdfDocCommon):
         This is used for compression.
         """
 
-        self._id_translated: dict[int, dict[int, int]] = {}
-        """List of already translated IDs.
-           dict[id(pdf)][(idnum, generation)]
-        """
+        self._id_translated = {}
 
-        self._info_obj: Optional[PdfObject]
+        self._info_obj: PdfObject | None
         """The PDF files's document information dictionary,
         defined by Info in the PDF file's trailer dictionary."""
 
-        self._ID: Union[ArrayObject, None] = None
+        self._reader = None
+
+        self._file_identifiers: ArrayObject | None = None
         """The PDF file identifier,
         defined by the ID in the PDF file's trailer dictionary."""
 
         self._unresolved_links: list[tuple[ReferenceLink, ReferenceLink]] = []
         "Tracks links in pages added to the writer for resolving later."
-        self._merged_in_pages: dict[Optional[IndirectObject], Optional[IndirectObject]] = {}
+        self._merged_in_pages: dict[IndirectObject | None, IndirectObject | None] = {}
         "Tracks pages added to the writer and what page they turned into."
 
         # Security parameters.
@@ -260,20 +418,19 @@ class PdfWriter(PdfDocCommon):
             )
 
         def _get_clone_from(
-            fileobj: Union[None, PdfReader, str, Path, IO[Any], BytesIO],
-            clone_from: Union[None, PdfReader, str, Path, IO[Any], BytesIO],
-        ) -> Union[None, PdfReader, str, Path, IO[Any], BytesIO]:
+            fileobj: PdfReader | str | Path | IO[Any] | BytesIO | None,
+            clone_from: PdfReader | str | Path | IO[Any] | BytesIO | None,
+        ) -> PdfReader | str | Path | IO[Any] | BytesIO | None:
             if isinstance(fileobj, (str, Path, IO, BytesIO)) and (
                 fileobj == "" or clone_from is not None
             ):
                 return clone_from
             cloning = True
-            if isinstance(fileobj, (str, Path)) and (
-                not Path(str(fileobj)).exists()
-                or Path(str(fileobj)).stat().st_size == 0
-            ):
-                cloning = False
-            if isinstance(fileobj, (IOBase, BytesIO)):
+            if isinstance(fileobj, (str, Path)):
+                fileobj_path = Path(fileobj)
+                if not fileobj_path.exists() or fileobj_path.stat().st_size == 0:
+                    cloning = False
+            elif isinstance(fileobj, (IOBase, BytesIO)):
                 t = fileobj.tell()
                 if fileobj.seek(0, 2) == 0:
                     cloning = False
@@ -287,7 +444,8 @@ class PdfWriter(PdfDocCommon):
         self.temp_fileobj = fileobj
         self.fileobj = ""
         self._with_as_usage = False
-        self._cloned = False
+        # A document cloned from fileobj is not written back to it by __exit__.
+        self._is_cloned_from_fileobj = clone_from is not None and clone_from is fileobj
         # The root of our page tree node
         pages = DictionaryObject(
             {
@@ -297,30 +455,33 @@ class PdfWriter(PdfDocCommon):
             }
         )
         self.flattened_pages = []
-        self._encryption: Optional[Encryption] = None
-        self._encrypt_entry: Optional[DictionaryObject] = None
+        self._root_page_prefix = _RootPagePrefix()
+        self._page_id2num: dict[int, int] = {}
+        self._encryption: Encryption | None = None
+        self._encrypt_entry: DictionaryObject | None = None
 
         if clone_from is not None:
             if not isinstance(clone_from, PdfReader):
                 clone_from = PdfReader(clone_from)
             self.clone_document_from_reader(clone_from)
-            self._cloned = True
+            if keep_initial_header and not self.incremental:
+                self._header = clone_from.pdf_header.encode()
         else:
             self._pages = self._add_object(pages)
             self._root_object = DictionaryObject(
                 {
-                    NameObject(PagesAttributes.TYPE): NameObject(CO.CATALOG),
-                    NameObject(CO.PAGES): self._pages,
+                    NameObject(PagesAttributes.TYPE): NameObject(Core.CATALOG),
+                    NameObject(Core.PAGES): self._pages,
                 }
             )
             self._add_object(self._root_object)
         if full and not incremental:
             self.incremental = False
-        if isinstance(self._ID, list):
-            if isinstance(self._ID[0], TextStringObject):
-                self._ID[0] = ByteStringObject(self._ID[0].get_original_bytes())
-            if isinstance(self._ID[1], TextStringObject):
-                self._ID[1] = ByteStringObject(self._ID[1].get_original_bytes())
+        if isinstance(self._file_identifiers, list):
+            if isinstance(self._file_identifiers[0], TextStringObject):
+                self._file_identifiers[0] = ByteStringObject(self._file_identifiers[0].original_bytes)
+            if isinstance(self._file_identifiers[1], TextStringObject):
+                self._file_identifiers[1] = ByteStringObject(self._file_identifiers[1].original_bytes)
 
     # for commonality
     @property
@@ -345,7 +506,7 @@ class PdfWriter(PdfDocCommon):
         return self._root_object
 
     @property
-    def _info(self) -> Optional[DictionaryObject]:
+    def _info(self) -> DictionaryObject | None:
         """
         Provide access to "/Info". Standardized with PdfReader.
 
@@ -360,12 +521,10 @@ class PdfWriter(PdfDocCommon):
         )
 
     @_info.setter
-    def _info(self, value: Optional[Union[IndirectObject, DictionaryObject]]) -> None:
+    def _info(self, value: IndirectObject | DictionaryObject | None) -> None:
         if value is None:
-            try:
-                self._objects[self._info_obj.indirect_reference.idnum - 1] = None  # type: ignore
-            except (KeyError, AttributeError):
-                pass
+            with contextlib.suppress(KeyError, AttributeError):
+                self._objects[self._info_obj.indirect_reference.idnum - 1] = None  # type: ignore[union-attr]
             self._info_obj = None
         else:
             if self._info_obj is None:
@@ -375,12 +534,12 @@ class PdfWriter(PdfDocCommon):
             obj.update(cast(DictionaryObject, value.get_object()))
 
     @property
-    def xmp_metadata(self) -> Optional[XmpInformation]:
+    def xmp_metadata(self) -> XmpInformation | None:
         """XMP (Extensible Metadata Platform) data."""
         return cast(XmpInformation, self.root_object.xmp_metadata)
 
     @xmp_metadata.setter
-    def xmp_metadata(self, value: Union[XmpInformation, bytes, None]) -> None:
+    def xmp_metadata(self, value: XmpInformation | bytes | None) -> None:
         """XMP (Extensible Metadata Platform) data."""
         if value is None:
             if "/Metadata" in self.root_object:
@@ -398,39 +557,25 @@ class PdfWriter(PdfDocCommon):
             metadata_stream = cast(StreamObject, metadata.get_object())
 
         if isinstance(value, XmpInformation):
-            bytes_data = value.stream.get_data()
+            bytes_data = value.stream._get_data_without_caching()
         else:
             bytes_data = value
         metadata_stream.set_data(bytes_data)
 
-    @property
-    def with_as_usage(self) -> bool:
-        deprecation_no_replacement("with_as_usage", "5.0")
-        return self._with_as_usage
-
-    @with_as_usage.setter
-    def with_as_usage(self, value: bool) -> None:
-        deprecation_no_replacement("with_as_usage", "5.0")
-        self._with_as_usage = value
-
     def __enter__(self) -> Self:
-        """Store how writer is initialized by 'with'."""
-        c: bool = self._cloned
-        t = self.temp_fileobj
-        self.__init__()  # type: ignore
-        self._cloned = c
+        """Store that the writer is used by 'with', so that __exit__ writes to fileobj."""
         self._with_as_usage = True
-        self.fileobj = t  # type: ignore
+        self.fileobj = self.temp_fileobj  # type: ignore[assignment]
         return self
 
     def __exit__(
         self,
-        exc_type: Optional[type[BaseException]],
-        exc: Optional[BaseException],
-        traceback: Optional[TracebackType],
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
     ) -> None:
         """Write data to the fileobj."""
-        if self.fileobj and not self._cloned:
+        if self.fileobj and not self._is_cloned_from_fileobj:
             self.write(self.fileobj)
 
     @property
@@ -447,7 +592,7 @@ class PdfWriter(PdfDocCommon):
         return self._header.decode()
 
     @pdf_header.setter
-    def pdf_header(self, new_header: Union[str, bytes]) -> None:
+    def pdf_header(self, new_header: str | bytes) -> None:
         if isinstance(new_header, str):
             new_header = new_header.encode()
         self._header = new_header
@@ -455,21 +600,21 @@ class PdfWriter(PdfDocCommon):
     def _add_object(self, obj: PdfObject) -> IndirectObject:
         if (
             getattr(obj, "indirect_reference", None) is not None
-            and obj.indirect_reference.pdf == self  # type: ignore
+            and obj.indirect_reference.pdf == self  # type: ignore[union-attr]
         ):
-            return obj.indirect_reference  # type: ignore
+            return obj.indirect_reference  # type: ignore[return-value]
         # check for /Contents in Pages (/Contents in annotations are strings)
         if isinstance(obj, DictionaryObject) and isinstance(
-            obj.get(PG.CONTENTS, None), (ArrayObject, DictionaryObject)
+            obj.get(PageAttributes.CONTENTS, None), (ArrayObject, DictionaryObject)
         ):
-            obj[NameObject(PG.CONTENTS)] = self._add_object(obj[PG.CONTENTS])
+            obj[NameObject(PageAttributes.CONTENTS)] = self._add_object(obj[PageAttributes.CONTENTS])
         self._objects.append(obj)
         obj.indirect_reference = IndirectObject(len(self._objects), 0, self)
         return obj.indirect_reference
 
     def get_object(
         self,
-        indirect_reference: Union[int, IndirectObject],
+        indirect_reference: int | IndirectObject,
     ) -> PdfObject:
         if isinstance(indirect_reference, int):
             obj = self._objects[indirect_reference - 1]
@@ -483,17 +628,17 @@ class PdfWriter(PdfDocCommon):
 
     def _replace_object(
         self,
-        indirect_reference: Union[int, IndirectObject],
+        indirect_reference: int | IndirectObject,
         obj: PdfObject,
     ) -> PdfObject:
         if isinstance(indirect_reference, IndirectObject):
             if indirect_reference.pdf != self:
                 raise ValueError("PDF must be self")
             indirect_reference = indirect_reference.idnum
-        gen = self._objects[indirect_reference - 1].indirect_reference.generation  # type: ignore
+        gen = self._objects[indirect_reference - 1].indirect_reference.generation  # type: ignore[union-attr]
         if (
             getattr(obj, "indirect_reference", None) is not None
-            and obj.indirect_reference.pdf != self  # type: ignore
+            and obj.indirect_reference.pdf != self  # type: ignore[union-attr]
         ):
             obj = obj.clone(self)
         self._objects[indirect_reference - 1] = obj
@@ -508,9 +653,9 @@ class PdfWriter(PdfDocCommon):
         index: int,
         excluded_keys: Iterable[str] = (),
     ) -> PageObject:
-        if not isinstance(page, PageObject) or page.get(PagesAttributes.TYPE, None) != CO.PAGE:
+        if not isinstance(page, PageObject) or page.get(PagesAttributes.TYPE, None) != Core.PAGE:
             raise ValueError("Invalid page object")
-        assert self.flattened_pages is not None, "for mypy"
+        assert self.flattened_pages is not None, "mypy"
         page_org = page
         excluded_keys = list(excluded_keys)
         excluded_keys += [PagesAttributes.PARENT, "/StructParents"]
@@ -519,15 +664,23 @@ class PdfWriter(PdfDocCommon):
         # page, we need to create a new dictionary for the page, however the
         # objects below (including content) are not duplicated:
         try:  # delete an already existing page
-            del self._id_translated[id(page_org.indirect_reference.pdf)][  # type: ignore
-                page_org.indirect_reference.idnum  # type: ignore
+            del self._id_translated[id(page_org.indirect_reference.pdf)][  # type: ignore[union-attr]
+                (
+                    page_org.indirect_reference.idnum,  # type: ignore[union-attr]
+                    page_org.indirect_reference.generation,  # type: ignore[union-attr]
+                )
             ]
+        except MemoryError:  # pragma: no cover  # TODO: BLE001
+            raise
         except Exception:
             pass
 
         page = cast(
             "PageObject", page_org.clone(self, False, excluded_keys).get_object()
         )
+        if self.incremental and page_org.pdf == self._reader:
+            # Cloning reuses the object numbers of the reader, which can replace pages of the tree.
+            self._root_page_prefix.reset()
         if page_org.pdf is not None:
             other = page_org.pdf.pdf_header
             self.pdf_header = _get_max_pdf_version_header(self.pdf_header, other)
@@ -535,17 +688,22 @@ class PdfWriter(PdfDocCommon):
         node, idx = self._get_page_in_node(index)
         page[NameObject(PagesAttributes.PARENT)] = node.indirect_reference
 
+        kids = cast(ArrayObject, node[PagesAttributes.KIDS])
         if idx >= 0:
-            cast(ArrayObject, node[PagesAttributes.KIDS]).insert(idx, page.indirect_reference)
+            kids.insert(idx, page.indirect_reference)
             self.flattened_pages.insert(index, page)
         else:
-            cast(ArrayObject, node[PagesAttributes.KIDS]).append(page.indirect_reference)
+            idx = len(kids)
+            kids.append(page.indirect_reference)
             self.flattened_pages.append(page)
+        self._root_page_prefix.record_insertion(kids, idx)
+        current: PdfObject | None = node
         recurse = 0
-        while not is_null_or_none(node):
-            node = cast(DictionaryObject, node.get_object())
-            node[NameObject(PagesAttributes.COUNT)] = NumberObject(cast(int, node[PagesAttributes.COUNT]) + 1)
-            node = node.get(PagesAttributes.PARENT, None)  # type: ignore[assignment]  # TODO: Fix.
+        while not is_null_or_none(current):
+            assert current is not None, "mypy"  # guarded by is_null_or_none
+            node_dict = cast(DictionaryObject, current.get_object())
+            node_dict[NameObject(PagesAttributes.COUNT)] = NumberObject(cast(int, node_dict[PagesAttributes.COUNT]) + 1)
+            current = node_dict.get(PagesAttributes.PARENT, None)
             recurse += 1
             if recurse > 1000:
                 raise PyPdfError("Too many recursive calls!")
@@ -555,10 +713,26 @@ class PdfWriter(PdfDocCommon):
             # pages may or may not already be added.  we store the
             # information we need, so that we can resolve the references
             # later.
-            self._unresolved_links.extend(extract_links(page, page_org))
+            if "/Annots" not in excluded_keys:
+                self._unresolved_links.extend(extract_links(page, page_org))
             self._merged_in_pages[page_org.indirect_reference] = page.indirect_reference
 
         return page
+
+    def _get_page_in_node(self, page_number: int) -> tuple[DictionaryObject, int]:
+        top = cast(DictionaryObject, self.root_object["/Pages"])
+        count = top.get("/Count", 1)
+        kids = top.get("/Kids")
+        # Below the root's /Count, the tree walk returns the root and the page number
+        # if all kids up to that index are pages.
+        if (
+            isinstance(count, int)
+            and 0 <= page_number < count
+            and isinstance(kids, ArrayObject)
+            and self._root_page_prefix.contains(kids, page_number)
+        ):
+            return top, page_number
+        return super()._get_page_in_node(page_number)
 
     def set_need_appearances_writer(self, state: bool = True) -> None:
         """
@@ -579,24 +753,29 @@ class PdfWriter(PdfDocCommon):
         # https://opensource.adobe.com/dc-acrobat-sdk-docs/pdfstandards/PDF32000_2008.pdf
         try:
             # get the AcroForm tree
-            if CatalogDictionary.ACRO_FORM not in self._root_object:
+            if CatalogAttributes.ACRO_FORM not in self._root_object:
                 self._root_object[
-                    NameObject(CatalogDictionary.ACRO_FORM)
+                    NameObject(CatalogAttributes.ACRO_FORM)
                 ] = self._add_object(DictionaryObject())
 
             need_appearances = NameObject(InteractiveFormDictEntries.NeedAppearances)
-            cast(DictionaryObject, self._root_object[CatalogDictionary.ACRO_FORM])[
+            cast(DictionaryObject, self._root_object[CatalogAttributes.ACRO_FORM])[
                 need_appearances
             ] = BooleanObject(state)
+        except MemoryError:  # pragma: no cover  # TODO: BLE001
+            raise
         except Exception as exc:  # pragma: no cover
             logger_warning(
-                f"set_need_appearances_writer({state}) catch : {exc}", __name__
+                "set_need_appearances_writer(%(state)s) catch : %(exc)s",
+                source=__name__,
+                state=state,
+                exc=exc,
             )
 
     def create_viewer_preferences(self) -> ViewerPreferences:
         o = ViewerPreferences()
         self._root_object[
-            NameObject(CatalogDictionary.VIEWER_PREFERENCES)
+            NameObject(CatalogAttributes.VIEWER_PREFERENCES)
         ] = self._add_object(o)
         return o
 
@@ -654,13 +833,17 @@ class PdfWriter(PdfDocCommon):
         return self._add_page(page, index, excluded_keys)
 
     def _get_page_number_by_indirect(
-        self, indirect_reference: Union[None, int, NullObject, IndirectObject]
-    ) -> Optional[int]:
+        self, indirect_reference: int | NullObject | IndirectObject | None
+    ) -> int | None:
         """
-        Generate _page_id2num.
+        Retrieve the page number from an indirect reference.
+
+        The index of every page is remembered. As pages are added, inserted and
+        removed, an index is only trusted after checking the page at that
+        position; otherwise the index is rebuilt.
 
         Args:
-            indirect_reference:
+            indirect_reference: The indirect reference to locate.
 
         Returns:
             The page number or None
@@ -670,15 +853,39 @@ class PdfWriter(PdfDocCommon):
         if is_null_or_none(indirect_reference):
             return None
         assert indirect_reference is not None, "mypy"
-        if isinstance(indirect_reference, int):
-            indirect_reference = IndirectObject(indirect_reference, 0, self)
-        obj = indirect_reference.get_object()
-        if isinstance(obj, PageObject):
-            return obj.page_number
-        return None
+        if isinstance(indirect_reference, IndirectObject):
+            if indirect_reference.pdf is not self:
+                # A page of another document is not a page of this one.
+                return None
+            idnum = indirect_reference.idnum
+        else:
+            idnum = cast(int, indirect_reference)
+        # A writer starts with an empty page list; only _flatten() sets it to
+        # None, while it rebuilds the list. Every page of a writer is an
+        # indirect object.
+        assert self.flattened_pages is not None, "mypy"
+        pages = self.flattened_pages
+
+        # The remembered number is still right if the page at that position
+        # has this object number.
+        number = self._page_id2num.get(idnum)
+        if (
+            number is not None
+            and number < len(pages)
+            and cast(IndirectObject, pages[number].indirect_reference).idnum == idnum
+        ):
+            return number
+
+        # Pages were added, inserted or removed since the numbers were
+        # remembered, or the object is no page of this writer. A page that
+        # appears twice keeps its first position.
+        self._page_id2num = {}
+        for index, page in enumerate(pages):
+            self._page_id2num.setdefault(cast(IndirectObject, page.indirect_reference).idnum, index)
+        return self._page_id2num.get(idnum)
 
     def add_blank_page(
-        self, width: Optional[float] = None, height: Optional[float] = None
+        self, width: float | None = None, height: float | None = None
     ) -> PageObject:
         """
         Append a blank page to this PDF file and return it.
@@ -704,8 +911,8 @@ class PdfWriter(PdfDocCommon):
 
     def insert_blank_page(
         self,
-        width: Optional[Union[float, decimal.Decimal]] = None,
-        height: Optional[Union[float, decimal.Decimal]] = None,
+        width: float | decimal.Decimal | None = None,
+        height: float | decimal.Decimal | None = None,
         index: int = 0,
     ) -> PageObject:
         """
@@ -727,7 +934,10 @@ class PdfWriter(PdfDocCommon):
             IndexError: Index is outside of [-self.get_num_pages(), self.get_num_pages()]
         """
         num_pages = self.get_num_pages()
-        if abs(index) <= num_pages:
+        if abs(index) > num_pages:
+            raise IndexError(f"Index should be in range [-{num_pages}, {num_pages}]")
+
+        if num_pages:
             # Use the chosen index, but do not exceed the available pages
             fixed_index = min(index, num_pages - 1)
             mediabox = self.pages[fixed_index].mediabox
@@ -735,8 +945,6 @@ class PdfWriter(PdfDocCommon):
                 width = mediabox.width
             if height is None or height <= 0:
                 height = mediabox.height
-        else:
-            raise IndexError(f"Index should be in range [-{num_pages}, {num_pages}]")
 
         page = PageObject.create_blank_page(self, width, height)
         self.insert_page(page, index)
@@ -745,16 +953,14 @@ class PdfWriter(PdfDocCommon):
     @property
     def open_destination(
         self,
-    ) -> Union[None, Destination, TextStringObject, ByteStringObject]:
+    ) -> Destination | TextStringObject | ByteStringObject | None:
         return super().open_destination
 
     @open_destination.setter
-    def open_destination(self, dest: Union[None, str, Destination, PageObject]) -> None:
+    def open_destination(self, dest: str | Destination | PageObject | None) -> None:
         if dest is None:
-            try:
+            with contextlib.suppress(KeyError):
                 del self._root_object["/OpenAction"]
-            except KeyError:
-                pass
         elif isinstance(dest, str):
             self._root_object[NameObject("/OpenAction")] = TextStringObject(dest)
         elif isinstance(dest, Destination):
@@ -768,46 +974,33 @@ class PdfWriter(PdfDocCommon):
                 PAGE_FIT,
             ).dest_array
 
-    def add_js(self, javascript: str) -> None:
+    def add_js(self, javascript: str) -> NoReturn:
         """
         Add JavaScript which will launch upon opening this PDF.
 
         Args:
             javascript: Your JavaScript.
+        """
+        deprecation_with_replacement("add_js", "add_open_action", "7.0.0")
+
+    def add_open_action(self, action: Action) -> None:
+        """
+        Add an action to the document-level JavaScript name tree.
+
+        Args:
+            action: The action to add.
 
         Example:
             This will launch the print window when the PDF is opened.
 
             >>> from pypdf import PdfWriter
+            >>> from pypdf.actions import JavaScript
             >>> output = PdfWriter()
-            >>> output.add_js("this.print({bUI:true,bSilent:false,bShrinkToFit:true});")
-
+            >>> output.add_open_action(JavaScript("this.print({bUI:true,bSilent:false,bShrinkToFit:true});"))
         """
-        # Names / JavaScript preferred to be able to add multiple scripts
-        if "/Names" not in self._root_object:
-            self._root_object[NameObject(CA.NAMES)] = DictionaryObject()
-        names = cast(DictionaryObject, self._root_object[CA.NAMES])
-        if "/JavaScript" not in names:
-            names[NameObject("/JavaScript")] = DictionaryObject(
-                {NameObject("/Names"): ArrayObject()}
-            )
-        js_list = cast(
-            ArrayObject, cast(DictionaryObject, names["/JavaScript"])["/Names"]
-        )
-        # We need a name for parameterized JavaScript in the PDF file,
-        # but it can be anything.
-        js_list.append(create_string_object(str(uuid.uuid4())))
+        return Action._create_open_action(self, action)
 
-        js = DictionaryObject(
-            {
-                NameObject(PagesAttributes.TYPE): NameObject("/Action"),
-                NameObject("/S"): NameObject("/JavaScript"),
-                NameObject("/JS"): TextStringObject(f"{javascript}"),
-            }
-        )
-        js_list.append(self._add_object(js))
-
-    def add_attachment(self, filename: str, data: Union[str, bytes]) -> "EmbeddedFile":
+    def add_attachment(self, filename: str, data: str | bytes) -> "EmbeddedFile":
         """
         Embed a file inside the PDF.
 
@@ -828,7 +1021,7 @@ class PdfWriter(PdfDocCommon):
     def append_pages_from_reader(
         self,
         reader: PdfReader,
-        after_page_append: Optional[Callable[[PageObject], None]] = None,
+        after_page_append: Callable[[PageObject], None] | None = None,
     ) -> None:
         """
         Copy pages from reader to writer. Includes an optional callback
@@ -915,22 +1108,7 @@ class PdfWriter(PdfDocCommon):
             x_offset: The horizontal offset for the appearance stream.
             y_offset: The vertical offset for the appearance stream.
         """
-        # Prepare XObject resource dictionary on the page. This currently
-        # only deals with font resources, but can easily be adapted to also
-        # include other resources.
-        pg_res = cast(DictionaryObject, page[PG.RESOURCES])
-        if "/Resources" in appearance_stream_obj:
-            ap_stream_res = cast(DictionaryObject, appearance_stream_obj["/Resources"])
-            ap_stream_font_dict = cast(DictionaryObject, ap_stream_res.get("/Font", DictionaryObject()))
-            if "/Font" not in pg_res:
-                font_dict_ref = self._add_object(DictionaryObject())
-                pg_res[NameObject("/Font")] = font_dict_ref
-            pg_font_res = cast(DictionaryObject, pg_res["/Font"].get_object())
-            # Merge fonts from the appearance stream into the page's font resources
-            for font_name, font_res in ap_stream_font_dict.items():
-                if font_name not in pg_font_res:
-                    font_res_ref = self._add_object(font_res)
-                    pg_font_res[font_name] = font_res_ref
+        pg_res = cast(DictionaryObject, page[PageAttributes.RESOURCES])
         # Always add the resolved stream object to the writer to get a new IndirectObject.
         # This ensures we have a valid IndirectObject managed by *this* writer.
         xobject_ref = self._add_object(appearance_stream_obj)
@@ -942,21 +1120,22 @@ class PdfWriter(PdfDocCommon):
             pg_xo_res[xobject_name] = xobject_ref
         else:
             logger_warning(
-                f"XObject {xobject_name!r} already added to page resources. This might be an issue.",
-                __name__
+                "XObject %(xobject_name)r already added to page resources. This might be an issue.",
+                source=__name__,
+                xobject_name=xobject_name,
             )
         xobject_cm = Transformation().translate(x_offset, y_offset)
         xobject_drawing_commands = f"q\n{xobject_cm._to_cm()}\n{xobject_name} Do\nQ".encode()
         self._merge_content_stream_to_page(page, xobject_drawing_commands)
 
-    FFBITS_NUL = FA.FfBits(0)
+    FFBITS_NUL = FieldDictionaryAttributes.FfBits(0)
 
     def update_page_form_field_values(
         self,
-        page: Union[PageObject, list[PageObject], None],
-        fields: Mapping[str, Union[str, list[str], tuple[str, str, float]]],
-        flags: FA.FfBits = FFBITS_NUL,
-        auto_regenerate: Optional[bool] = True,
+        page: PageObject | list[PageObject] | None,
+        fields: Mapping[str, str | list[str] | tuple[str, str, float]],
+        flags: FieldDictionaryAttributes.FfBits = FFBITS_NUL,
+        auto_regenerate: bool | None = True,
         flatten: bool = False,
     ) -> None:
         """
@@ -989,9 +1168,10 @@ class PdfWriter(PdfDocCommon):
                 annotation itself.
 
         """
-        if CatalogDictionary.ACRO_FORM not in self._root_object:
+        acro_form = self._root_object.get(CatalogAttributes.ACRO_FORM, NullObject()).get_object()
+        if is_null_or_none(acro_form):
             raise PyPdfError("No /AcroForm dictionary in PDF of PdfWriter Object")
-        acro_form = cast(DictionaryObject, self._root_object[CatalogDictionary.ACRO_FORM])
+        acro_form = cast(DictionaryObject, acro_form)
         if InteractiveFormDictEntries.Fields not in acro_form:
             raise PyPdfError("No /Fields dictionary in PDF of PdfWriter Object")
         if isinstance(auto_regenerate, bool):
@@ -1001,15 +1181,17 @@ class PdfWriter(PdfDocCommon):
             page = list(self.pages)
         if isinstance(page, list):
             for p in page:
-                if PG.ANNOTS in p:  # just to prevent warnings
+                if not is_null_or_none(p.get(PageAttributes.ANNOTS, NullObject()).get_object()):
+                    # just to prevent warnings
                     self.update_page_form_field_values(p, fields, flags, None, flatten=flatten)
             return
-        if PG.ANNOTS not in page:
-            logger_warning("No fields to update on this page", __name__)
+        annotations = page.get(PageAttributes.ANNOTS, NullObject()).get_object()
+        if is_null_or_none(annotations):
+            logger_warning("No fields to update on this page", source=__name__)
             return
-        appearance_stream_obj: Optional[StreamObject] = None
+        appearance_stream_obj: StreamObject | None = None
 
-        for annotation in page[PG.ANNOTS]:  # type: ignore
+        for annotation in annotations:
             annotation = cast(DictionaryObject, annotation.get_object())
             if annotation.get("/Subtype", "") != "/Widget":
                 continue
@@ -1017,13 +1199,13 @@ class PdfWriter(PdfDocCommon):
                 parent_annotation = annotation
             else:
                 parent_annotation = annotation.get(
-                    PG.PARENT, DictionaryObject()
+                    PageAttributes.PARENT, DictionaryObject()
                 ).get_object()
 
             for field, value in fields.items():
-                rectangle = cast(RectangleObject, annotation[AA.Rect])
+                rectangle = cast(RectangleObject, annotation[AnnotationDictionaryAttributes.Rect])
                 if not (
-                    self._get_qualified_field_name(parent_annotation) == field
+                    self._get_qualified_field_name(parent=parent_annotation) == field
                     or parent_annotation.get("/T", None) == field
                 ):
                     continue
@@ -1033,67 +1215,97 @@ class PdfWriter(PdfDocCommon):
                 ):
                     del parent_annotation["/I"]
                 if flags:
-                    annotation[NameObject(FA.Ff)] = NumberObject(flags)
+                    annotation[NameObject(FieldDictionaryAttributes.Ff)] = NumberObject(flags)
                 # Set the field value
-                if not (value is None and flatten):  # Only change values if given by user and not flattening.
+                flatten_only = value is None and flatten
+                if not flatten_only:  # Only change values if given by user and not flattening.
                     if isinstance(value, list):
                         lst = ArrayObject(TextStringObject(v) for v in value)
-                        parent_annotation[NameObject(FA.V)] = lst
+                        parent_annotation[NameObject(FieldDictionaryAttributes.V)] = lst
                     elif isinstance(value, tuple):
-                        annotation[NameObject(FA.V)] = TextStringObject(
+                        parent_annotation[NameObject(FieldDictionaryAttributes.V)] = TextStringObject(
                             value[0],
                         )
                     else:
-                        parent_annotation[NameObject(FA.V)] = TextStringObject(value)
+                        parent_annotation[NameObject(FieldDictionaryAttributes.V)] = TextStringObject(value)
                 # Get or create the field's appearance stream object
-                if parent_annotation.get(FA.FT) == "/Btn":
+                if parent_annotation.get(FieldDictionaryAttributes.FT) == "/Btn":
                     # Checkbox button (no /FT found in Radio widgets);
                     # We can find the associated appearance stream object
                     # within the annotation.
-                    v = NameObject(value)
-                    ap = cast(DictionaryObject, annotation[NameObject(AA.AP)])
-                    normal_ap = cast(DictionaryObject, ap["/N"])
-                    if v not in normal_ap:
-                        v = NameObject("/Off")
-                    appearance_stream_obj = normal_ap.get(v)
-                    # Other cases will be updated through the for loop
-                    annotation[NameObject(AA.AS)] = v
-                    annotation[NameObject(FA.V)] = v
+                    # Flatten-only mode: keep the current value and stamp
+                    # the appearance stream matching the current state.
+                    current_state = (
+                        annotation.get(
+                            AnnotationDictionaryAttributes.AS,
+                            parent_annotation.get(FieldDictionaryAttributes.V, "/Off"),
+                        )
+                        if flatten_only
+                        else value
+                    )
+                    v = NameObject(current_state)
+                    if AnnotationDictionaryAttributes.AP in annotation:
+                        ap = cast(
+                            DictionaryObject,
+                            annotation[NameObject(AnnotationDictionaryAttributes.AP)],
+                        )
+                        normal_ap = cast(DictionaryObject, ap["/N"])
+                        v = v if v in normal_ap else NameObject("/Off")
+                        appearance_stream_obj = normal_ap.get(v)
+                        if not flatten_only:
+                            # Other cases will be updated through the for loop
+                            annotation[NameObject(AnnotationDictionaryAttributes.AS)] = v
+                            annotation[NameObject(FieldDictionaryAttributes.V)] = v
+                    else:
+                        # No /AP dictionary: there is no appearance to select,
+                        # so only the value is set (the viewer generates the
+                        # appearance, e.g. with /NeedAppearances).
+                        logger_warning(
+                            "No /AP dictionary in annotation; the appearance will not be updated",
+                            source=__name__,
+                        )
+                        appearance_stream_obj = None
+                        if not flatten_only:
+                            annotation[NameObject(FieldDictionaryAttributes.V)] = v
+                            # A stale /AS cannot select anything without /AP.
+                            annotation.pop(
+                                NameObject(AnnotationDictionaryAttributes.AS), None
+                            )
                 elif (
-                    parent_annotation.get(FA.FT) == "/Tx"
-                    or parent_annotation.get(FA.FT) == "/Ch"
+                    parent_annotation.get(FieldDictionaryAttributes.FT) == "/Tx"
+                    or parent_annotation.get(FieldDictionaryAttributes.FT) == "/Ch"
                 ):
                     # Textbox; we need to generate the appearance stream object
                     if isinstance(value, tuple):
                         appearance_stream_obj = TextStreamAppearance.from_text_annotation(
-                            acro_form, parent_annotation, annotation, value[1], value[2]
+                            self, page, flatten, acro_form, parent_annotation, annotation, value[1], value[2]
                         )
                     else:
                         appearance_stream_obj = TextStreamAppearance.from_text_annotation(
-                            acro_form, parent_annotation, annotation
+                            self, page, flatten, acro_form, parent_annotation, annotation
                         )
                     # Add the appearance stream object
-                    if AA.AP not in annotation:
-                        annotation[NameObject(AA.AP)] = DictionaryObject(
+                    if AnnotationDictionaryAttributes.AP not in annotation:
+                        annotation[NameObject(AnnotationDictionaryAttributes.AP)] = DictionaryObject(
                             {NameObject("/N"): self._add_object(appearance_stream_obj)}
                         )
-                    elif "/N" not in (ap:= cast(DictionaryObject, annotation[AA.AP])):
-                        cast(DictionaryObject, annotation[NameObject(AA.AP)])[
+                    elif "/N" not in (ap:= cast(DictionaryObject, annotation[AnnotationDictionaryAttributes.AP])):
+                        cast(DictionaryObject, annotation[NameObject(AnnotationDictionaryAttributes.AP)])[
                             NameObject("/N")
                         ] = self._add_object(appearance_stream_obj)
                     else:  # [/AP][/N] exists
-                        n = annotation[AA.AP]["/N"].indirect_reference.idnum  # type: ignore
-                        self._objects[n - 1] = appearance_stream_obj
-                        appearance_stream_obj.indirect_reference = IndirectObject(n, 0, self)
+                        n = annotation[AnnotationDictionaryAttributes.AP]["/N"].indirect_reference.idnum  # type: ignore[index]
+                        self._replace_object(n, appearance_stream_obj)
                 elif (
-                    annotation.get(FA.FT) == "/Sig"
+                    annotation.get(FieldDictionaryAttributes.FT) == "/Sig"
                 ):  # deprecated  # not implemented yet
-                    logger_warning("Signature forms not implemented yet", __name__)
-                if flatten and appearance_stream_obj is not None:
+                    logger_warning("Signature forms not implemented yet", source=__name__)
+
+                if appearance_stream_obj and flatten:
                     self._add_apstream_object(page, appearance_stream_obj, field, rectangle[0], rectangle[1])
 
     def reattach_fields(
-        self, page: Optional[PageObject] = None
+        self, page: PageObject | None = None
     ) -> list[DictionaryObject]:
         """
         Parse annotations within the page looking for orphan fields and
@@ -1113,20 +1325,22 @@ class PdfWriter(PdfDocCommon):
                 lst += self.reattach_fields(p)
             return lst
 
-        try:
-            af = cast(DictionaryObject, self._root_object[CatalogDictionary.ACRO_FORM])
-        except KeyError:
-            af = DictionaryObject()
-            self._root_object[NameObject(CatalogDictionary.ACRO_FORM)] = af
-        try:
-            fields = cast(ArrayObject, af[InteractiveFormDictEntries.Fields])
-        except KeyError:
-            fields = ArrayObject()
-            af[NameObject(InteractiveFormDictEntries.Fields)] = fields
+        acro_form = self._root_object.get(CatalogAttributes.ACRO_FORM, NullObject()).get_object()
+        if is_null_or_none(acro_form):
+            # Missing, null, or a reference to an object that does not exist
+            acro_form = DictionaryObject()
+            self._root_object[NameObject(CatalogAttributes.ACRO_FORM)] = acro_form
+        af = cast(DictionaryObject, acro_form)
+        field_array = af.get(InteractiveFormDictEntries.Fields, NullObject()).get_object()
+        if is_null_or_none(field_array):
+            field_array = ArrayObject()
+            af[NameObject(InteractiveFormDictEntries.Fields)] = field_array
+        fields = cast(ArrayObject, field_array)
 
-        if "/Annots" not in page:
+        annotation_array = page.get("/Annots", NullObject()).get_object()
+        if is_null_or_none(annotation_array):
             return lst
-        annotations = cast(ArrayObject, page["/Annots"])
+        annotations = cast(ArrayObject, annotation_array)
         for idx, annotation in enumerate(annotations):
             is_indirect = isinstance(annotation, IndirectObject)
             annotation = cast(DictionaryObject, annotation.get_object())
@@ -1178,8 +1392,17 @@ class PdfWriter(PdfDocCommon):
         if self.incremental:
             object_ids = self._collect_incremental_clone_object_ids(reader)
             self._objects = [None] * (object_ids[-1] if object_ids else 0)
+            # Generation numbers only increase when an object number is reused,
+            # thus the highest one is the version the references point to.
+            # Iterating in ascending order lets the highest generation win.
+            generations = {
+                object_id: generation
+                for generation in sorted(reader.xref)
+                for object_id in reader.xref[generation]
+            }
             for object_id in object_ids:
-                reader_object = reader.get_object(object_id)
+                generation = generations.get(object_id, 0)
+                reader_object = reader.get_object(IndirectObject(object_id, generation, reader))
                 if reader_object is not None:
                     self._objects[object_id - 1] = reader_object.replicate(self)
         else:
@@ -1187,14 +1410,23 @@ class PdfWriter(PdfDocCommon):
         self._root_object = reader.root_object.clone(self)
         self._pages = self._root_object.raw_get("/Pages")
 
-        if len(self._objects) > cast(int, reader.trailer["/Size"]):
+        # /Size may be indirect, and a resolved value may still be a name, a
+        # string, a float or None (a dangling reference). The reader treats any
+        # non-integer /Size as 0, so do the same here rather than comparing
+        # against an object that cannot be compared with an integer.
+        trailer_size = reader.trailer.get("/Size", NumberObject(0)).get_object()
+        if not isinstance(trailer_size, int):
+            trailer_size = 0
+        if len(self._objects) > trailer_size:
             if self.strict:
                 raise PdfReadError(
-                    f"Object count {len(self._objects)} exceeds defined trailer size {reader.trailer['/Size']}"
+                    f"Object count {len(self._objects)} exceeds defined trailer size {trailer_size}"
                 )
             logger_warning(
-                f"Object count {len(self._objects)} exceeds defined trailer size {reader.trailer['/Size']}",
-                __name__
+                "Object count %(object_count)d exceeds defined trailer size %(trailer_size)d",
+                source=__name__,
+                object_count=len(self._objects),
+                trailer_size=trailer_size,
             )
 
         # must be done here before rewriting
@@ -1205,8 +1437,8 @@ class PdfWriter(PdfDocCommon):
 
         try:
             self._flatten()
-        except IndexError:
-            raise PdfReadError("Got index error while flattening.")
+        except IndexError as exception:  # pragma: no cover
+            raise PdfReadError("Got index error while flattening.") from exception  # pragma: no cover
 
         assert self.flattened_pages is not None
         for p in self.flattened_pages:
@@ -1221,7 +1453,7 @@ class PdfWriter(PdfDocCommon):
     def clone_document_from_reader(
         self,
         reader: PdfReader,
-        after_page_append: Optional[Callable[[PageObject], None]] = None,
+        after_page_append: Callable[[PageObject], None] | None = None,
     ) -> None:
         """
         Create a copy (clone) of a document from a PDF file reader cloning
@@ -1245,32 +1477,22 @@ class PdfWriter(PdfDocCommon):
                 self._info_obj = cast(
                     IndirectObject, inf.clone(self).indirect_reference
                 )
-                assert isinstance(self._info, DictionaryObject), "for mypy"
+                assert isinstance(self._info, DictionaryObject), "mypy"
                 self._original_hash[
                     self._info_obj.indirect_reference.idnum - 1
                 ] = self._info.hash_bin()
         elif inf is not None:
-            self._info_obj = self._add_object(
-                DictionaryObject(cast(DictionaryObject, inf.get_object()))
-            )
+            self._info_obj = self._add_object(inf.clone(self))
         # else: _info_obj = None done in clone_reader_document_root()
 
-        try:
-            self._ID = cast(ArrayObject, reader._ID).clone(self)
-        except AttributeError:
-            pass
+        with contextlib.suppress(AttributeError):
+            self._file_identifiers = cast(ArrayObject, reader._file_identifiers).clone(self)
 
         if callable(after_page_append):
             for page in cast(
                 ArrayObject, cast(DictionaryObject, self._pages.get_object())["/Kids"]
             ):
                 after_page_append(page.get_object())
-
-    def _compute_document_identifier(self) -> ByteStringObject:
-        stream = BytesIO()
-        self._write_pdf_structure(stream)
-        stream.seek(0)
-        return ByteStringObject(_rolling_checksum(stream).encode("utf8"))
 
     def generate_file_identifiers(self) -> None:
         """
@@ -1284,22 +1506,22 @@ class PdfWriter(PdfDocCommon):
         identifier matches, a different version of the correct file has been found.
         see §14.4 "File Identifiers".
         """
-        if self._ID:
-            id1 = self._ID[0]
-            id2 = self._compute_document_identifier()
+        if self._file_identifiers:
+            id1 = self._file_identifiers[0]
+            id2 = ByteStringObject(secrets.token_bytes(16))
         else:
-            id1 = self._compute_document_identifier()
+            id1 = ByteStringObject(secrets.token_bytes(16))
             id2 = id1
-        self._ID = ArrayObject((id1, id2))
+        self._file_identifiers = ArrayObject((id1, id2))
 
     def encrypt(
         self,
         user_password: str,
-        owner_password: Optional[str] = None,
+        owner_password: str | None = None,
         use_128bit: bool = True,
         permissions_flag: UserAccessPermissions = ALL_DOCUMENT_PERMISSIONS,
         *,
-        algorithm: Optional[str] = None,
+        algorithm: str | None = None,
     ) -> None:
         """
         Encrypt this PDF file with the PDF Standard encryption handler.
@@ -1325,23 +1547,26 @@ class PdfWriter(PdfDocCommon):
                 `use_128bit` will be ignored.
 
         """
+        if self.incremental:
+            raise NotImplementedError("Encrypting incremental PDF files is currently not supported.")
+
         if owner_password is None:
             owner_password = user_password
 
         if algorithm is not None:
             try:
                 alg = getattr(EncryptAlgorithm, algorithm.replace("-", "_"))
-            except AttributeError:
-                raise ValueError(f"Algorithm '{algorithm}' NOT supported")
+            except AttributeError as exception:  # pragma: no cover
+                raise ValueError(f"Algorithm '{algorithm}' NOT supported") from exception  # pragma: no cover
         else:
             alg = EncryptAlgorithm.RC4_128
             if not use_128bit:
                 alg = EncryptAlgorithm.RC4_40
         self.generate_file_identifiers()
-        assert self._ID
-        self._encryption = Encryption.make(alg, permissions_flag, self._ID[0])
+        assert self._file_identifiers
+        self._encryption = Encryption.make(alg, permissions_flag, self._file_identifiers[0])
         # in case call `encrypt` again
-        entry = self._encryption.write_entry(user_password, owner_password)
+        entry = self._encryption.write_entry(user_password, owner_password, strict=self.strict)
         if self._encrypt_entry:
             # replace old encrypt_entry
             assert self._encrypt_entry.indirect_reference is not None
@@ -1355,6 +1580,7 @@ class PdfWriter(PdfDocCommon):
         """Patch up links that were added to the document earlier, to
         make sure they still point to the same pages.
         """
+        known_names: set[str] | None = None
         for (new_link, old_link) in self._unresolved_links:
             old_page = old_link.find_referenced_page()
             if not old_page:
@@ -1362,21 +1588,33 @@ class PdfWriter(PdfDocCommon):
             new_page = self._merged_in_pages.get(old_page)
             if new_page is None:
                 continue
-            new_link.patch_reference(self, new_page)
+            if isinstance(new_link, NamedReferenceLink):
+                if known_names is None:
+                    known_names = set(self.named_destinations)
+                new_link.patch_reference(self, new_page, known_names=known_names)
+            else:
+                new_link.patch_reference(self, new_page)
 
     def write_stream(self, stream: StreamType) -> None:
         if hasattr(stream, "mode") and "b" not in stream.mode:
             logger_warning(
-                f"File <{stream.name}> to write to is not in binary mode. "
+                "File <%(stream_name)s> to write to is not in binary mode. "
                 "It may not be written to correctly.",
-                __name__,
+                source=__name__,
+                stream_name=stream.name,
             )
         self._resolve_links()
 
         if self.incremental:
+            assert self._reader is not None, "mypy"
+            has_increment = len(self.list_objects_in_increment()) > 0
+            if has_increment and self._reader.is_encrypted:
+                raise NotImplementedError(
+                    "Writing incremental updates of encrypted PDF files is currently not supported."
+                )
             self._reader.stream.seek(0)
             stream.write(self._reader.stream.read(-1))
-            if len(self.list_objects_in_increment()) > 0:
+            if has_increment:
                 self._write_increment(stream)  # writes objs, xref stream and startxref
         else:
             object_positions, free_objects = self._write_pdf_structure(stream)
@@ -1385,7 +1623,7 @@ class PdfWriter(PdfDocCommon):
             )
             self._write_trailer(stream, xref_location)
 
-    def write(self, stream: Union[Path, StrByteType]) -> tuple[bool, IO[Any]]:
+    def write(self, stream: Path | StrByteType) -> tuple[bool, IO[Any]]:
         """
         Write the collection of pages added to this object out as a PDF file.
 
@@ -1442,6 +1680,10 @@ class PdfWriter(PdfDocCommon):
         ]
 
     def _write_increment(self, stream: StreamType) -> None:
+        # Only reached from `write()` inside `if self.incremental`.
+        assert self._reader is not None, "mypy"
+        if self._reader.is_encrypted:
+            raise NotImplementedError("Writing incremental updates of encrypted PDF files is currently not supported.")
         object_positions = {}
         object_blocks = []
         current_start = -1
@@ -1454,13 +1696,11 @@ class PdfWriter(PdfDocCommon):
             ):
                 idnum = i + 1
                 assert isinstance(obj, PdfObject), "mypy"
+                reference = getattr(obj, "indirect_reference", None)
+                generation = reference.generation if isinstance(reference, IndirectObject) else 0
                 # first write new/modified object
-                object_positions[idnum] = stream.tell()
-                stream.write(f"{idnum} 0 obj\n".encode())
-                """ encryption is not operational
-                if self._encryption and obj != self._encrypt_entry:
-                    obj = self._encryption.encrypt_object(obj, idnum, 0)
-                """
+                object_positions[idnum] = (stream.tell(), generation)
+                stream.write(f"{idnum} {generation} obj\n".encode())
                 obj.write_to_stream(stream)
                 stream.write(b"\nendobj\n")
 
@@ -1487,26 +1727,26 @@ class PdfWriter(PdfDocCommon):
                 [NumberObject(_it) for _su in object_blocks for _it in _su]
             ),
             NameObject("/W"): ArrayObject(
-                [NumberObject(1), NumberObject(4), NumberObject(1)]
+                [NumberObject(1), NumberObject(4), NumberObject(2)]
             ),
             "__streamdata__": b"",
         }
         if self._info is not None and (
-            self._info.indirect_reference.idnum - 1  # type: ignore
+            self._info.indirect_reference.idnum - 1  # type: ignore[union-attr]
             >= len(self._original_hash)
             or cast(IndirectObject, self._info).hash_bin()  # kept for future
             != self._original_hash[
-                self._info.indirect_reference.idnum - 1  # type: ignore
+                self._info.indirect_reference.idnum - 1  # type: ignore[union-attr]
             ]
         ):
-            init_data[NameObject(TK.INFO)] = self._info.indirect_reference
-        init_data[NameObject(TK.PREV)] = NumberObject(self._reader._startxref)
-        if self._ID:
-            init_data[NameObject(TK.ID)] = self._ID
+            init_data[NameObject(TrailerKeys.INFO)] = self._info.indirect_reference
+        init_data[NameObject(TrailerKeys.PREV)] = NumberObject(self._reader._startxref)
+        if self._file_identifiers:
+            init_data[NameObject(TrailerKeys.ID)] = self._file_identifiers
         xr = StreamObject.initialize_from_dictionary(init_data)
         xr.set_data(
             b"".join(
-                [struct.pack(b">BIB", 1, _pos, 0) for _pos in object_positions.values()]
+                [struct.pack(b">BIH", 1, _pos, _gen) for _pos, _gen in object_positions.values()]
             )
         )
         xr.write_to_stream(stream)
@@ -1559,21 +1799,21 @@ class PdfWriter(PdfDocCommon):
         stream.write(b"trailer\n")
         trailer = DictionaryObject(
             {
-                NameObject(TK.SIZE): NumberObject(len(self._objects) + 1),
-                NameObject(TK.ROOT): self.root_object.indirect_reference,
+                NameObject(TrailerKeys.SIZE): NumberObject(len(self._objects) + 1),
+                NameObject(TrailerKeys.ROOT): self.root_object.indirect_reference,
             }
         )
         if self._info is not None:
-            trailer[NameObject(TK.INFO)] = self._info.indirect_reference
-        if self._ID is not None:
-            trailer[NameObject(TK.ID)] = self._ID
+            trailer[NameObject(TrailerKeys.INFO)] = self._info.indirect_reference
+        if self._file_identifiers is not None:
+            trailer[NameObject(TrailerKeys.ID)] = self._file_identifiers
         if self._encrypt_entry:
-            trailer[NameObject(TK.ENCRYPT)] = self._encrypt_entry.indirect_reference
+            trailer[NameObject(TrailerKeys.ENCRYPT)] = self._encrypt_entry.indirect_reference
         trailer.write_to_stream(stream)
         stream.write(f"\nstartxref\n{xref_location}\n%%EOF\n".encode())  # eof
 
     @property
-    def metadata(self) -> Optional[DocumentInformation]:
+    def metadata(self) -> DocumentInformation | None:
         """
         Retrieve/set the PDF file's document information dictionary, if it exists.
 
@@ -1590,7 +1830,7 @@ class PdfWriter(PdfDocCommon):
     @metadata.setter
     def metadata(
         self,
-        value: Optional[Union[DocumentInformation, DictionaryObject, dict[Any, Any]]],
+        value: DocumentInformation | DictionaryObject | dict[Any, Any] | None,
     ) -> None:
         if value is None:
             self._info = None
@@ -1643,13 +1883,9 @@ class PdfWriter(PdfDocCommon):
 
         """
         if remove_identicals != self._UNSET:
-            deprecate_with_replacement("remove_identicals", "remove_duplicates", "7.0.0")
-            assert isinstance(remove_identicals, bool)
-            remove_duplicates = remove_identicals
+            deprecation_with_replacement("remove_identicals", "remove_duplicates", "7.0.0")
         if remove_orphans != self._UNSET:
-            deprecate_with_replacement("remove_orphans", "remove_unreferenced", "7.0.0")
-            assert isinstance(remove_orphans, bool)
-            remove_unreferenced = remove_orphans
+            deprecation_with_replacement("remove_orphans", "remove_unreferenced", "7.0.0")
 
         def replace_in_obj(
             obj: PdfObject, crossref: dict[IndirectObject, IndirectObject]
@@ -1657,13 +1893,12 @@ class PdfWriter(PdfDocCommon):
             if isinstance(obj, DictionaryObject):
                 key_val = obj.items()
             elif isinstance(obj, ArrayObject):
-                key_val = enumerate(obj)  # type: ignore
+                key_val = enumerate(obj)  # type: ignore[assignment]
             else:
                 return
             assert isinstance(obj, (DictionaryObject, ArrayObject))
             for k, v in key_val:
                 if isinstance(v, IndirectObject):
-                    unreferenced[v.idnum - 1] = False
                     if v in crossref:
                         obj[k] = crossref[v]
                 else:
@@ -1673,7 +1908,6 @@ class PdfWriter(PdfDocCommon):
 
         # _idnum_hash: dict[hash] = (1st_ind_obj, [2nd_ind_obj,...])
         self._idnum_hash = {}
-        unreferenced = [True] * len(self._objects)
         # look for similar objects
         for idx, obj in enumerate(self._objects):
             if is_null_or_none(obj):
@@ -1691,7 +1925,7 @@ class PdfWriter(PdfDocCommon):
         cnv = {v[0]: v[1] for v in self._idnum_hash.values() if len(v[1]) > 0}
         cnv_rev: dict[IndirectObject, IndirectObject] = {}
         for k, v in cnv.items():
-            cnv_rev.update(zip(v, (k,) * len(v)))
+            cnv_rev.update(zip(v, (k,) * len(v), strict=True))
 
         # replace reference to merged objects
         for obj in self._objects:
@@ -1699,41 +1933,65 @@ class PdfWriter(PdfDocCommon):
                 replace_in_obj(obj, cnv_rev)
 
         if remove_unreferenced:
-            unreferenced[self.root_object.indirect_reference.idnum - 1] = False  # type: ignore
+            reachable = self._find_reachable_objects()
+            for idnum in range(1, len(self._objects) + 1):
+                if idnum not in reachable:
+                    self._objects[idnum - 1] = None
 
-            if not is_null_or_none(self._info):
-                unreferenced[self._info.indirect_reference.idnum - 1] = False  # type: ignore
-
-            try:
-                unreferenced[self._ID.indirect_reference.idnum - 1] = False  # type: ignore
-            except AttributeError:
-                pass
-
-            for i in compress(range(len(self._objects)), unreferenced):
-                self._objects[i] = None
+    def _find_reachable_objects(self) -> set[int]:
+        """Get the numbers of all objects which the trailer leads to."""
+        reachable: set[int] = set()
+        object_count = len(self._objects)
+        objects_to_visit: list[Any] = []
+        for obj in (self.root_object, self._info, self._file_identifiers, self._encrypt_entry):
+            reference = getattr(obj, "indirect_reference", None)
+            objects_to_visit.append(obj if reference is None else reference)
+        while objects_to_visit:
+            obj = objects_to_visit.pop()
+            if isinstance(obj, IndirectObject):
+                if obj.pdf is self and obj.idnum not in reachable and 0 < obj.idnum <= object_count:
+                    reachable.add(obj.idnum)
+                    objects_to_visit.append(self._objects[obj.idnum - 1])
+            elif isinstance(obj, DictionaryObject):
+                objects_to_visit.extend(obj.values())
+            elif isinstance(obj, ArrayObject):
+                objects_to_visit.extend(obj)
+        return reachable
 
     def get_reference(self, obj: PdfObject) -> IndirectObject:
-        idnum = self._objects.index(obj) + 1
+        # Objects with the same content are equal, but only one of them is the object that was passed.
+        index = next((i for i, candidate in enumerate(self._objects) if candidate is obj), None)
+        idnum = (self._objects.index(obj) if index is None else index) + 1
         ref = IndirectObject(idnum, 0, self)
         assert ref.get_object() == obj
         return ref
 
     def get_outline_root(self) -> TreeObject:
-        if CO.OUTLINES in self._root_object:
+        outline: TreeObject | None = None
+        if Core.OUTLINES in self._root_object:
             # Entries in the catalog dictionary
-            outline = cast(TreeObject, self._root_object[CO.OUTLINES])
-            if not isinstance(outline, TreeObject):
-                t = TreeObject(outline)
-                self._replace_object(outline.indirect_reference.idnum, t)
-                outline = t
-            idnum = self._objects.index(outline) + 1
-            outline_ref = IndirectObject(idnum, 0, self)
-            assert outline_ref.get_object() == outline
-        else:
+            entry = self._root_object[Core.OUTLINES]
+            if isinstance(entry, TreeObject):
+                outline = entry
+            elif isinstance(entry, DictionaryObject):
+                outline = TreeObject(entry)
+                reference = getattr(entry, "indirect_reference", None)
+                if reference is None:
+                    # A direct dictionary cannot be replaced in place
+                    self._root_object[NameObject(Core.OUTLINES)] = self._add_object(outline)
+                else:
+                    self._replace_object(reference.idnum, outline)
+            elif not is_null_or_none(entry):
+                logger_warning(
+                    "Outlines are not a dictionary: %(entry)s",
+                    source=__name__,
+                    entry=entry,
+                )
+        if outline is None:
             outline = TreeObject()
             outline.update({})
             outline_ref = self._add_object(outline)
-            self._root_object[NameObject(CO.OUTLINES)] = outline_ref
+            self._root_object[NameObject(Core.OUTLINES)] = outline_ref
 
         return outline
 
@@ -1748,12 +2006,12 @@ class PdfWriter(PdfDocCommon):
             and optionally information about the thread in ``/I`` or ``/Metadata`` keys.
 
         """
-        if CO.THREADS in self._root_object:
+        if Core.THREADS in self._root_object:
             # Entries in the catalog dictionary
-            threads = cast(ArrayObject, self._root_object[CO.THREADS])
+            threads = cast(ArrayObject, self._root_object[Core.THREADS])
         else:
             threads = ArrayObject()
-            self._root_object[NameObject(CO.THREADS)] = threads
+            self._root_object[NameObject(Core.THREADS)] = threads
         return threads
 
     @property
@@ -1770,9 +2028,9 @@ class PdfWriter(PdfDocCommon):
 
     def add_outline_item_destination(
         self,
-        page_destination: Union[IndirectObject, PageObject, TreeObject],
-        parent: Union[None, TreeObject, IndirectObject] = None,
-        before: Union[None, TreeObject, IndirectObject] = None,
+        page_destination: IndirectObject | PageObject | TreeObject,
+        parent: TreeObject | IndirectObject | None = None,
+        before: TreeObject | IndirectObject | None = None,
         is_open: bool = True,
     ) -> IndirectObject:
         page_destination = cast(PageObject, page_destination.get_object())
@@ -1797,9 +2055,7 @@ class PdfWriter(PdfDocCommon):
             page_destination_ref,
             before,
             self,
-            page_destination.inc_parent_counter_outline
-            if is_open
-            else (lambda x, y: 0),  # noqa: ARG005
+            page_destination.inc_parent_counter_outline,
         )
         if "/Count" not in page_destination:
             page_destination[NameObject("/Count")] = NumberObject(0)
@@ -1809,8 +2065,8 @@ class PdfWriter(PdfDocCommon):
     def add_outline_item_dict(
         self,
         outline_item: OutlineItemType,
-        parent: Union[None, TreeObject, IndirectObject] = None,
-        before: Union[None, TreeObject, IndirectObject] = None,
+        parent: TreeObject | IndirectObject | None = None,
+        before: TreeObject | IndirectObject | None = None,
         is_open: bool = True,
     ) -> IndirectObject:
         outline_item_object = TreeObject()
@@ -1829,13 +2085,15 @@ class PdfWriter(PdfDocCommon):
             outline_item_object, parent, before, is_open
         )
 
+    @deprecate_positional_arguments("8.0.0")
     def add_outline_item(
         self,
+        *,
         title: str,
-        page_number: Union[None, PageObject, IndirectObject, int],
-        parent: Union[None, TreeObject, IndirectObject] = None,
-        before: Union[None, TreeObject, IndirectObject] = None,
-        color: Optional[Union[tuple[float, float, float], str]] = None,
+        page_number: PageObject | IndirectObject | int | None,
+        parent: TreeObject | IndirectObject | None = None,
+        before: TreeObject | IndirectObject | None = None,
+        color: tuple[float, float, float] | str | None = None,
         bold: bool = False,
         italic: bool = False,
         fit: Fit = PAGE_FIT,
@@ -1849,24 +2107,24 @@ class PdfWriter(PdfDocCommon):
             page_number: Page number this outline item will point to.
             parent: A reference to a parent outline item to create nested
                 outline items.
-            before:
+            before: The outline item in front of which the new outline item
+                is inserted. If None, the new outline item is appended.
             color: Color of the outline item's font as a red, green, blue tuple
                 from 0.0 to 1.0 or as a Hex String (#RRGGBB)
             bold: Outline item font is bold
             italic: Outline item font is italic
             fit: The fit of the destination page.
+            is_open: Whether the children of the outline item are shown.
 
         Returns:
             The added outline item as an indirect object.
 
+        .. deprecated:: 7.1.0
+            Passing positional arguments is deprecated and will be removed
+            in pypdf 8.0.0. Use keyword arguments instead.
+
         """
-        page_ref: Union[None, NullObject, IndirectObject, NumberObject]
-        if isinstance(italic, Fit):  # it means that we are on the old params
-            if fit is not None and page_number is None:
-                page_number = fit
-            return self.add_outline_item(
-                title, page_number, parent, None, before, color, bold, italic, is_open=is_open
-            )
+        page_ref: NullObject | IndirectObject | NumberObject | None
         if page_number is None:
             action_ref = None
         else:
@@ -1879,10 +2137,13 @@ class PdfWriter(PdfDocCommon):
                     page_ref = self.pages[page_number].indirect_reference
                 except IndexError:
                     page_ref = NumberObject(page_number)
+            else:
+                raise TypeError(f"page_number: invalid type {type(page_number)}")
             if page_ref is None:
                 logger_warning(
-                    f"can not find reference of page {page_number}",
-                    __name__,
+                    "can not find reference of page %(page_number)s",
+                    source=__name__,
+                    page_number=page_number,
                 )
                 page_ref = NullObject()
             dest = Destination(
@@ -1913,7 +2174,7 @@ class PdfWriter(PdfDocCommon):
         )
 
     def add_named_destination_array(
-        self, title: TextStringObject, destination: Union[IndirectObject, ArrayObject]
+        self, title: TextStringObject, destination: IndirectObject | ArrayObject
     ) -> None:
         named_dest = self.get_named_dest_root()
         i = 0
@@ -1930,33 +2191,57 @@ class PdfWriter(PdfDocCommon):
         self,
         page_destination: PdfObject,
     ) -> IndirectObject:
-        page_destination_ref = self._add_object(page_destination.dest_array)  # type: ignore
+        page_destination_ref = self._add_object(page_destination.dest_array)  # type: ignore[attr-defined]
         self.add_named_destination_array(
-            cast("TextStringObject", page_destination["/Title"]), page_destination_ref  # type: ignore
+            cast("TextStringObject", page_destination["/Title"]), page_destination_ref  # type: ignore[index]
         )
 
         return page_destination_ref
+
+    def _get_page_reference(self, page_number: int) -> IndirectObject:
+        """Look up a page by number, reporting a bad index rather than an IndexError from the kids array."""
+        pages = self.pages
+        count = len(pages)
+        if not (-count <= page_number < count):
+            raise IndexError(f"Page number {page_number} is out of range")
+        return cast(IndirectObject, pages[page_number].indirect_reference)
 
     def add_named_destination(
         self,
         title: str,
         page_number: int,
+        fit: Fit | None = None,
     ) -> IndirectObject:
-        page_ref = self.get_object(self._pages)[PagesAttributes.KIDS][page_number]  # type: ignore
+        """
+        Add a named destination to a page in this PDF.
+
+        Args:
+            title: Name of the destination.
+            page_number: Index of the destination page, starting at zero.
+            fit: How the destination is displayed.
+                Defaults to fitting the page horizontally with its
+                top edge at the top of the window.
+
+        Returns:
+            A reference to the destination's GoTo action.
+
+        """
+        page_ref = self._get_page_reference(page_number)
+        if fit is None:
+            top = cast(DictionaryObject, page_ref.get_object()).get(PageAttributes.MEDIABOX)
+            top = RectangleObject(top).top if top is not None else 0
+            fit = Fit.fit_horizontally(top=top)
+        if not isinstance(title, TextStringObject):
+            title = TextStringObject(str(title))
         dest = DictionaryObject()
         dest.update(
             {
-                NameObject(GoToActionArguments.D): ArrayObject(
-                    [page_ref, NameObject(TypFitArguments.FIT_H), NumberObject(826)]
-                ),
+                NameObject(GoToActionArguments.D): Destination(title, page_ref, fit).dest_array,
                 NameObject(GoToActionArguments.S): NameObject("/GoTo"),
             }
         )
 
         dest_ref = self._add_object(dest)
-        if not isinstance(title, TextStringObject):
-            title = TextStringObject(str(title))
-
         self.add_named_destination_array(title, dest_ref)
         return dest_ref
 
@@ -1966,7 +2251,7 @@ class PdfWriter(PdfDocCommon):
             self.remove_objects_from_page(page, ObjectDeletionFlag.ALL_ANNOTATIONS)
 
     def remove_annotations(
-        self, subtypes: Optional[Union[AnnotationSubtype, Iterable[AnnotationSubtype]]]
+        self, subtypes: AnnotationSubtype | Iterable[AnnotationSubtype] | None
     ) -> None:
         """
         Remove annotations by annotation subtype.
@@ -1983,27 +2268,37 @@ class PdfWriter(PdfDocCommon):
 
     def _remove_annots_from_page(
         self,
-        page: Union[IndirectObject, PageObject, DictionaryObject],
-        subtypes: Optional[Iterable[str]],
+        page: IndirectObject | PageObject | DictionaryObject,
+        subtypes: Iterable[str] | None,
     ) -> None:
         page = cast(DictionaryObject, page.get_object())
-        if PG.ANNOTS in page:
+        if PageAttributes.ANNOTS in page:
+            annotations = page[PageAttributes.ANNOTS]
+            if not isinstance(annotations, ArrayObject):
+                logger_warning(
+                    "Annotations are not an array: %(annotations)s",
+                    source=__name__,
+                    annotations=annotations,
+                )
+                return
             i = 0
-            while i < len(cast(ArrayObject, page[PG.ANNOTS])):
-                an = cast(ArrayObject, page[PG.ANNOTS])[i]
-                obj = cast(DictionaryObject, an.get_object())
-                if subtypes is None or cast(str, obj["/Subtype"]) in subtypes:
+            while i < len(annotations):
+                an = annotations[i]
+                obj = an.get_object()
+                # An entry that is not a dictionary has no subtype: it is only removed with all the annotations
+                subtype = obj.get("/Subtype") if isinstance(obj, DictionaryObject) else None
+                if subtypes is None or (subtype is not None and subtype in subtypes):
                     if isinstance(an, IndirectObject):
                         self._objects[an.idnum - 1] = NullObject()  # to reduce PDF size
-                    del page[PG.ANNOTS][i]  # type:ignore
+                    del annotations[i]
                 else:
                     i += 1
 
     def remove_objects_from_page(
         self,
-        page: Union[PageObject, DictionaryObject],
-        to_delete: Union[ObjectDeletionFlag, Iterable[ObjectDeletionFlag]],
-        text_filters: Optional[dict[str, Any]] = None
+        page: PageObject | DictionaryObject,
+        to_delete: ObjectDeletionFlag | Iterable[ObjectDeletionFlag],
+        text_filters: dict[str, Any] | None = None
     ) -> None:
         """
         Remove objects specified by ``to_delete`` from the given page.
@@ -2020,24 +2315,25 @@ class PdfWriter(PdfDocCommon):
         """
         if isinstance(to_delete, (list, tuple)):
             for to_d in to_delete:
-                self.remove_objects_from_page(page, to_d)
-            return None
+                self.remove_objects_from_page(page, to_d, text_filters)
+            return
         assert isinstance(to_delete, ObjectDeletionFlag)
-
         if to_delete & ObjectDeletionFlag.LINKS:
-            return self._remove_annots_from_page(page, ("/Link",))
+            self._remove_annots_from_page(page, ("/Link",))
         if to_delete & ObjectDeletionFlag.ATTACHMENTS:
-            return self._remove_annots_from_page(
+            self._remove_annots_from_page(
                 page, ("/FileAttachment", "/Sound", "/Movie", "/Screen")
             )
         if to_delete & ObjectDeletionFlag.OBJECTS_3D:
-            return self._remove_annots_from_page(page, ("/3D",))
+            self._remove_annots_from_page(page, ("/3D",))
         if to_delete & ObjectDeletionFlag.ALL_ANNOTATIONS:
-            return self._remove_annots_from_page(page, None)
+            self._remove_annots_from_page(page, None)
+        if not to_delete & (ObjectDeletionFlag.TEXT | ObjectDeletionFlag.IMAGES):
+            return
 
         jump_operators = []
         if to_delete & ObjectDeletionFlag.DRAWING_IMAGES:
-            jump_operators = [
+            jump_operators += [
                 b"w", b"J", b"j", b"M", b"d", b"i",
                 b"W", b"W*",
                 b"b", b"b*", b"B", b"B*", b"S", b"s", b"f", b"f*", b"F", b"n",
@@ -2045,7 +2341,7 @@ class PdfWriter(PdfDocCommon):
                 b"sh"
             ]
         if to_delete & ObjectDeletionFlag.TEXT:
-            jump_operators = [b"Tj", b"TJ", b"'", b'"']
+            jump_operators += list(_TEXT_SHOWING_OPERATORS)
 
         if not isinstance(page, PageObject):
             page = PageObject(self, page.indirect_reference)  # pragma: no cover
@@ -2062,7 +2358,7 @@ class PdfWriter(PdfDocCommon):
                 text_filters=text_filters
             )
             page.replace_contents(content)
-        return [], []  # type: ignore[return-value]
+        return
 
     def _remove_objects_from_page__clean(
             self,
@@ -2071,9 +2367,10 @@ class PdfWriter(PdfDocCommon):
             forms: list[str],
             jump_operators: list[bytes],
             to_delete: ObjectDeletionFlag,
-            text_filters: Optional[dict[str, Any]] = None,
+            text_filters: dict[str, Any] | None = None,
     ) -> None:
-        font_id = None
+        font_id: NameObject | None = None
+        font_id_stack: list[NameObject | None] = []
         font_ids_to_delete = []
         if text_filters and to_delete & ObjectDeletionFlag.TEXT:
             font_ids_to_delete = text_filters.get("font_ids", [])
@@ -2081,7 +2378,12 @@ class PdfWriter(PdfDocCommon):
         i = 0
         while i < len(content.operations):
             operands, operator = content.operations[i]
-            if operator == b"Tf":
+            if operator == b"q":
+                font_id_stack.append(font_id)
+            elif operator == b"Q":
+                if font_id_stack:
+                    font_id = font_id_stack.pop()
+            elif operator == b"Tf":
                 font_id = operands[0]
             if (
                 (
@@ -2096,13 +2398,13 @@ class PdfWriter(PdfDocCommon):
                 )
             ):
                 if (
-                    not to_delete & ObjectDeletionFlag.TEXT
-                    or (to_delete & ObjectDeletionFlag.TEXT and not text_filters)
-                    or (to_delete & ObjectDeletionFlag.TEXT and font_id in font_ids_to_delete)
+                    operator in _TEXT_SHOWING_OPERATORS
+                    and text_filters
+                    and font_id not in font_ids_to_delete
                 ):
-                    del content.operations[i]
-                else:
                     i += 1
+                else:
+                    del content.operations[i]
             else:
                 i += 1
         content.get_data()  # this ensures ._data is rebuilt from the .operations
@@ -2113,7 +2415,7 @@ class PdfWriter(PdfDocCommon):
             stack: list[DictionaryObject],
             jump_operators: list[bytes],
             to_delete: ObjectDeletionFlag,
-            text_filters: Optional[dict[str, Any]] = None,
+            text_filters: dict[str, Any] | None = None,
     ) -> tuple[list[str], list[str]]:
         # elt in recursive call is a new ContentStream object, so we have to check the indirect_reference
         if (elt in stack) or (
@@ -2124,12 +2426,23 @@ class PdfWriter(PdfDocCommon):
         ):
             # to prevent infinite looping
             return [], []  # pragma: no cover
-        try:
-            d = cast(
-                dict[Any, Any],
-                cast(DictionaryObject, elt["/Resources"])["/XObject"],
-            )
-        except KeyError:
+        resources = elt.get("/Resources", NullObject()).get_object()
+        if not isinstance(resources, DictionaryObject):
+            if not is_null_or_none(resources):
+                logger_warning(
+                    "Resources are not a dictionary: %(resources)s",
+                    source=__name__,
+                    resources=resources,
+                )
+            resources = DictionaryObject()
+        d: dict[Any, Any] = resources.get("/XObject", DictionaryObject()).get_object()
+        if not isinstance(d, DictionaryObject):
+            if not is_null_or_none(d):
+                logger_warning(
+                    "XObject resources are not a dictionary: %(x_object)s",
+                    source=__name__,
+                    x_object=d,
+                )
             d = {}
         images = []
         forms = []
@@ -2156,10 +2469,8 @@ class PdfWriter(PdfDocCommon):
                                 if k1 not in ["/Length", "/Filter", "/DecodeParms"]
                             }
                         )
-                        try:
+                        with contextlib.suppress(AttributeError):
                             content.indirect_reference = o.indirect_reference
-                        except AttributeError:  # pragma: no cover
-                            pass
                     stack.append(elt)
 
                     # clean subforms
@@ -2201,8 +2512,13 @@ class PdfWriter(PdfDocCommon):
             to_delete: The type of images to be deleted
                 (default = all images types)
 
+        .. deprecated:: 7.1.0
+            Passing a boolean as ``to_delete`` is deprecated and will be
+            removed in pypdf 8.0.0. Use ``ImageType.ALL`` instead.
+
         """
         if isinstance(to_delete, bool):
+            deprecate_with_replacement("Passing a boolean to remove_images", "ImageType.ALL", "8.0.0")
             to_delete = ImageType.ALL
 
         i = ObjectDeletionFlag.NONE
@@ -2214,7 +2530,7 @@ class PdfWriter(PdfDocCommon):
         for page in self.pages:
             self.remove_objects_from_page(page, i)
 
-    def remove_text(self, font_names: Optional[list[str]] = None) -> None:
+    def remove_text(self, font_names: list[str] | None = None) -> None:
         """
         Remove text from the PDF.
 
@@ -2234,8 +2550,8 @@ class PdfWriter(PdfDocCommon):
                 # Recursively loop through page objects to gather font info
                 def get_font_info(
                     obj: Any,
-                    font_info: Optional[dict[str, Any]] = None,
-                    key: Optional[str] = None
+                    font_info: dict[str, Any] | None = None,
+                    key: str | None = None
                 ) -> dict[str, Any]:
                     if font_info is None:
                         font_info = {}
@@ -2276,7 +2592,7 @@ class PdfWriter(PdfDocCommon):
         page_number: int,
         uri: str,
         rect: RectangleObject,
-        border: Optional[ArrayObject] = None,
+        border: Sequence[Any] | None = None,
     ) -> None:
         """
         Add an URI from a rectangular area to the specified page.
@@ -2293,7 +2609,7 @@ class PdfWriter(PdfDocCommon):
                 drawn if this argument is omitted.
 
         """
-        page_link = self.get_object(self._pages)[PagesAttributes.KIDS][page_number]  # type: ignore
+        page_link = self._get_page_reference(page_number)
         page_ref = cast(dict[str, Any], self.get_object(page_link))
 
         border_arr: BorderArrayType
@@ -2306,7 +2622,8 @@ class PdfWriter(PdfDocCommon):
             border_arr = [NumberObject(2), NumberObject(2), NumberObject(2)]
 
         if isinstance(rect, str):
-            rect = NumberObject(rect)
+            coords = [float(n) for n in rect.strip().strip("[]").split()]
+            rect = RectangleObject(coords)
         elif isinstance(rect, RectangleObject):
             pass
         else:
@@ -2322,21 +2639,21 @@ class PdfWriter(PdfDocCommon):
         lnk = DictionaryObject()
         lnk.update(
             {
-                NameObject(AA.Type): NameObject("/Annot"),
-                NameObject(AA.Subtype): NameObject("/Link"),
-                NameObject(AA.P): page_link,
-                NameObject(AA.Rect): rect,
+                NameObject(AnnotationDictionaryAttributes.Type): NameObject("/Annot"),
+                NameObject(AnnotationDictionaryAttributes.Subtype): NameObject("/Link"),
+                NameObject(AnnotationDictionaryAttributes.P): page_link,
+                NameObject(AnnotationDictionaryAttributes.Rect): rect,
                 NameObject("/H"): NameObject("/I"),
-                NameObject(AA.Border): ArrayObject(border_arr),
+                NameObject(AnnotationDictionaryAttributes.Border): ArrayObject(border_arr),
                 NameObject("/A"): lnk2,
             }
         )
         lnk_ref = self._add_object(lnk)
 
-        if PG.ANNOTS in page_ref:
-            page_ref[PG.ANNOTS].append(lnk_ref)
+        if PageAttributes.ANNOTS in page_ref:
+            page_ref[PageAttributes.ANNOTS].append(lnk_ref)
         else:
-            page_ref[NameObject(PG.ANNOTS)] = ArrayObject([lnk_ref])
+            page_ref[NameObject(PageAttributes.ANNOTS)] = ArrayObject([lnk_ref])
 
     _valid_layouts = (
         "/NoLayout",
@@ -2348,13 +2665,13 @@ class PdfWriter(PdfDocCommon):
         "/TwoPageRight",
     )
 
-    def _get_page_layout(self) -> Optional[LayoutType]:
+    def _get_page_layout(self) -> LayoutType | None:
         try:
-            return cast(LayoutType, self._root_object["/PageLayout"])
+            return cast(LayoutType, self._root_object[CatalogAttributes.PAGE_LAYOUT])
         except KeyError:
             return None
 
-    def _set_page_layout(self, layout: Union[NameObject, LayoutType]) -> None:
+    def _set_page_layout(self, layout: NameObject | LayoutType) -> None:
         """
         Set the page layout.
 
@@ -2383,11 +2700,12 @@ class PdfWriter(PdfDocCommon):
         if not isinstance(layout, NameObject):
             if layout not in self._valid_layouts:
                 logger_warning(
-                    f"Layout should be one of: {'', ''.join(self._valid_layouts)}",
-                    __name__,
+                    "Layout should be one of: %(layouts)s",
+                    source=__name__,
+                    layouts=", ".join(self._valid_layouts),
                 )
             layout = NameObject(layout)
-        self._root_object.update({NameObject("/PageLayout"): layout})
+        self._root_object.update({NameObject(CatalogAttributes.PAGE_LAYOUT): layout})
 
     def set_page_layout(self, layout: LayoutType) -> None:
         """
@@ -2418,7 +2736,7 @@ class PdfWriter(PdfDocCommon):
         self._set_page_layout(layout)
 
     @property
-    def page_layout(self) -> Optional[LayoutType]:
+    def page_layout(self) -> LayoutType | None:
         """
         Page layout property.
 
@@ -2455,14 +2773,14 @@ class PdfWriter(PdfDocCommon):
         "/UseAttachments",
     )
 
-    def _get_page_mode(self) -> Optional[PagemodeType]:
+    def _get_page_mode(self) -> PagemodeType | None:
         try:
-            return cast(PagemodeType, self._root_object["/PageMode"])
+            return cast(PagemodeType, self._root_object[CatalogAttributes.PAGE_MODE])
         except KeyError:
             return None
 
     @property
-    def page_mode(self) -> Optional[PagemodeType]:
+    def page_mode(self) -> PagemodeType | None:
         """
         Page mode property.
 
@@ -2491,14 +2809,16 @@ class PdfWriter(PdfDocCommon):
         else:
             if mode not in self._valid_modes:
                 logger_warning(
-                    f"Mode should be one of: {', '.join(self._valid_modes)}", __name__
+                    "Mode should be one of: %(modes)s",
+                    source=__name__,
+                    modes=", ".join(self._valid_modes),
                 )
             mode_name = NameObject(mode)
-        self._root_object.update({NameObject("/PageMode"): mode_name})
+        self._root_object.update({NameObject(CatalogAttributes.PAGE_MODE): mode_name})
 
     def add_annotation(
         self,
-        page_number: Union[int, PageObject],
+        page_number: int | PageObject,
         annotation: dict[str, Any],
     ) -> DictionaryObject:
         """
@@ -2528,18 +2848,35 @@ class PdfWriter(PdfDocCommon):
             page[NameObject("/Annots")] = ArrayObject()
         assert page.annotations is not None
 
-        # Internal link annotations need the correct object type for the
-        # destination
-        if to_add.get("/Subtype") == "/Link" and "/Dest" in to_add:
-            tmp = cast(dict[Any, Any], to_add[NameObject("/Dest")])
-            dest = Destination(
+        # Resolve pypdf's intermediate internal-link destination.
+        destination = to_add.get("/Dest")
+        if (
+            to_add.get("/Subtype") == "/Link"
+            and isinstance(destination, DictionaryObject)
+            and "target_page_index" in destination
+        ):
+            target_page_reference: IndirectObject | NumberObject
+            target_page_index = cast(int, destination["target_page_index"])
+            fit_type = cast(str, destination["fit"])
+            # Work around the intermediate destination containing native Python
+            # objects instead of PdfObject instances.
+            fit_args = cast(Sequence[Any], dict(destination)["fit_args"])
+
+            if 0 <= target_page_index < len(self.pages):
+                target_page_reference = cast(
+                    IndirectObject,
+                    self.pages[target_page_index].indirect_reference,
+                )
+            else:
+                # Preserve support for referencing a page that may be added
+                # later. See #2450.
+                target_page_reference = NumberObject(target_page_index)
+
+            to_add[NameObject("/Dest")] = Destination(
                 NameObject("/LinkName"),
-                tmp["target_page_index"],
-                Fit(
-                    fit_type=tmp["fit"], fit_args=dict(tmp)["fit_args"]
-                ),  # I have no clue why this dict-hack is necessary
-            )
-            to_add[NameObject("/Dest")] = dest.dest_array
+                target_page_reference,
+                Fit(fit_type=fit_type, fit_args=fit_args),
+            ).dest_array
 
         page.annotations.append(self._add_object(to_add))
 
@@ -2550,7 +2887,7 @@ class PdfWriter(PdfDocCommon):
 
         return to_add
 
-    def clean_page(self, page: Union[PageObject, IndirectObject]) -> PageObject:
+    def clean_page(self, page: PageObject | IndirectObject) -> PageObject:
         """
         Perform some clean up in the page.
         Currently: convert NameObject named destination to TextStringObject
@@ -2577,29 +2914,14 @@ class PdfWriter(PdfDocCommon):
                     act[NameObject("/D")] = TextStringObject(d)
         return page
 
-    def _create_stream(
-        self, fileobj: Union[Path, StrByteType, PdfReader]
-    ) -> tuple[IOBase, Optional[Encryption]]:
+    def _create_stream(self, fileobj: Path | StrByteType) -> IOBase:
         # If the fileobj parameter is a string, assume it is a path
         # and create a file object at that location. If it is a file,
-        # copy the file's contents into a BytesIO stream object; if
-        # it is a PdfReader, copy that reader's stream into a
-        # BytesIO stream.
-        # If fileobj is none of the above types, it is not modified
-        encryption_obj = None
+        # copy the file's contents into a BytesIO stream object.
         stream: IOBase
         if isinstance(fileobj, (str, Path)):
             with FileIO(fileobj, "rb") as f:
                 stream = BytesIO(f.read())
-        elif isinstance(fileobj, PdfReader):
-            if fileobj._encryption:
-                encryption_obj = fileobj._encryption
-            orig_tell = fileobj.stream.tell()
-            fileobj.stream.seek(0)
-            stream = BytesIO(fileobj.stream.read())
-
-            # reset the stream to its original location
-            fileobj.stream.seek(orig_tell)
         elif hasattr(fileobj, "seek") and hasattr(fileobj, "read"):
             fileobj.seek(0)
             filecontent = fileobj.read()
@@ -2611,24 +2933,15 @@ class PdfWriter(PdfDocCommon):
                 "a file object, or an object implementing .seek and .read. "
                 "Passing a PdfReader directly works as well."
             )
-        return stream, encryption_obj
+        return stream
 
     def append(
         self,
-        fileobj: Union[StrByteType, PdfReader, Path],
-        outline_item: Union[
-            str, None, PageRange, tuple[int, int], tuple[int, int, int], list[int]
-        ] = None,
-        pages: Union[
-            None,
-            PageRange,
-            tuple[int, int],
-            tuple[int, int, int],
-            list[int],
-            list[PageObject],
-        ] = None,
+        fileobj: StrByteType | PdfReader | Path,
+        outline_item: str | PageRange | tuple[int, int] | tuple[int, int, int] | list[int] | None = None,
+        pages: PageRange | tuple[int, int] | tuple[int, int, int] | list[int] | list[PageObject] | None = None,
         import_outline: bool = True,
-        excluded_fields: Optional[Union[list[str], tuple[str, ...]]] = None,
+        excluded_fields: list[str] | tuple[str, ...] | None = None,
     ) -> None:
         """
         Identical to the :meth:`merge()<merge>` method, but assumes you want to
@@ -2683,12 +2996,12 @@ class PdfWriter(PdfDocCommon):
 
     def merge(
         self,
-        position: Optional[int],
-        fileobj: Union[Path, StrByteType, PdfReader],
-        outline_item: Optional[str] = None,
-        pages: Optional[Union[PageRangeSpec, list[PageObject]]] = None,
+        position: int | None,
+        fileobj: Path | StrByteType | PdfReader,
+        outline_item: str | None = None,
+        pages: PageRangeSpec | list[PageObject] | None = None,
         import_outline: bool = True,
-        excluded_fields: Optional[Union[list[str], tuple[str, ...]]] = (),
+        excluded_fields: list[str] | tuple[str, ...] | None = (),
     ) -> None:
         """
         Merge the pages from the given file into the output file at the
@@ -2722,7 +3035,7 @@ class PdfWriter(PdfDocCommon):
         if isinstance(fileobj, PdfDocCommon):
             reader = fileobj
         else:
-            stream, _encryption_obj = self._create_stream(fileobj)
+            stream = self._create_stream(fileobj)
             # Create a new PdfReader instance using the stream
             # (either file or BytesIO or StringIO) created above
             reader = PdfReader(stream, strict=False)  # type: ignore[arg-type]
@@ -2743,25 +3056,29 @@ class PdfWriter(PdfDocCommon):
                 '"pages" must be a tuple of (start, stop[, step]) or a list'
             )
 
-        srcpages = {}
+        srcpages: dict[tuple[int, int], PageObject] = {}
         for page in pages:
             if isinstance(page, PageObject):
                 pg = page
             else:
                 pg = reader.pages[page]
             assert pg.indirect_reference is not None
+            source_key = (
+                pg.indirect_reference.idnum,
+                pg.indirect_reference.generation,
+            )
             if position is None:
                 # numbers in the exclude list identifies that the exclusion is
                 # only applicable to 1st level of cloning
-                srcpages[pg.indirect_reference.idnum] = self.add_page(
-                    pg, [*list(excluded_fields), 1, "/B", 1, "/Annots"]  # type: ignore
+                srcpages[source_key] = self.add_page(
+                    pg, [*list(excluded_fields), 1, "/B", 1, "/Annots"]  # type: ignore[list-item]
                 )
             else:
-                srcpages[pg.indirect_reference.idnum] = self.insert_page(
-                    pg, position, [*list(excluded_fields), 1, "/B", 1, "/Annots"]  # type: ignore
+                srcpages[source_key] = self.insert_page(
+                    pg, position, [*list(excluded_fields), 1, "/B", 1, "/Annots"]  # type: ignore[list-item]
                 )
                 position += 1
-            srcpages[pg.indirect_reference.idnum].original_page = pg
+            srcpages[source_key].original_page = pg
 
         reader._named_destinations = (
             reader.named_destinations
@@ -2769,16 +3086,25 @@ class PdfWriter(PdfDocCommon):
 
         arr: Any
 
-        for dest in reader._named_destinations.values():
-            self._merge__process_named_dests(dest=dest, reader=reader, srcpages=srcpages)
+        named_destinations = _NamedDestinationIndex(
+            is_enabled=len(reader._named_destinations) >= _NAMED_DESTINATION_INDEX_MINIMUM
+        )
+        # Keep the destinations added before an error, as adding them one by one did.
+        try:
+            for dest in reader._named_destinations.values():
+                self._merge__process_named_dests(
+                    dest=dest, reader=reader, srcpages=srcpages, named_destinations=named_destinations
+                )
+        finally:
+            named_destinations.flush()
 
         outline_item_typ: TreeObject
         if outline_item is not None:
             outline_item_typ = cast(
                 "TreeObject",
                 self.add_outline_item(
-                    TextStringObject(outline_item),
-                    next(iter(srcpages.values())).indirect_reference,
+                    title=TextStringObject(outline_item),
+                    page_number=next(iter(srcpages.values())).indirect_reference,
                     fit=PAGE_FIT,
                 ).get_object(),
             )
@@ -2786,50 +3112,69 @@ class PdfWriter(PdfDocCommon):
             outline_item_typ = self.get_outline_root()
 
         _ro = reader.root_object
-        if import_outline and CO.OUTLINES in _ro:
+        if import_outline and Core.OUTLINES in _ro:
             outline = self._get_filtered_outline(
-                _ro.get(CO.OUTLINES, None), srcpages, reader
+                node=_ro.get(Core.OUTLINES, None), pages=srcpages, reader=reader
             )
             self._insert_filtered_outline(
                 outline, outline_item_typ, None
             )  # TODO: use before parameter
 
         if "/Annots" not in excluded_fields:
+            parent_fields: dict[tuple[int, int], DictionaryObject] = {}
             for pag in srcpages.values():
                 lst = self._insert_filtered_annotations(
-                    pag.original_page.get("/Annots", []), pag, srcpages, reader
+                    annots=pag.original_page.get("/Annots", []),
+                    page=pag,
+                    pages=srcpages,
+                    reader=reader,
+                    parent_fields=parent_fields,
                 )
                 if len(lst) > 0:
                     pag[NameObject("/Annots")] = lst
                 self.clean_page(pag)
+            self._set_cloned_kids(parent_fields, reader)
 
-        if "/AcroForm" in _ro and not is_null_or_none(_ro["/AcroForm"]):
-            if "/AcroForm" not in self._root_object:
+        acro_form = _ro.get("/AcroForm")
+        if acro_form is not None:
+            acro_form = acro_form.get_object()
+            if not is_null_or_none(acro_form) and not isinstance(acro_form, DictionaryObject):
+                logger_warning(
+                    "AcroForm is not a dictionary: %(acro_form)s",
+                    source=__name__,
+                    acro_form=acro_form,
+                )
+        if isinstance(acro_form, DictionaryObject):
+            writer_acro_form = self._root_object.get("/AcroForm")
+            if writer_acro_form is None or not isinstance(writer_acro_form.get_object(), DictionaryObject):
                 self._root_object[NameObject("/AcroForm")] = self._add_object(
-                    cast(
-                        DictionaryObject,
-                        reader.root_object["/AcroForm"],
-                    ).clone(self, False, ("/Fields",))
+                    acro_form.clone(self, False, ("/Fields",))
                 )
                 arr = ArrayObject()
             else:
-                arr = cast(
-                    ArrayObject,
-                    cast(DictionaryObject, self._root_object["/AcroForm"])["/Fields"],
+                arr = cast(DictionaryObject, writer_acro_form.get_object()).get("/Fields", ArrayObject()).get_object()
+                if not isinstance(arr, ArrayObject):
+                    arr = ArrayObject()
+            fields = acro_form.get("/Fields", ArrayObject()).get_object()
+            if not isinstance(fields, ArrayObject):
+                logger_warning(
+                    "AcroForm /Fields is not an array: %(fields)s",
+                    source=__name__,
+                    fields=fields,
                 )
+                fields = ArrayObject()
             trslat = self._id_translated[id(reader)]
-            try:
-                for f in reader.root_object["/AcroForm"]["/Fields"]:  # type: ignore
-                    try:
-                        ind = IndirectObject(trslat[f.idnum], 0, self)
-                        if ind not in arr:
-                            arr.append(ind)
-                    except KeyError:
-                        # for trslat[] which mean the field has not be copied
-                        # through the page
-                        pass
-            except KeyError:  # for /Acroform or /Fields are not existing
-                arr = self._add_object(ArrayObject())
+            known = {
+                x.idnum for x in arr if isinstance(x, IndirectObject) and x.generation == 0 and x.pdf is self
+            }
+            for f in fields:
+                # trslat only knows the fields which have been copied through the pages
+                if not isinstance(f, IndirectObject):
+                    continue
+                field_key = (f.idnum, f.generation)
+                if field_key in trslat and trslat[field_key] not in known:
+                    known.add(trslat[field_key])
+                    arr.append(IndirectObject(trslat[field_key], 0, self))
             cast(DictionaryObject, self._root_object["/AcroForm"])[
                 NameObject("/Fields")
             ] = arr
@@ -2837,15 +3182,15 @@ class PdfWriter(PdfDocCommon):
         if "/B" not in excluded_fields:
             self.add_filtered_articles("", srcpages, reader)
 
-    def _merge__process_named_dests(self, dest: Any, reader: PdfDocCommon, srcpages: dict[int, PageObject]) -> None:
+    def _merge__process_named_dests(
+        self,
+        dest: Any,
+        reader: PdfDocCommon,
+        srcpages: dict[tuple[int, int], PageObject],
+        named_destinations: _NamedDestinationIndex,
+    ) -> None:
         arr: Any = dest.dest_array
-        if "/Names" in self._root_object and dest["/Title"] in cast(
-            list[Any],
-            cast(
-                DictionaryObject,
-                cast(DictionaryObject, self._root_object["/Names"]).get("/Dests", DictionaryObject()),
-            ).get("/Names", DictionaryObject()),
-        ):
+        if "/Names" in self._root_object and named_destinations.contains(self.get_named_dest_root(), dest["/Title"]):
             # already exists: should not duplicate it
             pass
         elif dest["/Page"] is None or isinstance(dest["/Page"], NullObject):
@@ -2858,56 +3203,88 @@ class PdfWriter(PdfDocCommon):
             except IndexError:
                 return
             assert p.indirect_reference is not None
+            source_key = (
+                p.indirect_reference.idnum,
+                p.indirect_reference.generation,
+            )
             try:
                 arr[NumberObject(0)] = NumberObject(
-                    srcpages[p.indirect_reference.idnum].page_number
+                    srcpages[source_key].page_number
                 )
-                self.add_named_destination_array(dest["/Title"], arr)
+                self._add_named_destination_array_indexed(dest["/Title"], arr, named_destinations)
             except KeyError:
                 pass
-        elif dest["/Page"].indirect_reference.idnum in srcpages:
-            arr[NumberObject(0)] = srcpages[
-                dest["/Page"].indirect_reference.idnum
-            ].indirect_reference
-            self.add_named_destination_array(dest["/Title"], arr)
+        else:
+            page_reference = dest["/Page"].indirect_reference
+            source_key = (page_reference.idnum, page_reference.generation)
+            if source_key in srcpages:
+                arr[NumberObject(0)] = srcpages[source_key].indirect_reference
+                self._add_named_destination_array_indexed(dest["/Title"], arr, named_destinations)
+
+    def _add_named_destination_array_indexed(
+        self, title: Any, destination: Any, named_destinations: _NamedDestinationIndex
+    ) -> None:
+        names = self.get_named_dest_root()
+        if not named_destinations.insert(names, title, destination):
+            self.add_named_destination_array(title, destination)
+            named_destinations.record_insertion(names, title)
 
     def _add_articles_thread(
         self,
-        thread: DictionaryObject,  # thread entry from the reader's array of threads
-        pages: dict[int, PageObject],
+        *,
+        thread: DictionaryObject,
+        pages: dict[tuple[int, int], PageObject],
         reader: PdfReader,
+        traversal_state: _TraversalState,
     ) -> IndirectObject:
         """
         Clone the thread with only the applicable articles.
 
         Args:
-            thread:
-            pages:
-            reader:
+            thread: Thread entry from the reader's array of threads
+            pages: Mapping of object numbers to page objects.
+            reader: The corresponding reader.
+            traversal_state: The current entry count.
 
         Returns:
             The added thread as an indirect reference
 
         """
-        nthread = thread.clone(
+        new_thread = thread.clone(
             self, force_duplicate=True, ignore_fields=("/F",)
         )  # use of clone to keep link between reader and writer
-        self.threads.append(nthread.indirect_reference)
+        self.threads.append(new_thread.indirect_reference)
         first_article = cast("DictionaryObject", thread["/F"])
-        current_article: Optional[DictionaryObject] = first_article
-        new_article: Optional[DictionaryObject] = None
+        current_article: DictionaryObject | None = first_article
+        new_article: DictionaryObject | None = None
+
+        visited: set[int] = set()
+        configuration = get_configuration()
         while current_article is not None:
-            pag = self._get_cloned_page(
-                cast("PageObject", current_article["/P"]), pages, reader
+            article_id = id(current_article)
+            if article_id in visited:
+                raise LimitReachedError("Detected cyclic article structure.")
+            visited.add(article_id)
+            traversal_state.entry_count += 1
+            if traversal_state.entry_count > configuration.articles_maximum_entries:
+                raise LimitReachedError(
+                    f"Maximum article entry limit reached: "
+                    f"{traversal_state.entry_count} > {configuration.articles_maximum_entries}."
+                )
+
+            page = self._get_cloned_page(
+                cast("PageObject", current_article.get("/P", NullObject()).get_object()),
+                pages,
+                reader,
             )
-            if pag is not None:
+            if page is not None:
                 if new_article is None:
                     new_article = cast(
                         "DictionaryObject",
                         self._add_object(DictionaryObject()).get_object(),
                     )
                     new_first = new_article
-                    nthread[NameObject("/F")] = new_article.indirect_reference
+                    new_thread[NameObject("/F")] = new_article.indirect_reference
                 else:
                     new_article2 = cast(
                         "DictionaryObject",
@@ -2919,29 +3296,31 @@ class PdfWriter(PdfDocCommon):
                     )
                     new_article[NameObject("/N")] = new_article2.indirect_reference
                     new_article = new_article2
-                new_article[NameObject("/P")] = pag
-                new_article[NameObject("/T")] = nthread.indirect_reference
+                new_article[NameObject("/P")] = page
+                new_article[NameObject("/T")] = new_thread.indirect_reference
                 new_article[NameObject("/R")] = current_article["/R"]
-                pag_obj = cast("PageObject", pag.get_object())
-                if "/B" not in pag_obj:
-                    pag_obj[NameObject("/B")] = ArrayObject()
-                cast("ArrayObject", pag_obj["/B"]).append(
+                page_object = cast("PageObject", page.get_object())
+                if "/B" not in page_object:
+                    page_object[NameObject("/B")] = ArrayObject()
+                cast("ArrayObject", page_object["/B"]).append(
                     new_article.indirect_reference
                 )
+
             current_article = cast("DictionaryObject", current_article["/N"])
             if current_article == first_article:
-                new_article[NameObject("/N")] = new_first.indirect_reference  # type: ignore
-                new_first[NameObject("/V")] = new_article.indirect_reference  # type: ignore
+                new_article[NameObject("/N")] = new_first.indirect_reference  # type: ignore[index]
+                new_first[NameObject("/V")] = new_article.indirect_reference  # type: ignore[union-attr]
                 current_article = None
-        assert nthread.indirect_reference is not None
-        return nthread.indirect_reference
+
+        assert new_thread.indirect_reference is not None
+        return new_thread.indirect_reference
 
     def add_filtered_articles(
         self,
-        fltr: Union[
-            Pattern[Any], str
-        ],  # thread entry from the reader's array of threads
-        pages: dict[int, PageObject],
+        fltr: (
+            Pattern[Any] | str
+        ),  # thread entry from the reader's array of threads
+        pages: dict[tuple[int, int], PageObject],
         reader: PdfReader,
     ) -> None:
         """
@@ -2955,46 +3334,68 @@ class PdfWriter(PdfDocCommon):
         """
         if isinstance(fltr, str):
             fltr = re.compile(fltr)
-        elif not isinstance(fltr, Pattern):
-            fltr = re.compile("")
-        for p in pages.values():
-            pp = p.original_page
-            for a in pp.get("/B", ()):
-                a_obj = a.get_object()
-                if is_null_or_none(a_obj):
+
+        traversal_state = _TraversalState()
+        for page in pages.values():
+            original_page = page.original_page
+            for article in original_page.get("/B", ()):
+                article_obj = article.get_object()
+                if is_null_or_none(article_obj):
                     continue
-                thr = a_obj.get("/T")
-                if thr is None:
+                thread = article_obj.get("/T")
+                if thread is None:
                     continue
-                thr = thr.get_object()
-                if thr.indirect_reference.idnum not in self._id_translated[
-                    id(reader)
-                ] and fltr.search((thr.get("/I", {})).get("/Title", "")):
-                    self._add_articles_thread(thr, pages, reader)
+                thread = thread.get_object()
+                thread_reference = thread.indirect_reference
+                thread_key = (
+                    thread_reference.idnum,
+                    thread_reference.generation,
+                )
+                if thread_key not in self._id_translated[id(reader)] and fltr.search(
+                    (thread.get("/I", {})).get("/Title", "")
+                ):
+                    self._add_articles_thread(
+                        thread=thread, pages=pages, reader=reader, traversal_state=traversal_state
+                    )
 
     def _get_cloned_page(
         self,
-        page: Union[None, IndirectObject, PageObject, NullObject],
-        pages: dict[int, PageObject],
+        page: IndirectObject | PageObject | NullObject | int | None,
+        pages: dict[tuple[int, int], PageObject],
         reader: PdfReader,
-    ) -> Optional[IndirectObject]:
+    ) -> IndirectObject | None:
         if isinstance(page, NullObject):
             return None
+        if isinstance(page, int):
+            # An explicit destination may reference the target page by its
+            # (zero-based) index in the source document rather than by an
+            # indirect reference; this is what `Link(target_page_index=...)`
+            # produces. Resolve the index through the reader's page list so it
+            # can be remapped like a regular page reference. A destination that
+            # points past the end of the source document is dropped.
+            try:
+                page = reader.pages[page].indirect_reference
+            except IndexError:
+                return None
         if isinstance(page, DictionaryObject) and page.get("/Type", "") == "/Page":
             _i = page.indirect_reference
         elif isinstance(page, IndirectObject):
             _i = page
         try:
-            return pages[_i.idnum].indirect_reference  # type: ignore
+            return pages[(_i.idnum, _i.generation)].indirect_reference  # type: ignore[union-attr]
+        except MemoryError:  # pragma: no cover  # TODO: BLE001
+            raise
         except Exception:
             return None
 
     def _insert_filtered_annotations(
         self,
-        annots: Union[IndirectObject, list[DictionaryObject], None],
+        *,
+        annots: IndirectObject | list[PdfObject] | None,
         page: PageObject,
-        pages: dict[int, PageObject],
+        pages: dict[tuple[int, int], PageObject],
         reader: PdfReader,
+        parent_fields: dict[tuple[int, int], DictionaryObject] | None = None,
     ) -> list[Destination]:
         outlist = ArrayObject()
         if isinstance(annots, IndirectObject):
@@ -3002,17 +3403,38 @@ class PdfWriter(PdfDocCommon):
         if annots is None:
             return outlist
         if not isinstance(annots, list):
-            logger_warning(f"Expected list of annotations, got {annots} of type {annots.__class__.__name__}.", __name__)
+            logger_warning(
+                "Expected list of annotations, got %(annots)s of type %(annots_type)s.",
+                source=__name__,
+                annots=annots,
+                annots_type=annots.__class__.__name__,
+            )
             return outlist
+        configuration = get_configuration()
+        if len(annots) > configuration.annotations_maximum_per_page:
+            raise LimitReachedError(
+                f"Maximum annotations per page exceeded: "
+                f"{len(annots)} > {configuration.annotations_maximum_per_page}."
+            )
         for an in annots:
-            ano = cast("DictionaryObject", an.get_object())
+            ano = an.get_object()
+            if not isinstance(ano, DictionaryObject):
+                # For example a reference to an object which does not exist.
+                continue
+            action = ano.get("/A", NullObject()).get_object()
             if (
-                ano["/Subtype"] != "/Link"  # type: ignore[comparison-overlap]
-                or "/A" not in ano
-                or cast("DictionaryObject", ano["/A"])["/S"] != "/GoTo"  # type: ignore[comparison-overlap]
+                ano.get("/Subtype") != "/Link"
+                or not isinstance(action, DictionaryObject)
+                or action.get("/S") != "/GoTo"
                 or "/Dest" in ano
             ):
-                if "/Dest" not in ano:
+                if (
+                    parent_fields is not None
+                    and ano.get("/Subtype") == "/Widget"
+                    and isinstance(ano.get("/Parent"), IndirectObject)
+                ):
+                    outlist.append(self._clone_widget_annotation(ano, parent_fields))
+                elif "/Dest" not in ano:
                     outlist.append(self._add_object(ano.clone(self)))
                 else:
                     d = ano["/Dest"]
@@ -3021,7 +3443,8 @@ class PdfWriter(PdfDocCommon):
                         if str(d) in self.get_named_dest_root():
                             outlist.append(ano.clone(self).indirect_reference)
                     else:
-                        d = cast("ArrayObject", d)
+                        if not isinstance(d, ArrayObject) or not d:
+                            continue
                         p = self._get_cloned_page(d[0], pages, reader)
                         if p is not None:
                             anc = ano.clone(self, ignore_fields=("/Dest",))
@@ -3036,7 +3459,8 @@ class PdfWriter(PdfDocCommon):
                     if str(d) in self.get_named_dest_root():
                         outlist.append(ano.clone(self).indirect_reference)
                 else:
-                    d = cast("ArrayObject", d)
+                    if not isinstance(d, ArrayObject) or not d:
+                        continue
                     p = self._get_cloned_page(d[0], pages, reader)
                     if p is not None:
                         anc = ano.clone(self, ignore_fields=("/D",))
@@ -3046,56 +3470,147 @@ class PdfWriter(PdfDocCommon):
                         outlist.append(self._add_object(anc))
         return outlist
 
+    def _clone_widget_annotation(
+        self,
+        annotation: DictionaryObject,
+        parent_fields: dict[tuple[int, int], DictionaryObject],
+    ) -> IndirectObject:
+        """
+        Clone a widget annotation and link it to its parent fields.
+
+        Cloning ``/Parent`` directly would also clone the ``/Kids`` of the
+        parent fields, and with them the widgets and pages of sibling fields
+        which are not part of the merge. Instead, the parent fields are cloned
+        without ``/Kids`` and collected in ``parent_fields``, so that their kids
+        can be set by :meth:`_set_cloned_kids` once all annotations are cloned.
+        """
+        clone = annotation.clone(self, ignore_fields=(1, "/Parent"))
+        source, target = annotation, clone
+        while isinstance(source.get("/Parent"), IndirectObject):
+            parent_reference = cast(IndirectObject, source.get("/Parent"))
+            source_parent = parent_reference.get_object()
+            if not isinstance(source_parent, DictionaryObject):
+                break
+            parent = source_parent.clone(self, ignore_fields=(1, "/Kids", 1, "/Parent"))
+            target[NameObject("/Parent")] = parent.indirect_reference
+            parent_key = (parent_reference.idnum, parent_reference.generation)
+            if parent_key in parent_fields:
+                # The ancestors have already been linked.
+                break
+            parent_fields[parent_key] = source_parent
+            source, target = source_parent, parent
+        assert clone.indirect_reference is not None
+        return clone.indirect_reference
+
+    def _set_cloned_kids(
+        self,
+        parent_fields: dict[tuple[int, int], DictionaryObject],
+        reader: PdfReader,
+    ) -> None:
+        """Set the ``/Kids`` of the cloned parent fields to the cloned kids, in their original order."""
+        translated = self._id_translated.get(id(reader), {})
+        for parent_key, source_parent in parent_fields.items():
+            kids = source_parent.get("/Kids", ArrayObject())
+            parent = cast(DictionaryObject, self.get_object(translated[parent_key]))
+            parent[NameObject("/Kids")] = ArrayObject(
+                IndirectObject(translated[(kid.idnum, kid.generation)], 0, self)
+                for kid in cast(ArrayObject, kids)
+                if isinstance(kid, IndirectObject)
+                and (kid.idnum, kid.generation) in translated
+            )
+
     def _get_filtered_outline(
         self,
+        *,
         node: Any,
-        pages: dict[int, PageObject],
+        pages: dict[tuple[int, int], PageObject],
         reader: PdfReader,
+        visited: set[int] | None = None,
+        depth: int = 0,
+        traversal_state: _TraversalState | None = None,
     ) -> list[Destination]:
         """
         Extract outline item entries that are part of the specified page set.
-
-        Args:
-            node:
-            pages:
-            reader:
 
         Returns:
             A list of destination objects.
 
         """
-        new_outline = []
+        if visited is None:
+            visited = set()
+        if traversal_state is None:
+            traversal_state = _TraversalState()
+
+        new_outline: list[Destination] = []
         if node is None:
-            node = NullObject()
+            return new_outline
         node = node.get_object()
         if is_null_or_none(node):
             node = DictionaryObject()
+        if not isinstance(node, DictionaryObject):
+            logger_warning("Outline node is not a dictionary: %(node)s", source=__name__, node=node)
+            return new_outline
+
+        configuration = get_configuration()
+        configuration = get_configuration()
+        if depth > configuration.outline_maximum_depth:
+            raise LimitReachedError(f"Maximum outline depth reached: {depth} > {configuration.outline_maximum_depth}.")
+
         if node.get("/Type", "") == "/Outlines" or "/Title" not in node:
+            node_id = id(node)
+            if node_id in visited:
+                logger_warning("Detected cycle in outlines.", source=__name__)
+                return []
+            visited.add(node_id)
+
             node = node.get("/First", None)
             if node is not None:
                 node = node.get_object()
-                new_outline += self._get_filtered_outline(node, pages, reader)
+                new_outline += self._get_filtered_outline(
+                    node=node, pages=pages, reader=reader,
+                    visited=visited, depth=depth + 1, traversal_state=traversal_state,
+                )
         else:
-            v: Union[None, IndirectObject, NullObject]
-            while node is not None:
+            cloned_page: IndirectObject | NullObject | None
+            while True:
                 node = node.get_object()
-                o = cast("Destination", reader._build_outline_item(node))
-                v = self._get_cloned_page(cast("PageObject", o["/Page"]), pages, reader)
-                if v is None:
-                    v = NullObject()
-                o[NameObject("/Page")] = v
+                if not isinstance(node, DictionaryObject):
+                    logger_warning("Outline node is not a dictionary: %(node)s", source=__name__, node=node)
+                    break
+                node_id = id(node)
+                if node_id in visited:
+                    logger_warning("Detected cycle in outlines.", source=__name__)
+                    break
+                visited.add(node_id)
+
+                traversal_state.entry_count += 1
+                if traversal_state.entry_count > configuration.outline_maximum_entries:
+                    raise LimitReachedError(
+                        f"Maximum outline entry limit reached: "
+                        f"{traversal_state.entry_count} > {configuration.outline_maximum_entries}."
+                    )
+
+                destination = cast("Destination", reader._build_outline_item(node))
+                cloned_page = self._get_cloned_page(cast("PageObject", destination["/Page"]), pages, reader)
+                if cloned_page is None:
+                    cloned_page = NullObject()
+                destination[NameObject("/Page")] = cloned_page
                 if "/First" in node:
-                    o._filtered_children = self._get_filtered_outline(
-                        node["/First"], pages, reader
+                    destination._filtered_children = self._get_filtered_outline(
+                        node=node["/First"], pages=pages, reader=reader,
+                        visited=visited, depth=depth + 1, traversal_state=traversal_state,
                     )
                 else:
-                    o._filtered_children = []
+                    destination._filtered_children = []
                 if (
-                    not isinstance(o["/Page"], NullObject)
-                    or len(o._filtered_children) > 0
+                    not isinstance(cloned_page, NullObject)
+                    or len(destination._filtered_children) > 0
                 ):
-                    new_outline.append(o)
-                node = node.get("/Next", None)
+                    new_outline.append(destination)
+
+                if "/Next" not in node:
+                    break
+                node = node["/Next"]
         return new_outline
 
     def _clone_outline(self, dest: Destination) -> TreeObject:
@@ -3110,18 +3625,17 @@ class PdfWriter(PdfDocCommon):
         # TODO: /SE
         if dest.node is not None:
             n_ol[NameObject("/F")] = NumberObject(dest.node.get("/F", 0))
-            n_ol[NameObject("/C")] = ArrayObject(
-                dest.node.get(
-                    "/C", [FloatObject(0.0), FloatObject(0.0), FloatObject(0.0)]
-                )
-            )
+            color = dest.node.get("/C", NullObject()).get_object()
+            if not isinstance(color, list):
+                color = [FloatObject(0.0), FloatObject(0.0), FloatObject(0.0)]
+            n_ol[NameObject("/C")] = ArrayObject(color)
         return n_ol
 
     def _insert_filtered_outline(
         self,
         outlines: list[Destination],
-        parent: Union[TreeObject, IndirectObject],
-        before: Union[None, TreeObject, IndirectObject] = None,
+        parent: TreeObject | IndirectObject,
+        before: IndirectObject | None = None,
     ) -> None:
         for dest in outlines:
             # TODO: can be improved to keep A and SE entries (ignored for the moment)
@@ -3139,36 +3653,48 @@ class PdfWriter(PdfDocCommon):
 
     def find_outline_item(
         self,
-        outline_item: dict[str, Any],
-        root: Optional[OutlineType] = None,
-    ) -> Optional[list[int]]:
+        outline_item: IndirectObject | str,
+        root: OutlineType | None = None,
+        *,
+        visited: set[int] | None = None,
+    ) -> list[int] | None:
         if root is None:
-            o = self.get_outline_root()
+            outline = self.get_outline_root()
         else:
-            o = cast("TreeObject", root)
+            outline = cast("TreeObject", root)
+        if visited is None:
+            visited = set()
 
-        i = 0
-        while o is not None:
+        index = 0
+        while outline is not None:
             if (
-                o.indirect_reference == outline_item
-                or o.get("/Title", None) == outline_item
+                outline.indirect_reference == outline_item
+                or outline.get("/Title", None) == outline_item
             ):
-                return [i]
-            if "/First" in o:
-                res = self.find_outline_item(
-                    outline_item, cast(OutlineType, o["/First"])
+                return [index]
+
+            outline_id = id(outline)
+            if outline_id in visited:
+                raise LimitReachedError("Detected cyclic outline hierarchy.")
+            visited.add(outline_id)
+
+            if "/First" in outline:
+                result = self.find_outline_item(
+                    outline_item=outline_item,
+                    root=cast(OutlineType, outline["/First"]),
+                    visited=visited,
                 )
-                if res:
-                    return ([i] if "/Title" in o else []) + res
-            if "/Next" in o:
-                i += 1
-                o = cast(TreeObject, o["/Next"])
+                if result:
+                    return ([index] if "/Title" in outline else []) + result
+            if "/Next" in outline:
+                index += 1
+                outline = cast(TreeObject, outline["/Next"])
             else:
                 return None
         raise PyPdfError("This line is theoretically unreachable.")  # pragma: no cover
 
     def reset_translation(
-        self, reader: Union[None, PdfReader, IndirectObject] = None
+        self, reader: PdfReader | IndirectObject | None = None
     ) -> None:
         """
         Reset the translation table between reader and the writer object.
@@ -3185,23 +3711,27 @@ class PdfWriter(PdfDocCommon):
         elif isinstance(reader, PdfReader):
             try:
                 del self._id_translated[id(reader)]
+            except MemoryError:  # pragma: no cover  # TODO: BLE001
+                raise
             except Exception:
                 pass
         elif isinstance(reader, IndirectObject):
             try:
                 del self._id_translated[id(reader.pdf)]
+            except MemoryError:  # pragma: no cover  # TODO: BLE001
+                raise
             except Exception:
                 pass
         else:
-            raise Exception("invalid parameter {reader}")
+            raise TypeError(f"Invalid parameter {reader}")
 
     def set_page_label(
         self,
         page_index_from: int,
         page_index_to: int,
-        style: Optional[PageLabelStyle] = None,
-        prefix: Optional[str] = None,
-        start: Optional[int] = 0,
+        style: PageLabelStyle | None = None,
+        prefix: str | None = None,
+        start: int | None = 0,
     ) -> None:
         """
         Set a page label to a range of pages.
@@ -3233,6 +3763,10 @@ class PdfWriter(PdfDocCommon):
         """
         if style is None and prefix is None:
             raise ValueError("At least one of style and prefix must be given")
+        if style is not None and style not in tuple(PageLabelStyle):
+            raise ValueError(
+                f"style must be one of: {', '.join(PageLabelStyle)}, got {style!r}"
+            )
         if page_index_from < 0:
             raise ValueError("page_index_from must be greater or equal than 0")
         if page_index_to < page_index_from:
@@ -3250,9 +3784,9 @@ class PdfWriter(PdfDocCommon):
         self,
         page_index_from: int,
         page_index_to: int,
-        style: Optional[PageLabelStyle] = None,
-        prefix: Optional[str] = None,
-        start: Optional[int] = 0,
+        style: PageLabelStyle | None = None,
+        prefix: str | None = None,
+        start: int | None = 0,
     ) -> None:
         """
         Set a page label to a range of pages.
@@ -3287,20 +3821,19 @@ class PdfWriter(PdfDocCommon):
             new_page_label[NameObject("/S")] = NameObject(style)
         if prefix is not None:
             new_page_label[NameObject("/P")] = TextStringObject(prefix)
-        if start != 0:
+        if start is not None and start != 0:
             new_page_label[NameObject("/St")] = NumberObject(start)
 
-        if NameObject(CatalogDictionary.PAGE_LABELS) not in self._root_object:
+        page_labels_key = NameObject(CatalogAttributes.PAGE_LABELS)
+        page_labels = cast(DictionaryObject, self._root_object.get(page_labels_key, TreeObject()).get_object())
+        if "/Nums" in page_labels:
+            nums = cast(ArrayObject, page_labels["/Nums"])
+        else:
             nums = ArrayObject()
-            nums_insert(NumberObject(0), default_page_label, nums)
-            page_labels = TreeObject()
-            page_labels[NameObject("/Nums")] = nums
-            self._root_object[NameObject(CatalogDictionary.PAGE_LABELS)] = page_labels
-
-        page_labels = cast(
-            TreeObject, self._root_object[NameObject(CatalogDictionary.PAGE_LABELS)]
-        )
-        nums = cast(ArrayObject, page_labels[NameObject("/Nums")])
+            if "/Kids" in page_labels:
+                _collect_page_label_nums(page_labels, nums)
+            if not nums:
+                nums_insert(NumberObject(0), default_page_label, nums)
 
         nums_insert(NumberObject(page_index_from), new_page_label, nums)
         nums_clear_range(NumberObject(page_index_from), page_index_to, nums)
@@ -3308,42 +3841,18 @@ class PdfWriter(PdfDocCommon):
         if next_label_pos != page_index_to + 1 and page_index_to + 1 < len(self.pages):
             nums_insert(NumberObject(page_index_to + 1), default_page_label, nums)
 
+        page_labels.pop(NameObject("/Kids"), None)
         page_labels[NameObject("/Nums")] = nums
-        self._root_object[NameObject(CatalogDictionary.PAGE_LABELS)] = page_labels
+        self._root_object[page_labels_key] = page_labels
 
-    def _repr_mimebundle_(
-        self,
-        include: Union[None, Iterable[str]] = None,
-        exclude: Union[None, Iterable[str]] = None,
-    ) -> dict[str, Any]:
-        """
-        Integration into Jupyter Notebooks.
-
-        This method returns a dictionary that maps a mime-type to its
-        representation.
-
-        .. seealso::
-
-           https://ipython.readthedocs.io/en/stable/config/integrating.html
-        """
+    def _get_pdf_bytes(self) -> bytes:
+        """Write the document into memory and return its bytes."""
         pdf_data = BytesIO()
         self.write(pdf_data)
-        data = {
-            "application/pdf": pdf_data,
-        }
-
-        if include is not None:
-            # Filter representations based on include list
-            data = {k: v for k, v in data.items() if k in include}
-
-        if exclude is not None:
-            # Remove representations based on exclude list
-            data = {k: v for k, v in data.items() if k not in exclude}
-
-        return data
+        return pdf_data.getvalue()
 
 
-def _pdf_objectify(obj: Union[dict[str, Any], str, float, list[Any]]) -> PdfObject:
+def _pdf_objectify(obj: dict[str, Any] | str | float | list[Any]) -> PdfObject:
     if isinstance(obj, PdfObject):
         return obj
     if isinstance(obj, dict):
@@ -3365,9 +3874,9 @@ def _pdf_objectify(obj: Union[dict[str, Any], str, float, list[Any]]) -> PdfObje
 
 
 def _create_outline_item(
-    action_ref: Union[None, IndirectObject],
+    action_ref: IndirectObject | None,
     title: str,
-    color: Union[tuple[float, float, float], str, None],
+    color: tuple[float, float, float] | str | None,
     italic: bool,
     bold: bool,
 ) -> TreeObject:

@@ -27,8 +27,10 @@
 
 import logging
 from io import BytesIO
-from typing import IO
+from math import ceil
+from typing import IO, Any
 
+from .._configuration import get_configuration
 from .._utils import (
     WHITESPACES,
     WHITESPACES_AS_BYTES,
@@ -37,7 +39,9 @@ from .._utils import (
     logger_warning,
     read_non_whitespace,
 )
-from ..errors import PdfReadError
+from ..errors import LimitReachedError, PdfReadError, PdfStreamError
+from ._data_structures import ContentStream, DictionaryObject, read_object
+from ._utils import StreamParsingBudget
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +53,7 @@ BUFFER_SIZE = 8192
 def _check_end_image_marker(stream: StreamType) -> bool:
     ei_tok = read_non_whitespace(stream)
     ei_tok += stream.read(2)
-    stream.seek(-3, 1)
+    stream.seek(-len(ei_tok), 1)
     return ei_tok[:2] == b"EI" and (ei_tok[2:3] == b"" or ei_tok[2:3] in WHITESPACES)
 
 
@@ -61,9 +65,9 @@ def extract_inline__ascii_hex_decode(stream: StreamType) -> bytes:
     data_out = bytearray()
     # Read data until delimiter > and EI as backup.
     while True:
-        data_buffered = read_non_whitespace(stream) + stream.read(BUFFER_SIZE)
-        if not data_buffered:
-            raise PdfReadError("Unexpected end of stream")
+        data_buffered = read_non_whitespace(stream) + (read_bytes := stream.read(BUFFER_SIZE))
+        if not data_buffered or not read_bytes:
+            raise PdfReadError("Unexpected end of stream.")
         pos_tok = data_buffered.find(b">")
         if pos_tok >= 0:  # found >
             data_out += data_buffered[: pos_tok + 1]
@@ -81,13 +85,13 @@ def extract_inline__ascii_hex_decode(stream: StreamType) -> bytes:
             break
         if len(data_buffered) == 2:
             data_out += data_buffered
-            raise PdfReadError("Unexpected end of stream")
+            raise PdfReadError("Unexpected end of stream.")
         # Neither > nor EI found
         data_out += data_buffered[:-2]
         stream.seek(-2, 1)
 
     if not _check_end_image_marker(stream):
-        raise PdfReadError("EI stream not found")
+        raise PdfReadError("EI stream not found.")
     return bytes(data_out)
 
 
@@ -99,9 +103,9 @@ def extract_inline__ascii85_decode(stream: StreamType) -> bytes:
     data_out = bytearray()
     # Read data until delimiter ~>
     while True:
-        data_buffered = read_non_whitespace(stream) + stream.read(BUFFER_SIZE)
-        if not data_buffered:
-            raise PdfReadError("Unexpected end of stream")
+        data_buffered = read_non_whitespace(stream) + (read_bytes := stream.read(BUFFER_SIZE))
+        if not data_buffered or not read_bytes:
+            raise PdfReadError("Unexpected end of stream.")
         pos_tok = data_buffered.find(b"~>")
         if pos_tok >= 0:  # found!
             data_out += data_buffered[: pos_tok + 2]
@@ -109,14 +113,14 @@ def extract_inline__ascii85_decode(stream: StreamType) -> bytes:
             break
         if len(data_buffered) == 2:  # end of buffer
             data_out += data_buffered
-            raise PdfReadError("Unexpected end of stream")
+            raise PdfReadError("Unexpected end of stream.")
         data_out += data_buffered[
             :-2
         ]  # back by one char in case of in the middle of ~>
         stream.seek(-2, 1)
 
     if not _check_end_image_marker(stream):
-        raise PdfReadError("EI stream not found")
+        raise PdfReadError("EI stream not found.")
     return bytes(data_out)
 
 
@@ -130,7 +134,7 @@ def extract_inline__run_length_decode(stream: StreamType) -> bytes:
     while True:
         data_buffered = stream.read(BUFFER_SIZE)
         if not data_buffered:
-            raise PdfReadError("Unexpected end of stream")
+            raise PdfReadError("Unexpected end of stream.")
         pos_tok = data_buffered.find(b"\x80")
         if pos_tok >= 0:  # found
             # Ideally, we could just use plain run-length decoding here, where 80_16 = 128_10
@@ -146,7 +150,7 @@ def extract_inline__run_length_decode(stream: StreamType) -> bytes:
                 data_out += data_buffered[: pos_tok + 1]
                 stream.seek(-len(data_buffered) + pos_tok + 1, 1)
             else:
-                logger_warning("Early EOD in RunLengthDecode of inline image, using fallback.", __name__)
+                logger_warning("Early EOD in RunLengthDecode of inline image, using fallback.", source=__name__)
                 ei_marker = data_buffered.find(b"EI")
                 if ei_marker > 0:
                     data_out += data_buffered[: ei_marker]
@@ -155,7 +159,7 @@ def extract_inline__run_length_decode(stream: StreamType) -> bytes:
         data_out += data_buffered
 
     if not _check_end_image_marker(stream):
-        raise PdfReadError("EI stream not found")
+        raise PdfReadError("EI stream not found.")
     return bytes(data_out)
 
 
@@ -169,7 +173,7 @@ def extract_inline__dct_decode(stream: BinaryStreamType) -> bytes:
         # If the object is in non-blocking mode and no bytes are available, `None` is returned.
         _result = stream.read(length)
         if _result is None or len(_result) != length:
-            raise PdfReadError("Unexpected end of stream")
+            raise PdfReadError("Unexpected end of stream.")
         return _result
 
     data_out = bytearray()
@@ -202,8 +206,49 @@ def extract_inline__dct_decode(stream: BinaryStreamType) -> bytes:
             data_out += read(sz - 2)
 
     if not _check_end_image_marker(stream):
-        raise PdfReadError("EI stream not found")
+        raise PdfReadError("EI stream not found.")
     return bytes(data_out)
+
+
+def _is_preceded_by_whitespace(stream_out: BytesIO, position: int) -> bool:
+    """
+    Check whether the byte in front of `position` is a whitespace.
+
+    Returns:
+        Whether the preceding byte is whitespace. If no preceding byte exists,
+        returns ``False`` because the ``EI`` marker is at the beginning of the
+        image data and is therefore not delimited by anything.
+    """
+    if position <= 0:
+        return False
+    saved_position = stream_out.tell()
+    # Avoid exporting the BytesIO buffer: PyPy may keep the view alive,
+    # preventing later writes from resizing the output stream.
+    stream_out.seek(position - 1)
+    is_whitespace = stream_out.read(1) in WHITESPACES
+    stream_out.seek(saved_position)
+    return is_whitespace
+
+
+def _is_followed_by_closing_operator(stream: StreamType, first_byte: bytes) -> bool:
+    """
+    Check whether `first_byte` starts an exact `Q` or `EMC` operator.
+
+    `first_byte` has already been consumed from the stream, which is restored to its
+    current position afterwards. Looking at this byte alone is not sufficient, as
+    binary image data can easily be mistaken for one of these operators.
+    """
+    position = stream.tell()
+    if first_byte == b"Q":
+        suffix = stream.read(1)
+        is_closing_operator = suffix == b"" or suffix in WHITESPACES
+    elif first_byte == b"E":
+        suffix = stream.read(3)
+        is_closing_operator = suffix[:2] == b"MC" and (suffix[2:3] == b"" or suffix[2:3] in WHITESPACES)
+    else:
+        is_closing_operator = False
+    stream.seek(position, 0)
+    return is_closing_operator
 
 
 def extract_inline_default(stream: StreamType) -> bytes:
@@ -213,7 +258,7 @@ def extract_inline_default(stream: StreamType) -> bytes:
     while True:
         data_buffered = stream.read(BUFFER_SIZE)
         if not data_buffered:
-            raise PdfReadError("Unexpected end of stream")
+            raise PdfReadError("Unexpected end of stream.")
         pos_ei = data_buffered.find(
             b"E"
         )  # We can not look straight for "EI" because it may not have been loaded in the buffer
@@ -233,15 +278,24 @@ def extract_inline_default(stream: StreamType) -> bytes:
                 stream.seek(saved_pos, 0)
                 continue
             tok3 = stream.read(1)  # possible space after "EI"
+            if tok3 == b"":
+                # The `EI` marker is at the very end of the stream. There can be
+                # no trailing binary data, so this is unambiguously the end of the
+                # inline image (#3468).
+                stream.seek(saved_pos - 1, 0)
+                stream_out.truncate(sav_pos_ei)
+                break
             if tok3 not in WHITESPACES:
                 stream.seek(saved_pos, 0)
                 continue
             while tok3 in WHITESPACES:
                 tok3 = stream.read(1)
-            if data_buffered[pos_ei - 1 : pos_ei] not in WHITESPACES and tok3 not in {
-                b"Q",
-                b"E",
-            }:  # for Q or EMC
+            # The `EI` marker should be delimited by whitespace on both sides. Preserve the
+            # legacy tolerance for a missing leading delimiter only when it is followed by an
+            # exact closing operator, as binary image data would match otherwise.
+            if not _is_preceded_by_whitespace(stream_out, sav_pos_ei) and not _is_followed_by_closing_operator(
+                stream, tok3
+            ):
                 stream.seek(saved_pos, 0)
                 continue
             if is_followed_by_binary_data(stream):
@@ -313,3 +367,174 @@ def is_followed_by_binary_data(stream: IO[bytes], length: int = 10) -> bool:
         # especially after an inline image.
         return True
     return False
+
+
+def _read_settings_dictionary(
+        *,
+        content_stream: ContentStream,
+        stream: StreamType,
+        parsing_budget: StreamParsingBudget,
+        remaining_count: int | None
+) -> DictionaryObject:
+    settings = DictionaryObject()
+
+    while True:
+        tok = read_non_whitespace(stream)
+        if not tok:
+            raise PdfReadError("Unexpected end of stream.")
+        stream.seek(-1, 1)
+        if tok == b"I":
+            # "ID" - begin of image data
+            break
+        remaining_count = ContentStream._check_limits(
+            remaining_elements=remaining_count, parsing_budget=parsing_budget, token_decrement=2
+        )
+
+        key = read_object(stream, content_stream.pdf, parsing_budget=parsing_budget)
+        _ = read_non_whitespace(stream)
+        stream.seek(-1, 1)
+        value = read_object(stream, content_stream.pdf, parsing_budget=parsing_budget)
+        settings[key] = value
+
+    return settings
+
+
+def extract_inline__not_set(
+        *,
+        content_stream: ContentStream,
+        saved_position: int,
+        settings: DictionaryObject,
+        stream: StreamType
+) -> bytes:
+    color_space = settings.get("/CS", "")
+    if isinstance(color_space, list):
+        color_space = color_space[0] if color_space else ""
+    if not isinstance(color_space, str):
+        color_space = ""
+
+    if "RGB" in color_space:
+        bytes_per_pixel: float = 3
+    elif "CMYK" in color_space:
+        bytes_per_pixel = 4
+    else:
+        bits_per_pixel = settings.get(
+            "/BPC",
+            8 if color_space in {"/I", "/G", "/Indexed", "/DeviceGray"} else -1,
+        )
+        if isinstance(bits_per_pixel, (int, float)) and bits_per_pixel > 0:
+            bytes_per_pixel = bits_per_pixel / 8.0
+        else:
+            data = extract_inline_default(stream)
+
+            # Move to the `EI` if possible.
+            _ei = read_non_whitespace(stream)
+            stream.seek(-1, 1)
+
+            return data
+
+    width = settings.get("/W")
+    height = settings.get("/H")
+    if not isinstance(width, int) or not isinstance(height, int) or not bytes_per_pixel:
+        sample_length = -1
+    else:
+        sample_length = ceil(width * bytes_per_pixel) * height
+    remaining_bytes = len(content_stream._data) - saved_position
+    if sample_length > get_configuration().image_maximum_buffer_size:
+        # TODO: Replace by general inline image limit and employ everywhere.
+        raise LimitReachedError("Requested image size exceeds total limit.")
+
+    if 0 < sample_length < remaining_bytes:
+        data = stream.read(sample_length)
+    else:
+        # Without usable dimensions the raw sample length is unknown;
+        # fall back to scanning for the `EI` marker.
+        data = extract_inline_default(stream)
+
+    # Move to the `EI` if possible.
+    _ei = read_non_whitespace(stream)
+    stream.seek(-1, 1)
+
+    return data
+
+
+def _handle_filters(
+        *,
+        filters: Any,
+        stream: StreamType,
+        settings: DictionaryObject,
+        content_stream: ContentStream,
+        saved_position: int
+) -> bytes:
+    filter_to_use = filters
+    if isinstance(filters, list):
+        filter_to_use = filter_to_use[0] if filter_to_use else "not set"
+    if not isinstance(filter_to_use, str):
+        # A valid filter is a name or an array of names; anything else
+        # cannot match the abbreviations below, so treat it as unfiltered.
+        filter_to_use = "not set"
+
+    if "AHx" in filter_to_use or "ASCIIHexDecode" in filter_to_use:
+        return extract_inline__ascii_hex_decode(stream)
+    if "A85" in filter_to_use or "ASCII85Decode" in filter_to_use:
+        return extract_inline__ascii85_decode(stream)
+    if "RL" in filter_to_use or "RunLengthDecode" in filter_to_use:
+        return extract_inline__run_length_decode(stream)
+    if "DCT" in filter_to_use or "DCTDecode" in filter_to_use:
+        return extract_inline__dct_decode(stream)
+    if filter_to_use == "not set":
+        return extract_inline__not_set(
+            settings=settings, stream=stream, content_stream=content_stream, saved_position=saved_position
+        )
+    return extract_inline_default(stream)
+
+
+def read_inline_image(
+        *,
+        content_stream: ContentStream,
+        stream: StreamType,
+        parsing_budget: StreamParsingBudget
+) -> dict[str, DictionaryObject | bytes]:
+    """Begin reading the inline image just after the "BI" - begin image."""
+    remaining_count: int | None = get_configuration().dictionary_maximum_element_count
+
+    # First read the dictionary of settings.
+    settings = _read_settings_dictionary(
+        content_stream=content_stream, stream=stream, parsing_budget=parsing_budget, remaining_count=remaining_count
+    )
+
+    # We are at the beginning of ID now.
+    read = stream.read(3)
+    assert read[:2] == b"ID"
+
+    filters = settings.get("/F", settings.get("/Filter", "not set"))
+    saved_position = stream.tell()
+
+    data = _handle_filters(
+        filters=filters, stream=stream, settings=settings, content_stream=content_stream, saved_position=saved_position
+    )
+
+    ei = stream.read(3)
+    # An `EI` at the very end of the stream yields only two bytes; rewinding
+    # unconditionally would step back into the marker (#3468).
+    if len(ei) == 3:
+        stream.seek(-1, 1)
+    ei_trailing = ei[2:3]
+    if ei[:2] != b"EI" or (ei_trailing != b"" and ei_trailing not in WHITESPACES):
+        # Deal with wrong/missing `EI` tags. Example: Wrong dimensions.
+        stream.seek(saved_position, 0)
+        data = extract_inline_default(stream)
+        ei = stream.read(3)
+        if len(ei) == 3:
+            stream.seek(-1, 1)
+        ei_trailing = ei[2:3]
+        if ei[:2] != b"EI" or (
+            ei_trailing != b"" and ei_trailing not in WHITESPACES
+        ):  # pragma: no cover
+            # Check the same condition again. This should never fail as
+            # edge cases are covered by `extract_inline_default` above,
+            # but check this to make sure that we are behind the `EI` afterwards.
+            raise PdfStreamError(
+                f"Could not extract inline image, even using fallback. Expected 'EI', got {ei!r}"
+            )
+
+    return {"settings": settings, "data": data}

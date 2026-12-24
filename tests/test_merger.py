@@ -5,8 +5,9 @@ from pathlib import Path
 import pytest
 
 import pypdf
-from pypdf import PdfReader, PdfWriter
-from pypdf.generic import ArrayObject, Destination, DictionaryObject, Fit, NameObject, NullObject
+from pypdf import PdfReader, PdfWriter, apply_configuration
+from pypdf.errors import LimitReachedError
+from pypdf.generic import ArrayObject, Destination, DictionaryObject, Fit, NameObject, NullObject, TextStringObject
 
 from . import RESOURCE_ROOT, get_data_from_url
 from .test_encryption import HAS_AES
@@ -48,69 +49,81 @@ def merger_operate(merger):
     # to force to build outlines and ensure the add_outline_item is
     # at end of the list
     merger.write(BytesIO())
-    outline_item = merger.add_outline_item("An outline item", 0)
+    outline_item = merger.add_outline_item(title="An outline item", page_number=0)
     oi2 = merger.add_outline_item(
-        "deeper", 0, parent=outline_item, italic=True, bold=True
+        title="deeper", page_number=0, parent=outline_item, italic=True, bold=True
     )
     merger.add_outline_item(
-        "Let's see", 2, oi2, (255, 255, 0), True, True, Fit.fit_box_vertically(left=12)
+        title="Let's see",
+        page_number=2,
+        parent=oi2,
+        color=(255, 255, 0),
+        bold=True,
+        italic=True,
+        fit=Fit.fit_box_vertically(left=12),
     )
     merger.add_outline_item(
-        "The XYZ fit",
-        0,
-        outline_item,
-        (255, 0, 15),
-        True,
-        True,
-        Fit.xyz(left=10, top=20, zoom=3),
+        title="The XYZ fit",
+        page_number=0,
+        parent=outline_item,
+        color=(255, 0, 15),
+        bold=True,
+        italic=True,
+        fit=Fit.xyz(left=10, top=20, zoom=3),
     )
     merger.add_outline_item(
-        "The FitH fit",
-        0,
-        outline_item,
-        (255, 0, 15),
-        True,
-        True,
-        Fit.fit_horizontally(top=10),
+        title="The FitH fit",
+        page_number=0,
+        parent=outline_item,
+        color=(255, 0, 15),
+        bold=True,
+        italic=True,
+        fit=Fit.fit_horizontally(top=10),
     )
     merger.add_outline_item(
-        "The FitV fit",
-        0,
-        outline_item,
-        (255, 0, 15),
-        True,
-        True,
-        Fit.fit_vertically(left=10),
+        title="The FitV fit",
+        page_number=0,
+        parent=outline_item,
+        color=(255, 0, 15),
+        bold=True,
+        italic=True,
+        fit=Fit.fit_vertically(left=10),
     )
     merger.add_outline_item(
-        "The FitR fit",
-        0,
-        outline_item,
-        (255, 0, 15),
-        True,
-        True,
-        Fit.fit_rectangle(left=10, bottom=20, right=30, top=40),
+        title="The FitR fit",
+        page_number=0,
+        parent=outline_item,
+        color=(255, 0, 15),
+        bold=True,
+        italic=True,
+        fit=Fit.fit_rectangle(left=10, bottom=20, right=30, top=40),
     )
     merger.add_outline_item(
-        "The FitB fit", 0, outline_item, (255, 0, 15), True, True, Fit.fit_box()
+        title="The FitB fit",
+        page_number=0,
+        parent=outline_item,
+        color=(255, 0, 15),
+        bold=True,
+        italic=True,
+        fit=Fit.fit_box(),
     )
     merger.add_outline_item(
-        "The FitBH fit",
-        0,
-        outline_item,
-        (255, 0, 15),
-        True,
-        True,
-        Fit.fit_box_horizontally(top=10),
+        title="The FitBH fit",
+        page_number=0,
+        parent=outline_item,
+        color=(255, 0, 15),
+        bold=True,
+        italic=True,
+        fit=Fit.fit_box_horizontally(top=10),
     )
     merger.add_outline_item(
-        "The FitBV fit",
-        0,
-        outline_item,
-        (255, 0, 15),
-        True,
-        True,
-        Fit.fit_box_vertically(left=10),
+        title="The FitBV fit",
+        page_number=0,
+        parent=outline_item,
+        color=(255, 0, 15),
+        bold=True,
+        italic=True,
+        fit=Fit.fit_box_vertically(left=10),
     )
 
     found_oi = merger.find_outline_item("nothing here")
@@ -212,7 +225,7 @@ def test_merge_write_closed_fh_with_writer(pdf_file_path):
     merger.add_metadata({"author": "Martin Thoma"})
     merger.set_page_layout("/SinglePage")
     merger.page_mode = "/UseNone"
-    merger.add_outline_item("An outline item", 0)
+    merger.add_outline_item(title="An outline item", page_number=0)
 
 
 @pytest.mark.enable_socket
@@ -383,13 +396,13 @@ def test_iss1344_with_writer(caplog):
 def test_articles_with_writer(caplog):
     url = "https://github.com/user-attachments/files/18381699/tika-924666.pdf"
     name = "924666.pdf"
-    m = PdfWriter()
-    m.append(PdfReader(BytesIO(get_data_from_url(url=url, name=name))), (2, 10))
-    b = BytesIO()
-    m.write(b)
-    r = PdfReader(b)
-    assert len(r.threads) == 4
-    assert r.threads[0].get_object()["/F"]["/P"] == r.pages[0]
+    writer = PdfWriter()
+    writer.append(PdfReader(BytesIO(get_data_from_url(url=url, name=name))), (2, 10))
+    buf = BytesIO()
+    writer.write(buf)
+    reader = PdfReader(buf)
+    assert len(reader.threads) == 4
+    assert reader.threads[0].get_object()["/F"]["/P"] == reader.pages[0]
 
 
 @pytest.mark.skipif(not HAS_AES, reason="No AES implementation")
@@ -534,3 +547,149 @@ def test_merge__null_destination():
 
     writer.merge(position=1, fileobj=data)
     assert writer.pages[0].annotations is None
+
+
+def test_merge_annotation_without_subtype():
+    """Regression test for #3356."""
+    src = PdfWriter()
+    src.add_blank_page(width=612, height=792)
+    annot = DictionaryObject()
+    src.pages[0][NameObject("/Annots")] = ArrayObject([src._add_object(annot)])
+
+    source = BytesIO()
+    src.write(source)
+    source.seek(0)
+
+    writer = PdfWriter()
+    writer.append(PdfReader(source), import_outline=False)
+
+    merged = BytesIO()
+    writer.write(merged)
+    merged.seek(0)
+
+    reread = PdfReader(merged)
+    merged_annot = reread.pages[0]["/Annots"][0].get_object()
+    assert "/Subtype" not in merged_annot
+
+
+@pytest.mark.enable_socket
+def test_append_page_with_non_terminal_fields():
+    """
+    This test is a regression test for issue #3736.
+    Appending a single page must not pull in the other pages through fields
+    sharing a non-terminal parent field.
+    """
+    reader = PdfReader(BytesIO(get_data_from_url(name="issue-3736.pdf")))
+    writer = PdfWriter()
+    writer.append(reader, pages=[0])
+
+    output = BytesIO()
+    writer.write(output)
+    output.seek(0)
+
+    # Only the appended page and its page tree may be written.
+    page_types = [
+        obj.get("/Type")
+        for obj in writer._objects
+        if isinstance(obj, DictionaryObject)
+    ]
+    assert page_types.count("/Page") == 1
+    assert page_types.count("/Pages") == 1
+
+    result = PdfReader(output)
+    assert len(result.pages) == 1
+    assert list(result.get_fields()) == [
+        "common", "common.Text1", "common.Text2", "common.Button1"
+    ]
+    page_reference = result.pages[0].indirect_reference
+    for annotation in result.pages[0]["/Annots"]:
+        assert annotation.get_object().raw_get("/P") == page_reference
+
+    # Appending the whole document keeps all fields in their original order.
+    writer = PdfWriter()
+    writer.append(reader)
+    assert list(writer.get_fields()) == list(reader.get_fields())
+
+
+def test_merge_widget_with_non_dictionary_parent():
+    """
+    A ``/Widget`` whose ``/Parent`` does not resolve to a dictionary must not
+    abort the merge. The malformed reference is dropped and the widget itself
+    is still carried over.
+    """
+    input_writer = PdfWriter()
+    input_writer.add_blank_page(width=612, height=792)
+    annotation = DictionaryObject()
+    annotation[NameObject("/Subtype")] = NameObject("/Widget")
+    # An indirect reference to something that is not a dictionary.
+    annotation[NameObject("/Parent")] = input_writer._add_object(NullObject())
+    input_writer.pages[0][NameObject("/Annots")] = ArrayObject([input_writer._add_object(annotation)])
+
+    input_pdf = BytesIO()
+    input_writer.write(input_pdf)
+    input_pdf.seek(0)
+
+    writer = PdfWriter()
+    writer.append(PdfReader(input_pdf), import_outline=False)
+
+    merged = BytesIO()
+    writer.write(merged)
+    merged.seek(0)
+
+    reader = PdfReader(merged)
+    assert len(reader.pages) == 1
+    merged_annotation = reader.pages[0]["/Annots"][0].get_object()
+    assert merged_annotation["/Subtype"] == "/Widget"
+    assert "/Parent" not in merged_annotation
+
+
+def test_merge_widget_with_cyclic_parent_chain():
+    """
+    A ``/Parent`` chain that loops back on itself must not hang the merge.
+    Every field in the loop is cloned once and keeps its ``/Parent`` and ``/Kids``.
+    """
+    input_writer = PdfWriter()
+    input_writer.add_blank_page(width=612, height=792)
+    first_field = DictionaryObject({NameObject("/T"): TextStringObject("first")})
+    second_field = DictionaryObject({NameObject("/T"): TextStringObject("second")})
+    first_reference = input_writer._add_object(first_field)
+    second_reference = input_writer._add_object(second_field)
+    widget = DictionaryObject({
+        NameObject("/Subtype"): NameObject("/Widget"),
+        NameObject("/Parent"): first_reference,
+    })
+    widget_reference = input_writer._add_object(widget)
+    first_field[NameObject("/Parent")] = second_reference
+    first_field[NameObject("/Kids")] = ArrayObject([widget_reference])
+    second_field[NameObject("/Parent")] = first_reference
+    second_field[NameObject("/Kids")] = ArrayObject([first_reference])
+    input_writer.pages[0][NameObject("/Annots")] = ArrayObject([widget_reference])
+
+    input_pdf = BytesIO()
+    input_writer.write(input_pdf)
+    input_pdf.seek(0)
+
+    writer = PdfWriter()
+    writer.append(PdfReader(input_pdf), import_outline=False)
+
+    merged_widget = writer.pages[0]["/Annots"][0].get_object()
+    merged_first = merged_widget["/Parent"].get_object()
+    merged_second = merged_first["/Parent"].get_object()
+    assert merged_first["/T"] == "first"
+    assert merged_second["/T"] == "second"
+    assert merged_second.raw_get("/Parent") == merged_widget.raw_get("/Parent")
+    assert merged_first["/Kids"] == [merged_widget.indirect_reference]
+    assert merged_second["/Kids"] == [merged_widget.raw_get("/Parent")]
+    fields = [obj for obj in writer._objects if isinstance(obj, DictionaryObject) and "/T" in obj]
+    assert len(fields) == 2
+
+
+@pytest.mark.enable_socket
+def test_add_articles_thread__limit(caplog):
+    url = "https://github.com/user-attachments/files/18381699/tika-924666.pdf"
+    name = "924666.pdf"
+    writer = PdfWriter()
+
+    with apply_configuration(articles_maximum_entries=10), \
+            pytest.raises(LimitReachedError, match=r"^Maximum article entry limit reached: 11 > 10\.$"):
+        writer.append(PdfReader(BytesIO(get_data_from_url(url=url, name=name))))

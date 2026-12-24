@@ -67,7 +67,7 @@ class CryptAES(CryptBase):
             return data
 
         if not strict and len(data) % 16 != 0:
-            logger_warning("Adding missing padding.", src=__name__)
+            logger_warning("Adding missing padding.", source=__name__)
             data = pad(data, 16)
 
         aes = AES.new(self.key, AES.MODE_CBC, iv)
@@ -75,15 +75,27 @@ class CryptAES(CryptBase):
             padded_data = aes.decrypt(data)
         except ValueError as exception:
             # Only raised in strict mode. Non-strict mode fixes padding.
-            raise PdfStreamError(exception)
+            raise PdfStreamError(exception) from exception
 
         try:
             return unpad(padded_data, 16)
         except ValueError as exception:
             if strict:
-                raise PdfStreamError(exception)
-            logger_warning(f"Ignoring padding error: {exception}", src=__name__)
-            return padded_data[: -padded_data[-1]]
+                raise PdfStreamError(exception) from exception
+            padding_length = padded_data[-1]
+            if 0 < padding_length <= 16:
+                logger_warning("Ignoring padding error: %(exception)s", source=__name__, exception=exception)
+                return padded_data[:-padding_length]
+            logger_warning(
+                (
+                    "Ignoring padding error and keeping the data unchanged, "
+                    "as %(padding_length)d is not a valid padding length: %(exception)s"
+                ),
+                source=__name__,
+                padding_length=padding_length,
+                exception=exception,
+            )
+            return padded_data
 
 
 def rc4_encrypt(key: bytes, data: bytes) -> bytes:

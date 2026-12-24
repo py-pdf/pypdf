@@ -1,8 +1,9 @@
 """Helpers for working with PDF types."""
 
 from abc import abstractmethod
+from collections.abc import Sequence
 from pathlib import Path
-from typing import IO, Any, Optional, Protocol, Union
+from typing import IO, Any, Literal, Optional, Protocol
 
 from ._utils import StrByteType, StreamType
 
@@ -14,7 +15,7 @@ class PdfObjectProtocol(Protocol):
         self,
         pdf_dest: Any,
         force_duplicate: bool = False,
-        ignore_fields: Union[tuple[str, ...], list[str], None] = (),
+        ignore_fields: tuple[str, ...] | list[str] | None = (),
     ) -> Any:
         ...  # pragma: no cover
 
@@ -27,13 +28,11 @@ class PdfObjectProtocol(Protocol):
     def hash_value(self) -> bytes:
         ...  # pragma: no cover
 
-    def write_to_stream(
-        self, stream: StreamType, encryption_key: Union[None, str, bytes] = None
-    ) -> None:
+    def write_to_stream(self, stream: StreamType) -> None:
         ...  # pragma: no cover
 
 
-class XmpInformationProtocol(PdfObjectProtocol):
+class XmpInformationProtocol(PdfObjectProtocol, Protocol):
     pass
 
 
@@ -43,14 +42,14 @@ class PdfCommonDocProtocol(Protocol):
         ...  # pragma: no cover
 
     @property
-    def pages(self) -> list[Any]:
+    def pages(self) -> Sequence[Any]:
         ...  # pragma: no cover
 
     @property
     def root_object(self) -> PdfObjectProtocol:
         ...  # pragma: no cover
 
-    def get_object(self, indirect_reference: Any) -> Optional[PdfObjectProtocol]:
+    def get_object(self, indirect_reference: Any) -> PdfObjectProtocol | None:
         ...  # pragma: no cover
 
     @property
@@ -72,13 +71,16 @@ class PdfReaderProtocol(PdfCommonDocProtocol, Protocol):
 
 class PdfWriterProtocol(PdfCommonDocProtocol, Protocol):
     _objects: list[Any]
-    _id_translated: dict[int, dict[int, int]]
+    # The "PreventGC" entry holds the source document, keeping it alive while
+    # the translation table is in use.
+    _id_translated: dict[int, dict[tuple[int, int] | Literal["PreventGC"], Any]]
 
     incremental: bool
-    _reader: Any  # PdfReader
+    # Only populated in incremental mode, None otherwise.
+    _reader: Any | None  # PdfReader
 
     @abstractmethod
-    def write(self, stream: Union[Path, StrByteType]) -> tuple[bool, IO[Any]]:
+    def write(self, stream: Path | StrByteType) -> tuple[bool, IO[Any]]:
         ...  # pragma: no cover
 
     @abstractmethod

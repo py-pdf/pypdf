@@ -5,15 +5,31 @@ Some parts are still in _page.py. In doubt, they will stay there.
 """
 
 import math
-from typing import Any, Callable, Optional, Union
+import re
+from collections.abc import Callable, Mapping
+from typing import Any, Literal
 
-from .._font import Font
-from ..generic import DictionaryObject, TextStringObject, encode_pdfdocencoding
+from .._utils import RTL_CHARACTER_RANGES, is_char_neutral, is_char_rtl, logger_warning
+from ..constants import PageAttributes, Resources
+from ..generic import ContentStream, DictionaryObject, TextStringObject, is_null_or_none
+from ..generic._font import Font
 
-CUSTOM_RTL_MIN: int = -1
-CUSTOM_RTL_MAX: int = -1
-CUSTOM_RTL_SPECIAL_CHARS: list[int] = []
+CUSTOM_RTL_MIN: str = ""
+CUSTOM_RTL_MAX: str = ""
+CUSTOM_RTL_SPECIAL_CHARS: str = ""
 LAYOUT_NEW_BT_GROUP_SPACE_WIDTHS: int = 5
+UNICODE_LOWER_LIMIT = 0
+UNICODE_UPPER_LIMIT = 0x10FFFF
+RTL_CHARACTER_PATTERN = re.compile("[" + "".join(f"{start}-{end}" for start, end in RTL_CHARACTER_RANGES) + "]")
+
+# The operators that can add text: the text-showing operators (ISO 32000-2:2020,
+# 9.4.3, Table 107) and Do, which can paint a form XObject with text (8.8.1, Table 86).
+# The bytes may also occur in strings, names or inline image data; that only
+# means that the content stream is parsed.
+_TEXT_OPERATORS = (b"Tj", b"TJ", b"Do", b"'", b'"')
+# Searching for their first bytes and comparing the next byte is faster than
+# searching for the alternation Tj|TJ|Do|'|" in content streams with many graphics.
+_TEXT_OPERATOR_START = re.compile(rb"[TD'\"]")
 
 
 class OrientationNotFoundError(Exception):
@@ -21,10 +37,10 @@ class OrientationNotFoundError(Exception):
 
 
 def set_custom_rtl(
-    _min: Union[str, int, None] = None,
-    _max: Union[str, int, None] = None,
-    specials: Union[str, list[int], None] = None,
-) -> tuple[int, int, list[int]]:
+    _min: str | int | None = "",
+    _max: str | int | None = "",
+    specials: str | list[int] | None = None,
+) -> tuple[str, str, str]:
     """
     Change the Right-To-Left and special characters custom parameters.
 
@@ -32,13 +48,13 @@ def set_custom_rtl(
         _min: The new minimum value for the range of custom characters that
             will be written right to left.
             If set to ``None``, the value will not be changed.
-            If set to an integer or string, it will be converted to its ASCII code.
-            The default value is -1, which sets no additional range to be converted.
+            If set to a valid integer, it will be converted to its corresponding character.
+            The default value is "", which sets no additional range to be converted.
         _max: The new maximum value for the range of custom characters that will
             be written right to left.
             If set to ``None``, the value will not be changed.
-            If set to an integer or string, it will be converted to its ASCII code.
-            The default value is -1, which sets no additional range to be converted.
+            If set to a valid integer, it will be converted to its corresponding character.
+            The default value is "", which sets no additional range to be converted.
         specials: The new list of special characters to be inserted in the
             current insertion order.
             If set to ``None``, the current value will not be changed.
@@ -52,21 +68,29 @@ def set_custom_rtl(
     """
     global CUSTOM_RTL_MIN, CUSTOM_RTL_MAX, CUSTOM_RTL_SPECIAL_CHARS
     if isinstance(_min, int):
-        CUSTOM_RTL_MIN = _min
+        CUSTOM_RTL_MIN = chr(_min) if UNICODE_LOWER_LIMIT <= _min <= UNICODE_UPPER_LIMIT else ""
     elif isinstance(_min, str):
-        CUSTOM_RTL_MIN = ord(_min)
+        CUSTOM_RTL_MIN = _min
     if isinstance(_max, int):
-        CUSTOM_RTL_MAX = _max
+        CUSTOM_RTL_MAX = chr(_max) if UNICODE_LOWER_LIMIT <= _max <= UNICODE_UPPER_LIMIT else ""
     elif isinstance(_max, str):
-        CUSTOM_RTL_MAX = ord(_max)
+        CUSTOM_RTL_MAX = _max
     if isinstance(specials, str):
-        CUSTOM_RTL_SPECIAL_CHARS = [ord(x) for x in specials]
-    elif isinstance(specials, list):
         CUSTOM_RTL_SPECIAL_CHARS = specials
+    elif isinstance(specials, list):
+        CUSTOM_RTL_SPECIAL_CHARS = "".join(
+            chr(char) for char in specials if UNICODE_LOWER_LIMIT <= char <= UNICODE_UPPER_LIMIT
+        )
     return CUSTOM_RTL_MIN, CUSTOM_RTL_MAX, CUSTOM_RTL_SPECIAL_CHARS
 
 
-def mult(m: list[float], n: list[float]) -> list[float]:
+def mult(
+    m: list[float],
+    n: (
+        list[float] |
+        Mapping[int | Literal["is_text", "is_render"], float | bool]
+    ),
+) -> list[float]:
     return [
         m[0] * n[0] + m[1] * n[2],
         m[0] * n[1] + m[1] * n[3],
@@ -87,20 +111,21 @@ def orient(m: list[float]) -> int:
     return 270
 
 
-def crlf_space_check(
+def crlf_space_check(  # noqa: PLR0913, PLR0917
     text: str,
     cmtm_prev: tuple[list[float], list[float]],
     cmtm_matrix: tuple[list[float], list[float]],
     memo_cmtm: tuple[list[float], list[float]],
-    font_resource: Optional[DictionaryObject],
+    font_resource: DictionaryObject | None,
     orientations: tuple[int, ...],
     output: str,
     font_size: float,
-    visitor_text: Optional[Callable[[Any, Any, Any, Any, Any], None]],
+    visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None,
     str_widths: float,
     spacewidth: float,
     str_height: float,
-) -> tuple[str, str, list[float], list[float]]:
+    line_span: tuple[int, float, float] | None,
+) -> tuple[str, str, list[float], list[float], tuple[int, float, float] | None]:
     cm_prev = cmtm_prev[0]
     tm_prev = cmtm_prev[1]
     cm_matrix = cmtm_matrix[0]
@@ -114,9 +139,13 @@ def crlf_space_check(
     delta_x = m[4] - m_prev[4]
     delta_y = m[5] - m_prev[5]
     # Table 108 of the 1.7 reference ("Text positioning operators")
-    scale_prev_x = math.sqrt(tm_prev[0]**2 + tm_prev[1]**2)
-    scale_prev_y = math.sqrt(tm_prev[2]**2 + tm_prev[3]**2)
-    scale_y = math.sqrt(tm_matrix[2]**2 + tm_matrix[3]**2)
+    # delta_x/delta_y are expressed in the coordinate system produced by
+    # text matrix x current transformation matrix, so the scaling factors
+    # they get compared against have to be taken from the same combined
+    # matrices instead of the text matrices alone.
+    scale_prev_x = math.sqrt(m_prev[0]**2 + m_prev[1]**2)
+    scale_prev_y = math.sqrt(m_prev[2]**2 + m_prev[3]**2)
+    scale_y = math.sqrt(m[2]**2 + m[3]**2)
     cm_prev = m
 
     if orientation not in orientations:
@@ -127,119 +156,259 @@ def crlf_space_check(
     elif orientation in (90, 270):
         moved_height = delta_x
         moved_width = delta_y
-    try:
-        if abs(moved_height) > 0.8 * min(str_height * scale_prev_y, font_size * scale_y):
-            if (output + text)[-1] != "\n":
-                output += text + "\n"
-                if visitor_text is not None:
-                    visitor_text(
-                        text + "\n",
-                        memo_cm,
-                        memo_tm,
-                        font_resource,
-                        font_size,
-                    )
-                text = ""
-        elif (
-            (moved_width >= (spacewidth + str_widths) * scale_prev_x)
-            and (output + text)[-1] != " "
+    # Keep track of the baseline range of the current extracted line. A centered
+    # row label can fall between the two baselines of a wrapped cell (#4130), so
+    # comparing only with the immediately preceding fragment can incorrectly
+    # insert a line break. Use the established baseline range for that case.
+    axis_index = 5 if orientation in (0, 180) else 4
+    axis = m[axis_index]
+    if line_span is None or line_span[0] != axis_index:
+        distance = abs(moved_height)
+    else:
+        lower, upper = line_span[1], line_span[2]
+        distance = 0.0 if lower <= axis <= upper else min(abs(axis - lower), abs(axis - upper))
+    # The last character of output + text, without copying both strings.
+    last = (text or output)[-1:]
+    threshold = 0.8 * min(str_height * scale_prev_y, font_size * scale_y)
+    if distance > threshold:
+        if last not in ("", "\n"):
+            output += text + "\n"
+            if visitor_text is not None:
+                visitor_text(
+                    text + "\n",
+                    memo_cm,
+                    memo_tm,
+                    font_resource,
+                    font_size,
+                )
+            text = ""
+        line_span = (axis_index, axis, axis)
+    else:
+        # A fragment kept on this line only by the line span moved to another
+        # baseline, so comparing its horizontal gap with the previous fragment
+        # would miss the word separation (#4254).
+        moved_to_other_baseline = abs(moved_height) > threshold
+        if (
+            (moved_to_other_baseline or moved_width >= (spacewidth + str_widths) * scale_prev_x)
+            and last not in ("", " ")
         ):
             text += " "
-    except Exception:
-        pass
+        if last in ("", "\n") or line_span is None or line_span[0] != axis_index:
+            line_span = (axis_index, axis, axis)
+        else:
+            line_span = (axis_index, min(line_span[1], axis), max(line_span[2], axis))
     tm_prev = tm_matrix.copy()
     cm_prev = cm_matrix.copy()
-    return text, output, cm_prev, tm_prev
+    return text, output, cm_prev, tm_prev, line_span
 
 
-def get_text_operands(
-    operands: list[Union[str, TextStringObject]],
-    cm_matrix: list[float],
-    tm_matrix: list[float],
+def measure_shown_string(
+    operand: str | bytes,
     font: Font,
-    orientations: tuple[int, ...]
-) -> tuple[str, bool]:
-    t: str = ""
-    is_str_operands = False
-    m = mult(tm_matrix, cm_matrix)
-    orientation = orient(m)
-    if orientation in orientations and len(operands) > 0:
-        if isinstance(operands[0], str):
-            t = operands[0]
-            is_str_operands = True
-        else:
-            t = ""
-            tt: bytes = (
-                encode_pdfdocencoding(operands[0])
-                if isinstance(operands[0], str)
-                else operands[0]
-            )
-            if isinstance(font.encoding, str):
-                try:
-                    t = tt.decode(font.encoding, "surrogatepass")  # apply str encoding
-                except Exception:
-                    # the data does not match the expectation,
-                    # we use the alternative ;
-                    # text extraction may not be good
-                    t = tt.decode(
-                        "utf-16-be" if font.encoding == "charmap" else "charmap",
-                        "surrogatepass",
-                    )  # apply str encoding
-            else:  # apply dict encoding
-                t = "".join(
-                    [font.encoding[x] if x in font.encoding else bytes((x,)).decode() for x in tt]
-                )
-    return (t, is_str_operands)
+    font_size: float,
+    character_spacing: float,
+    word_spacing: float,
+    horizontal_scaling: float,
+) -> tuple[str, bool, float]:
+    """
+    Get the character codes of a shown string and how far they move the text position.
+
+    Args:
+        operand: The string of the text-showing operator.
+        font: The font used to show the string.
+        font_size: The font size Tfs.
+        character_spacing: The character spacing Tc.
+        word_spacing: The word spacing Tw.
+        horizontal_scaling: The horizontal scaling Th, the operand of Tz divided by 100.
+
+    Returns:
+        The character codes, or the operand itself if it is a str; whether the
+        operand is a str; and the advance in thousandths of a text space unit.
+
+    """
+    if not isinstance(operand, str):
+        codes = font.decode(operand)
+        advance = font.get_advance(
+            codes,
+            font_size=font_size,
+            character_spacing=character_spacing,
+            word_spacing=word_spacing,
+            horizontal_scaling=horizontal_scaling,
+        )
+        return codes, False, advance
+    # A str operand has no codes to measure: the glyph widths are those of its
+    # characters, and the spacing is that of the codes it was read from.
+    if isinstance(operand, TextStringObject):
+        # A content stream that was not parsed as bytes, like one changed by a
+        # PdfWriter, has text strings.
+        spacing = font.get_spacing(
+            font.decode(operand.get_original_bytes()),
+            character_spacing=character_spacing,
+            word_spacing=word_spacing,
+        )
+    else:
+        # The " " that plain mode adds for a gap in a TJ array: no code was shown.
+        spacing = 0.0
+    return operand, True, (font.get_advance(operand, font_size=font_size) + spacing * 1000) * horizontal_scaling
 
 
 def get_display_str(
     text: str,
     cm_matrix: list[float],
     tm_matrix: list[float],
-    font_resource: Optional[DictionaryObject],
+    font_resource: DictionaryObject | None,
     font: Font,
-    text_operands: str,
+    codes: str,
     font_size: float,
     rtl_dir: bool,
-    visitor_text: Optional[Callable[[Any, Any, Any, Any, Any], None]]
-) -> tuple[str, bool, float]:
+    visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None
+) -> tuple[str, bool, str]:
+    """
+    Add the text of the character ``codes`` to ``text`` in display order.
+
+    Returns:
+        A tuple containing the current text run, its direction, and any text runs completed
+        because of a direction change. The completed runs precede the current run in display order.
+
+    """
     # "\u0590 - \u08FF \uFB50 - \uFDFF"
-    widths: float = 0.0
-    for x in [font.character_map.get(x, x) for x in text_operands]:
-        # x can be a sequence of bytes ; ex: habibi.pdf
+    characters = font.get_unicode_characters(codes)
+    if not rtl_dir and not (CUSTOM_RTL_MIN and CUSTOM_RTL_MAX):
+        # Without a right-to-left character, all characters are appended in order.
+        appended_text = "".join(characters)
+        if RTL_CHARACTER_PATTERN.search(appended_text) is None:
+            return text + appended_text, rtl_dir, ""
+
+    completed_text: list[str] = []
+    neutral_cache: dict[str, bool] = {}
+    rtl_cache: dict[str, bool] = {}
+    # Characters are only ever prepended in a right-to-left run and appended in a
+    # left-to-right run. Collect them and join once, as building the string one
+    # prepended character at a time takes quadratic time.
+    run_parts = [text]
+
+    def clear_character_caches() -> None:
+        neutral_cache.clear()
+        rtl_cache.clear()
+
+    def get_run_text() -> str:
+        return "".join(reversed(run_parts)) if rtl_dir else "".join(run_parts)
+
+    for x in characters:
+        # Test whether x is a sequence of bytes; ex: habibi.pdf
         if len(x) == 1:
-            xx = ord(x)
+            if x not in neutral_cache:
+                neutral_cache[x] = is_char_neutral(x, CUSTOM_RTL_SPECIAL_CHARS)
+            if neutral_cache[x]:
+                # Cases where the current inserting order is kept
+                run_parts.append(x)
+            else:
+                if x not in rtl_cache:
+                    rtl_cache[x] = is_char_rtl(x, CUSTOM_RTL_MIN, CUSTOM_RTL_MAX)
+                if rtl_cache[x] != rtl_dir:
+                    # The direction changes: right-to-left or left-to-right characters
+                    text = get_run_text()
+                    rtl_dir = rtl_cache[x]
+                    if visitor_text is not None:
+                        visitor_text(text, cm_matrix, tm_matrix, font_resource, font_size)
+                        clear_character_caches()
+                    completed_text.append(text)
+                    run_parts = []
+                run_parts.append(x)
         else:
-            xx = 1
-        # fmt: off
-        if (
-            # cases where the current inserting order is kept
-            (xx <= 0x2F)                        # punctuations but...
-            or 0x3A <= xx <= 0x40               # numbers (x30-39)
-            or 0x2000 <= xx <= 0x206F           # upper punctuations..
-            or 0x20A0 <= xx <= 0x21FF           # but (numbers) indices/exponents
-            or xx in CUSTOM_RTL_SPECIAL_CHARS   # customized....
-        ):
-            text = x + text if rtl_dir else text + x
-        elif (  # right-to-left characters set
-            0x0590 <= xx <= 0x08FF
-            or 0xFB1D <= xx <= 0xFDFF
-            or 0xFE70 <= xx <= 0xFEFF
-            or CUSTOM_RTL_MIN <= xx <= CUSTOM_RTL_MAX
-        ):
-            if not rtl_dir:
-                rtl_dir = True
-                if visitor_text is not None:
-                    visitor_text(text, cm_matrix, tm_matrix, font_resource, font_size)
-                text = ""
-            text = x + text
-        else:  # left-to-right
-            if rtl_dir:
-                rtl_dir = False
-                if visitor_text is not None:
-                    visitor_text(text, cm_matrix, tm_matrix, font_resource, font_size)
-                text = ""
-            text = text + x
-        widths += font.space_width if x == " " else font.text_width(x)
-        # fmt: on
-    return text, rtl_dir, widths
+            # Treat a sequence of bytes as a neutral character.
+            run_parts.append(x)
+    return get_run_text(), rtl_dir, "".join(completed_text)
+
+
+def _has_text_operator(data: bytes) -> bool:
+    """Return whether the bytes contain an operator that can add text."""
+    for match in _TEXT_OPERATOR_START.finditer(data):
+        start = match.start()
+        if data[start : start + 2] in _TEXT_OPERATORS or match[0] in _TEXT_OPERATORS:
+            return True
+    return False
+
+
+def _get_content_stream_for_text(
+    obj: DictionaryObject, pdf: Any, content_key: str | None, *, has_visitor: bool
+) -> ContentStream | None:
+    """
+    Return the content stream to extract text from, or None if it cannot give any text.
+
+    Content without text, e.g. a figure, gives no text either. It is only parsed if
+    a visitor has to see its operators.
+    """
+    try:
+        content = obj[content_key].get_object() if isinstance(content_key, str) else obj
+        if not isinstance(content, ContentStream):
+            content = ContentStream(content, pdf, "bytes")
+    except (AttributeError, KeyError):  # no content can be extracted (certainly empty page)
+        return None
+    if not has_visitor and not _has_text_operator(content.get_data()):
+        return None
+    return content
+
+
+def _get_page_resources(obj: Any, inherit: bool = True) -> DictionaryObject:
+    """
+    Return the /Resources, or an empty dictionary if missing or malformed.
+
+    With ``inherit=False``, only the /Resources set on the page itself are used,
+    not those inherited from its parents.
+    """
+    if inherit:
+        resources = obj.get_inherited(key=PageAttributes.RESOURCES, default=DictionaryObject())
+    else:
+        resources = obj.get(PageAttributes.RESOURCES)
+    if is_null_or_none(resources):
+        return DictionaryObject()
+    resources = resources.get_object()
+    if not isinstance(resources, DictionaryObject):
+        logger_warning(
+            "Page resources are not a dictionary: %(resources)s",
+            source=__name__,
+            resources=resources,
+        )
+        return DictionaryObject()
+    return resources
+
+
+def _get_font_resources(resources: Any) -> DictionaryObject:
+    """Return the /Font resources, or an empty dictionary if missing or malformed."""
+    fonts = resources.get(Resources.FONT)
+    if is_null_or_none(fonts):
+        return DictionaryObject()
+    fonts = fonts.get_object()
+    if not isinstance(fonts, DictionaryObject):
+        logger_warning(
+            "Font resources are not a dictionary: %(fonts)s",
+            source=__name__,
+            fonts=fonts,
+        )
+        return DictionaryObject()
+    return fonts
+
+
+def _create_fonts(font_resources: DictionaryObject) -> dict[str, Font]:
+    """
+    Create a Font for every entry of a /Font resource dictionary.
+
+    Both text extraction modes use this, so that they read the same fonts. An
+    entry that is not a font dictionary, or whose Font cannot be created, is
+    skipped.
+
+    Returns:
+        The Font objects, keyed by font name.
+
+    """
+    fonts: dict[str, Font] = {}
+    for font_name in font_resources:
+        font_dictionary = font_resources[font_name]
+        if not isinstance(font_dictionary, DictionaryObject):
+            continue
+        try:
+            fonts[font_name] = Font.from_font_resource(font_dictionary)
+        except (AttributeError, TypeError):
+            continue
+    return fonts

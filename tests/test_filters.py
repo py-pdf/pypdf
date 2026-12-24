@@ -1,10 +1,15 @@
 """Test the pypdf.filters module."""
+import base64
 import os
+import random
 import string
+import struct
 import subprocess
 import sys
 import zlib
+from collections.abc import Callable
 from copy import deepcopy
+from functools import partial
 from io import BytesIO
 from itertools import product as cartesian_product
 from pathlib import Path
@@ -14,16 +19,20 @@ from unittest import mock
 import pytest
 from PIL import Image, ImageOps
 
-from pypdf import PdfReader, PdfWriter
+from pypdf import PdfReader, PdfWriter, apply_configuration
+from pypdf._codecs._codecs import LzwCodec
+from pypdf._codecs._predictors import Predictor
+from pypdf._utils import WHITESPACES_AS_BYTES
 from pypdf.errors import DependencyError, DeprecationError, LimitReachedError, PdfReadError, PdfStreamError
 from pypdf.filters import (
     ASCII85Decode,
     ASCIIHexDecode,
-    CCITParameters,
+    BrotliDecode,
     CCITTFaxDecode,
     CCITTParameters,
     FlateDecode,
     JBIG2Decode,
+    LZWDecode,
     RunLengthDecode,
     decode_stream_data,
     decompress,
@@ -32,16 +41,18 @@ from pypdf.generic import (
     ArrayObject,
     BooleanObject,
     ContentStream,
+    DecodedStreamObject,
     DictionaryObject,
     IndirectObject,
     NameObject,
     NullObject,
     NumberObject,
+    PdfObject,
     StreamObject,
     TextStringObject,
 )
 
-from . import RESOURCE_ROOT, PILContext, get_data_from_url
+from . import RESOURCE_ROOT, SAMPLE_ROOT, PILContext, get_data_from_url, get_subprocess_environment
 from .test_encryption import HAS_AES
 from .test_images import image_similarity
 from .utils import get_image_data
@@ -139,6 +150,12 @@ def test_ascii_hex_decode_missing_eod(caplog):
     assert "missing EOD in ASCIIHexDecode, check if output is OK" in caplog.text
 
 
+def test_ascii_hex_decode_non_hex():
+    """ASCIIHexDecode.decode() raises a proper error on invalid bytes."""
+    with pytest.raises(PdfStreamError, match="Invalid hexadecimal character"):
+        ASCIIHexDecode.decode(b"41ZZ42>")
+
+
 @pytest.mark.enable_socket
 def test_decode_ahx():
     """
@@ -146,8 +163,12 @@ def test_decode_ahx():
     Gray Image in CMYK : requiring reverse
     """
     reader = PdfReader(BytesIO(get_data_from_url(name="NewJersey.pdf")))
-    for p in reader.pages:
-        _ = list(p.images.keys())
+    for page in reader.pages:
+        for image in page.images:
+            # Only the inline images are `/ASCIIHexDecode`, all others are `/JBIG2Decode`.
+            if not image.is_inline:
+                continue
+            assert image.image is not None
 
 
 def test_ascii85decode_with_overflow():
@@ -163,7 +184,7 @@ def test_ascii85decode_with_overflow():
     )
 
     for i in inputs:
-        with pytest.raises(ValueError):
+        with pytest.raises(PdfStreamError, match=r"Non-Ascii85 digit found: "):
             ASCII85Decode.decode(i)
 
 
@@ -186,16 +207,8 @@ def test_ascii85decode_five_zero_bytes():
 
     assert ASCII85Decode.decode("!!!!!~>") == ASCII85Decode.decode("z~>")
 
-    for expected, i in zip(exp_outputs, inputs):
+    for expected, i in zip(exp_outputs, inputs, strict=True):
         assert ASCII85Decode.decode(i + "~>") == expected
-
-
-def test_ccitparameters():
-    with pytest.raises(
-        DeprecationError,
-        match=r"CCITParameters is deprecated and was removed in pypdf 6\.0\.0\. Use CCITTParameters instead",
-    ):
-        CCITParameters()
 
 
 def test_ccittparameters():
@@ -240,21 +253,76 @@ def test_ccitt_fax_decode():
 
     # This is the header of an empty TIFF image.
     assert CCITTFaxDecode.decode(data, parameters) == (
-        b"II*\x00\x08\x00\x00\x00\x08\x00\x00\x01\x04\x00\x01\x00\x00\x00\x11\x00"
-        b"\x00\x00\x01\x01\x04\x00\x01\x00\x00\x00\x00\x00\x00\x00\x02\x01"
-        b"\x03\x00\x01\x00\x00\x00\x01\x00\x00\x00\x03\x01\x03\x00\x01\x00"
-        b"\x00\x00\x04\x00\x00\x00\x06\x01\x03\x00\x01\x00\x00\x00\x00\x00"
-        b"\x00\x00\x11\x01\x04\x00\x01\x00\x00\x00l\x00\x00\x00\x16\x01"
-        b"\x04\x00\x01\x00\x00\x00\x00\x00\x00\x00\x17\x01\x04\x00\x01\x00"
+        b"II*\x00\x08\x00\x00\x00\t\x00\x00\x01\x04\x00\x01\x00"
+        b"\x00\x00\x11\x00\x00\x00\x01\x01\x04\x00\x01\x00\x00\x00\x00\x00"
+        b"\x00\x00\x02\x01\x03\x00\x01\x00\x00\x00\x01\x00\x00\x00\x03\x01"
+        b"\x03\x00\x01\x00\x00\x00\x04\x00\x00\x00\x06\x01\x03\x00\x01\x00"
+        b"\x00\x00\x00\x00\x00\x00\x11\x01\x04\x00\x01\x00\x00\x00x\x00"
+        b"\x00\x00\x16\x01\x04\x00\x01\x00\x00\x00\x00\x00\x00\x00\x17\x01"
+        b"\x04\x00\x01\x00\x00\x00\x00\x00\x00\x00%\x01\x04\x00\x01\x00"
         b"\x00\x00\x00\x00\x00\x00\x00\x00"
     )
+
+
+@pytest.mark.parametrize(
+    ("k", "data"),
+    [
+        pytest.param(
+            -1,
+            b"&\xa0\xbc\xad9\x1c?\xca?\xf28\xbf\xe3\xfc~8\x00\x80\x08",
+            id="group-4",
+        ),
+        pytest.param(
+            0,
+            b"\x00\x13P\\\x00MV\x88\x00MP\xe1\xc7@\x02j\x87GC\xa0\x015C\xa1\xc5\x1d"
+            b"\x0e\x80\x04\xd5\x0e\x8e\x87@\x02j\x87\x0e:\x00\x13U\xa2",
+            id="group-3-one-dimensional",
+        ),
+        pytest.param(
+            1,
+            b"\x00\x19\xa8.\x00)Z@\x06j\x87\x0e:\x00\x17(\xfc\x00f\xa8t8\xa3\xa1\xd0"
+            b"\x00\xbc|\x00f\xa8p\xe3\xa0\x01c\x80",
+            id="group-3-two-dimensional",
+        ),
+    ],
+)
+def test_ccitt_fax_decode__encodings(k, data):
+    # The same 16x8 image, encoded as Group 4, as purely one-dimensional Group 3
+    # and as mixed one- and two-dimensional Group 3 data.
+    parameters = DictionaryObject(
+        {
+            "/K": NumberObject(k),
+            "/Columns": NumberObject(16),
+            "/BlackIs1": BooleanObject(True),
+        }
+    )
+
+    result = CCITTFaxDecode.decode(data, parameters, height=8)
+
+    with Image.open(BytesIO(result)) as image:
+        assert image.size == (16, 8)
+        assert image.tobytes() == (
+            b"\xff\xff\x80\x01\xbf\xfd\xa0\x05\xaf\xf5\xa0\x05\xbf\xfd\x80\x01"
+        )
+
+
+def test_ccitt_fax_decode__unsigned_columns():
+    # /Columns above 2**31 - 1 is a valid unsigned TIFF LONG and must not
+    # overflow the packed header.
+    data = b"\x00\x01\x02\x03"
+    parameters = DictionaryObject(
+        {"/K": NumberObject(-1), "/Columns": NumberObject(3_000_000_000)}
+    )
+    result = CCITTFaxDecode.decode(data, parameters, height=10)
+    assert result.endswith(data)
+    assert result[18:22] == (3_000_000_000).to_bytes(4, "little")
 
 
 @pytest.mark.enable_socket
 def test_decompress_zlib_error(caplog):
     reader = PdfReader(BytesIO(get_data_from_url(name="tika-952445.pdf")))
     for page in reader.pages:
-        page.extract_text()
+        assert page.extract_text() == ""
     assert "incorrect startxref pointer(3)" in caplog.text
 
 
@@ -273,10 +341,8 @@ def test_issue_399():
 
 @pytest.mark.enable_socket
 def test_image_without_pillow(tmp_path):
-    env = os.environ.copy()
-    env["COVERAGE_PROCESS_START"] = "pyproject.toml"
-
     name = "tika-914102.pdf"
+    _ = get_data_from_url(name=name)  # Ensure file is available.
     pdf_path = Path(__file__).parent / "pdf_cache" / name
     pdf_path_str = pdf_path.resolve().as_posix()
 
@@ -294,7 +360,7 @@ reader = PdfReader("{pdf_path_str}", strict=True)
 
 for page in reader.pages:
     with pytest.raises(ImportError) as exc:
-        page.images[0]
+        page.images[0].image
     assert exc.value.args[0] == (
         "pillow is required to do image extraction. "
         "It can be installed via 'pip install pypdf[image]'"
@@ -302,14 +368,10 @@ for page in reader.pages:
 """
     )
 
-    try:
-        env["PYTHONPATH"] = "." + os.pathsep + env["PYTHONPATH"]
-    except KeyError:
-        env["PYTHONPATH"] = "."
     result = subprocess.run(  # noqa: S603  # We have the control here.
         [sys.executable, source_file],
         capture_output=True,
-        env=env,
+        env=get_subprocess_environment(),
     )
     assert result.returncode == 0
     assert result.stdout == b""
@@ -340,6 +402,7 @@ def test_pa_image_extraction():
     images = page0.images
     assert len(images) == 1
     assert images[0].name == "Im1.png"
+    assert images[0].image is not None
 
     # Ensure visual appearance
     expected_data = BytesIO(get_data_from_url(name="issue-1801.png"))
@@ -350,8 +413,9 @@ def test_pa_image_extraction():
 def test_1bit_image_extraction():
     """Cf issue #1814"""
     reader = PdfReader(BytesIO(get_data_from_url(name="grimm10")))
-    for p in reader.pages:
-        p.images
+    for page in reader.pages:
+        for image in page.images:
+            assert image.image is not None
 
 
 @pytest.mark.enable_socket
@@ -381,7 +445,7 @@ def test_iss1787():
     obj["/DecodeParms"][NameObject("/Columns")] = NumberObject(1000)
     obj.decoded_self = None
     with pytest.raises(expected_exception=PdfReadError, match=r"^Unsupported PNG filter 244$"):
-        _ = reader.pages[0].images[0]
+        _ = reader.pages[0].images[0].image
 
 
 @pytest.mark.enable_socket
@@ -393,6 +457,38 @@ def test_tiff_predictor():
     img = Image.open(BytesIO(data.data))
     assert ".png" in data.name
     assert get_image_data(img) == get_image_data(refimg)
+
+
+@pytest.mark.parametrize(
+    ("colors", "encoded", "expected"),
+    [
+        pytest.param(1, b"\x00\xff\xff\x02", b"\x00\xff\x00\x01", id="gray"),
+        pytest.param(
+            3,
+            b"\x00\xff\x80\x00\x00\x01\xff\x02\x80\x00\xff\xff",
+            b"\x00\xff\x80\x00\x00\x01\x00\x01\x00\x00\x00\x00",
+            id="rgb",
+        ),
+    ],
+)
+def test_flatedecode__tiff_predictor__add_16_bit_samples(colors, encoded, expected):
+    """
+    The TIFF predictor decodes rows of 16-bit samples.
+
+    ISO 32000-2:2020, Table 8: /Predictor 2 is TIFF Predictor 2, which adds
+    each sample to the one of the previous pixel. With /BitsPerComponent 16 the
+    samples are added as a whole, keeping the carry between their two bytes.
+    """
+    parameters = DictionaryObject(
+        {
+            NameObject("/Predictor"): NumberObject(2),
+            NameObject("/Colors"): NumberObject(colors),
+            NameObject("/Columns"): NumberObject(2),
+            NameObject("/BitsPerComponent"): NumberObject(16),
+        }
+    )
+    # Two identical rows: the prediction restarts at the beginning of each row.
+    assert FlateDecode.decode(zlib.compress(encoded * 2), parameters) == expected * 2
 
 
 @pytest.mark.enable_socket
@@ -432,32 +528,34 @@ def test_cmyk():
 def test_iss1863():
     """Test doc from iss1863"""
     reader = PdfReader(BytesIO(get_data_from_url(name="o1whh9b3.pdf")))
-    for p in reader.pages:
-        for i in p.images:
-            i.name
+    for page in reader.pages:
+        for image in page.images:
+            assert image.image is not None
+            assert image.name
 
 
 @pytest.mark.enable_socket
 def test_read_images():
     reader = PdfReader(BytesIO(get_data_from_url(name="selbst.72916.pdf")))
     page = reader.pages[0]
-    for _ in page.images:
-        pass
+    for image in page.images:
+        assert image.image is not None
 
 
 @pytest.mark.enable_socket
 def test_cascaded_filters_images():
     reader = PdfReader(BytesIO(get_data_from_url(name="iss1912.pdf")))
     # for focus, analyse the page 23
-    for p in reader.pages:
-        for i in p.images:
-            _ = i.name, i.image
+    for page in reader.pages:
+        for image in page.images:
+            assert image.name
+            assert image.image is not None
 
 
 @pytest.mark.enable_socket
 def test_calrgb():
     reader = PdfReader(BytesIO(get_data_from_url(name="calRGB.pdf")))
-    reader.pages[0].images[0]
+    reader.pages[0].images[0].image
 
 
 @pytest.mark.enable_socket
@@ -496,13 +594,18 @@ def test_2bits_image():
 
 @pytest.mark.enable_socket
 def test_4bits_image():
-    """From #1954, test with 4bits image."""
+    """
+    From #1954, test with 4bits image.
+
+    The 16 x 16 /DeviceGray image has the gray level y in each pixel of row y, from black to white.
+    """
     reader = PdfReader(BytesIO(get_data_from_url(name="4bits_image.pdf")))
-    url_png = "https://github.com/user-attachments/files/27492549/4bits_image.png.txt"
-    name_png = "4bits_image.png"
-    refimg = BytesIO(get_data_from_url(url=url_png, name=name_png))
-    data = reader.pages[0].images[0]
-    assert image_similarity(data.image, refimg) > 0.99
+    image = reader.pages[0].images[0].image
+    # 4-bit DeviceGray samples are scaled to the full 0-255 grayscale range.
+    expected = bytes(y * 255 // 15 for y in range(16) for _ in range(16))
+    assert image.size == (16, 16)
+    assert image.mode == "L"
+    assert image.tobytes() == expected
 
 
 @pytest.mark.enable_socket
@@ -524,7 +627,7 @@ def test_gray_devicen_cmyk():
 
 @pytest.mark.enable_socket
 def test_runlengthdecode():
-    """From #1954, test with 2bits image. TODO: 4bits also"""
+    """From #1954, test with 2bits image."""
     url = "https://github.com/py-pdf/pypdf/files/12159941/out.pdf"
     name = "RunLengthDecode.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
@@ -536,10 +639,23 @@ def test_runlengthdecode():
     url = "https://github.com/py-pdf/pypdf/files/12162905/out.pdf"
     name = "FailedRLE1.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
-    reader.pages[0].images[0]
+    reader.pages[0].images[0].image
     url = "https://github.com/py-pdf/pypdf/files/12162926/out.pdf"
     name = "FailedRLE2.pdf"
-    reader.pages[0].images[0]
+    reader.pages[0].images[0].image
+
+
+@pytest.mark.enable_socket
+def test_4bits_runlengthdecode():
+    """From #1954, test with 4bits RunLengthDecode image."""
+    reader = PdfReader(BytesIO(get_data_from_url(name="4bits_rle.pdf")))
+    image = reader.pages[0].images[0].image
+    # A diagonal gradient: each 4-bit sample is (x + y) mod 16, scaled to
+    # the full 0-255 grayscale range.
+    expected = bytes((x + y) % 16 * 255 // 15 for y in range(16) for x in range(16))
+    assert image.size == (16, 16)
+    assert image.mode == "L"
+    assert image.tobytes() == expected
 
 
 @pytest.mark.enable_socket
@@ -565,7 +681,7 @@ def test_singleton_device():
     url = "https://github.com/py-pdf/pypdf/files/12177287/tt.pdf"
     name = "pypdf_with_arr_deviceRGB.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
-    reader.pages[0].images[0]
+    assert reader.pages[0].images[0].image is not None
 
 
 @pytest.mark.enable_socket
@@ -574,13 +690,7 @@ def test_jpx_no_spacecode():
     url = "https://github.com/py-pdf/pypdf/files/12253581/tt2.pdf"
     name = "jpx_no_spacecode.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
-    im = reader.pages[0].images[0]
-    # create an object without filter and without colorspace
-    # just for coverage
-    del im.indirect_reference.get_object()["/Filter"]
-    with pytest.raises(PdfReadError) as exc:
-        reader.pages[0].images[0]
-    assert exc.value.args[0].startswith("ColorSpace field not found")
+    assert reader.pages[0].images[0].image is not None
 
 
 @pytest.mark.enable_socket
@@ -589,7 +699,7 @@ def test_encodedstream_lookup():
     url = "https://github.com/py-pdf/pypdf/files/12455580/10.pdf"
     name = "iss2124.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
-    reader.pages[12].images[0]
+    assert reader.pages[12].images[0].image is not None
 
 
 @pytest.mark.enable_socket
@@ -598,8 +708,8 @@ def test_convert_1_to_la():
     url = "https://github.com/py-pdf/pypdf/files/12543290/whitepaper.WBT.token.blockchain.whitepaper.pdf"
     name = "iss2165.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
-    for i in reader.pages[13].images:
-        _ = i
+    for image in reader.pages[13].images:
+        assert image.image is not None
 
 
 @pytest.mark.enable_socket
@@ -608,7 +718,7 @@ def test_nested_device_n_color_space():
     url = "https://github.com/py-pdf/pypdf/files/12814018/out1.pdf"
     name = "issue2240.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
-    reader.pages[0].images[0]
+    assert reader.pages[0].images[0].image is not None
 
 
 @pytest.mark.enable_socket
@@ -619,7 +729,7 @@ def test_flate_decode_with_image_mode_1():
     name = "issue2248.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
     for image in reader.pages[7].images:
-        _ = image
+        assert image.image is not None
 
 
 @pytest.mark.enable_socket
@@ -628,7 +738,7 @@ def test_flate_decode_with_image_mode_1__whitespace_at_end_of_lookup():
     url = "https://github.com/py-pdf/pypdf/files/13611048/out1.pdf"
     name = "issue2331.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
-    reader.pages[0].images[0]
+    assert reader.pages[0].images[0].image is not None
 
 
 @pytest.mark.enable_socket
@@ -646,15 +756,30 @@ def test_ascii85decode__invalid_end__recoverable(caplog):
 def test_ascii85decode__non_recoverable(caplog):
     # Without our custom handling, this would complain about the final `~>` being missing.
     data = "äöüß"
-    with pytest.raises(ValueError, match="Non-Ascii85 digit found: Ã"):
+    with pytest.raises(PdfStreamError, match="Non-Ascii85 digit found: Ã"):
         ASCII85Decode.decode(data)
     assert "Ignoring missing Ascii85 end marker." in caplog.text
     caplog.clear()
 
     data += "~>"
-    with pytest.raises(ValueError, match="Non-Ascii85 digit found: Ã"):
+    with pytest.raises(PdfStreamError, match="Non-Ascii85 digit found: Ã"):
         ASCII85Decode.decode(data)
     assert caplog.text == ""
+
+
+def test_ascii85decode__overflow_group():
+    # A group larger than 2**32 - 1 is not recoverable either and must not
+    # leak the ValueError of the standard library.
+    with pytest.raises(PdfStreamError, match="Ascii85 overflow"):
+        ASCII85Decode.decode("<~u~>")
+
+
+def test_ascii85decode__error_is_pypdf_exception():
+    """The decode failure must stay within the PyPdfError hierarchy (#4522)."""
+    a85 = bytearray(base64.a85encode(b"BT (Hello World) Tj ET", adobe=True))
+    a85[10] = ord("v")  # corrupt one digit
+    with pytest.raises(PdfStreamError, match="Non-Ascii85 digit found"):
+        ASCII85Decode.decode(bytes(a85))
 
 
 def test_ascii85decode__ignore_whitespaces(caplog):
@@ -683,7 +808,7 @@ def test_ccitt_fax_decode__black_is_1():
         b"/DecodeParms [ null ]"
     )
     reader = PdfReader(BytesIO(data_modified))
-    _ = reader.pages[0].images[0].image
+    assert reader.pages[0].images[0].image is not None
 
 
 @pytest.mark.enable_socket
@@ -691,7 +816,7 @@ def test_flate_decode__image_is_none_due_to_size_limit(caplog):
     url = "https://github.com/user-attachments/files/19464256/file.pdf"
     name = "issue3220.pdf"
 
-    with mock.patch("pypdf.filters.ZLIB_MAX_OUTPUT_LENGTH", 0):
+    with apply_configuration(zlib_maximum_output_length=0, image_maximum_buffer_size=sys.maxsize):
         reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
         images = reader.pages[0].images
         assert len(images) == 1
@@ -724,7 +849,7 @@ def test_flate_decode__not_rectangular(caplog):
 
 
 def test_jbig2decode__binary_errors():
-    with mock.patch("pypdf.filters.JBIG2DEC_BINARY", None), \
+    with apply_configuration(jbig2dec_binary=None), \
             pytest.raises(DependencyError, match=r"jbig2dec binary is not available\."):
         JBIG2Decode.decode(b"dummy")
 
@@ -737,7 +862,7 @@ def test_jbig2decode__binary_errors():
         )
     )
     with mock.patch("pypdf.filters.subprocess.run", return_value=result), \
-            mock.patch("pypdf.filters.JBIG2DEC_BINARY", "/usr/bin/jbig2dec"), \
+            apply_configuration(jbig2dec_binary="/usr/bin/jbig2dec"), \
             pytest.raises(DependencyError, match=r"jbig2dec>=0.19 is required\."):
         JBIG2Decode.decode(b"dummy")
 
@@ -750,7 +875,7 @@ def test_jbig2decode__binary_errors():
         )
     )
     with mock.patch("pypdf.filters.subprocess.run", return_value=result), \
-            mock.patch("pypdf.filters.JBIG2DEC_BINARY", "/usr/bin/jbig2dec"), \
+            apply_configuration(jbig2dec_binary="/usr/bin/jbig2dec"), \
             pytest.raises(DependencyError, match=r"jbig2dec>=0.19 is required\."):
         JBIG2Decode.decode(b"dummy")
 
@@ -881,6 +1006,143 @@ def test_rle_decode_exception_with_corrupted_stream(caplog):
     assert caplog.messages == ["Early EOD in RunLengthDecode, check if output is OK"]
 
 
+@pytest.mark.parametrize("s", filter_inputs)
+def test_brotli_decode_encode(s):
+    """BrotliDecode encode() and decode() methods work as expected."""
+    pytest.importorskip("brotli", reason="Requires brotli")
+
+    s_bytes = s.encode()
+    encoded = BrotliDecode.encode(s_bytes)
+    assert BrotliDecode.decode(encoded) == s_bytes
+
+
+@pytest.mark.parametrize(
+    "function",
+    [
+        pytest.param(BrotliDecode.decode, id="decode"),
+        pytest.param(BrotliDecode.encode, id="encode"),
+    ]
+)
+def test_brotli_missing_installation(function: Callable[[bytes], bytes]) -> None:
+    """BrotliDecode raises DependencyError when brotli is not installed."""
+    BrotliDecode._check_brotli_available.cache_clear()
+    try:
+        with mock.patch("pypdf.filters.find_spec", return_value=None), \
+                pytest.raises(DependencyError):
+            function(b"test data")
+    finally:
+        BrotliDecode._check_brotli_available.cache_clear()
+
+
+def test_brotli_decode_output_limit():
+    """BrotliDecode raises LimitReachedError when output exceeds limit."""
+    pytest.importorskip("brotli", reason="Requires brotli")
+
+    data = b"A" * 100
+    compressed = BrotliDecode.encode(data)
+    with apply_configuration(brotli_maximum_output_length=100):
+        assert BrotliDecode.decode(compressed) == data
+
+    data = b"A" * 101
+    compressed = BrotliDecode.encode(data)
+    with apply_configuration(brotli_maximum_output_length=100), \
+            pytest.raises(LimitReachedError, match=r"^Limit reached while decompressing\.$"):
+        BrotliDecode.decode(compressed)
+
+    data = b"A" * 1000
+    compressed = BrotliDecode.encode(data)
+    with apply_configuration(brotli_maximum_output_length=100), \
+            pytest.raises(LimitReachedError, match=r"^Limit reached while decompressing\.$"):
+        BrotliDecode.decode(compressed)
+
+
+@pytest.mark.timeout(10)
+def test_brotli_decode_output_limit__speed():
+    pytest.importorskip("brotli", reason="Requires brotli")
+
+    large_data = b"A" * 80_000_000
+    compressed = BrotliDecode.encode(large_data)
+    with pytest.raises(LimitReachedError, match=r"^Limit reached while decompressing\.$"):
+        BrotliDecode.decode(compressed)
+
+
+def test_brotli_decode_stream_data():
+    """BrotliDecode works correctly through decode_stream_data."""
+    pytest.importorskip("brotli", reason="Requires brotli")
+
+    original = b"Hello, Brotli!"
+    compressed = BrotliDecode.encode(original)
+    stream = DictionaryObject()
+    stream[NameObject("/Filter")] = NameObject("/BrotliDecode")
+    stream._data = compressed  # type: ignore[attr-defined]
+    assert decode_stream_data(stream) == original
+
+
+@pytest.mark.samples
+def test_brotli_decode__image_predictor_matches_flate():
+    """
+    Regression test for issue #4384.
+
+    The PDF embeds the same 256x250 RGB test image (five 50-row bands covering PNG
+    predictors None, Sub, Up, Average, and Paeth) twice on page 0: ``/Reference``
+    with ``/FlateDecode`` and ``/Candidate`` with ``/BrotliDecode``, both using ``/Predictor 15``.
+    Both images must yield identical decoded bytes.
+    """
+    pytest.importorskip("brotli", reason="Requires brotli")
+
+    reader = PdfReader(SAMPLE_ROOT / "033-brotli-predictors" / "brotli-predictors.pdf")
+    xobjects = reader.pages[0]["/Resources"]["/XObject"]
+    reference = xobjects["/Reference"].get_object()
+    candidate = xobjects["/Candidate"].get_object()
+
+    assert reference["/Filter"] == "/FlateDecode"
+    assert candidate["/Filter"] == "/BrotliDecode"
+    assert candidate["/DecodeParms"]["/Predictor"] == 15
+    assert candidate.get_data() == reference.get_data()
+
+    images = reader.pages[0].images
+    assert len(images) == 2
+    assert images[1].image.tobytes() == images[0].image.tobytes()
+
+
+def test_brotli_pdf_roundtrip():
+    """A PDF with BrotliDecode-compressed content stream can be read back."""
+    pytest.importorskip("brotli", reason="Requires brotli")
+
+    original_text = "Hello, Brotli PDF!"
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    page = writer.pages[0]
+
+    # Build a minimal content stream with BrotliDecode filter
+    content = f"BT /F1 12 Tf 50 150 Td ({original_text}) Tj ET".encode()
+    compressed = BrotliDecode.encode(content)
+
+    stream = StreamObject()
+    stream[NameObject("/Filter")] = NameObject("/BrotliDecode")
+    stream._data = compressed
+
+    page[NameObject("/Contents")] = writer._add_object(stream)
+
+    buf = BytesIO()
+    writer.write(buf)
+
+    buf.seek(0)
+    reader = PdfReader(buf)
+    page_content = reader.pages[0].get_contents()
+    assert page_content is not None
+    raw_data = page_content.get_data()
+    assert original_text.encode() in raw_data
+
+
+def test_rle_decode_truncated_after_run_length(caplog):
+    # A replicate run (length byte > 128) that is not followed by the byte to
+    # repeat must be handled like any other truncated input instead of reading
+    # past the end of the data.
+    assert RunLengthDecode.decode(b"\x00A\xff") == b"A"
+    assert caplog.messages == ["Missing EOD in RunLengthDecode, check if output is OK"]
+
+
 def test_decompress():
     data = string.printable.encode("utf-8") + string.printable[::-1].encode("utf-8")
     compressed = FlateDecode.encode(data)
@@ -896,16 +1158,16 @@ def test_decompress():
 
     # Decompress byte-wise with very low output limit.
     with mock.patch("pypdf.filters._decompress_with_limit", side_effect=zlib.error), \
-            mock.patch("pypdf.filters.ZLIB_MAX_OUTPUT_LENGTH", len(compressed) - 13), \
+            apply_configuration(zlib_maximum_output_length=len(compressed) - 13), \
             pytest.raises(
                 LimitReachedError, match=r"^Limit reached while decompressing\. 12 bytes remaining\.$"
             ):
         decompress(compressed)
 
     # Decompress byte-wise with input limit.
-    with mock.patch("pypdf.filters.ZLIB_MAX_RECOVERY_INPUT_LENGTH", 1000), \
+    with apply_configuration(zlib_maximum_recovery_input_length=1000), \
             pytest.raises(
-                LimitReachedError, match=r"^Recovery limit reached while decompressing\. 336 bytes remaining\.$"
+                LimitReachedError, match=r"^Recovery limit reached while decompressing\. 337 bytes remaining\.$"
             ):
         decompress(b"A" * 1337)
 
@@ -1018,14 +1280,23 @@ def test_deprecate_inline_image_filters():
         ]
     )
 
-    with pytest.warns(
-            expected_warning=DeprecationWarning,
-            match=r"^The filter name /CCF is deprecated and will be removed in pypdf 7\.0\.0\. Use /CCITTFaxDecode instead\.$"  # noqa: E501
+    with pytest.raises(
+            expected_exception=DeprecationError,
+            match=r"^The filter name /CCF is deprecated and has been removed in pypdf 7\.0\.0\. Use /CCITTFaxDecode instead\.$"  # noqa: E501
     ):
         decode_stream_data(stream)
 
-    stream[NameObject("/Filter")] = NameObject("/CCITTFaxDecode")
-    assert decode_stream_data(stream).startswith(b"II*")
+
+def test_decode_stream_data__default_parms_are_dictionary_objects():
+    """A stream without /DecodeParms hands the decoders a DictionaryObject."""
+    stream = DecodedStreamObject()
+    stream[NameObject("/Filter")] = NameObject("/FlateDecode")
+    stream._data = zlib.compress(b"hello")
+
+    with mock.patch.object(FlateDecode, "decode", return_value=b"hello") as decode:
+        assert decode_stream_data(stream) == b"hello"
+
+    assert isinstance(decode.call_args.args[1], DictionaryObject)
 
 
 def test_flatedecode__columns_is_zero():
@@ -1052,7 +1323,7 @@ def test_runlengthdecode__decode_limit():
     encoded = (b"\x81A" * runs) + b"\x80"
 
     # Use a very low limit for this exact comparison, otherwise *pytest* takes ages to render a failure diff.
-    with mock.patch("pypdf.filters.RUN_LENGTH_MAX_OUTPUT_LENGTH", uncompressed_size):
+    with apply_configuration(run_length_maximum_output_length=uncompressed_size):
         assert RunLengthDecode.decode(encoded) == b"A" * uncompressed_size
 
 
@@ -1108,3 +1379,539 @@ def test_flatedecode__upper_limits():
             match=r"^Row length of 4160001 exceeds defined limit of 4000000\.$"
     ):
         FlateDecode.decode(data=encoded, decode_parms=parameters)
+
+
+def test_lzwdecode__invalid_first_code():
+    lzw_data = bytes([0x81, 0x00, 0x00])  # first 9 bits = 100000010 = 258 (>= _table_index)
+
+    with pytest.raises(
+            expected_exception=PdfStreamError,
+            match=r"^LZW code 258 out of range with empty base at table index 258\.$"
+    ):
+        LZWDecode.decode(data=lzw_data)
+
+
+@pytest.mark.parametrize(
+    ("predictor", "predicted"),
+    [
+        # PNG predictors: Sub for the first row, Up for the second row.
+        (12, b"\x01\x0a\x14\x1e\x1e\x1e\x1e\x02\x01\x01\x01\x01\x01\x01"),
+        # TIFF predictor: horizontal differencing, no filter byte.
+        (2, b"\x0a\x14\x1e\x1e\x1e\x1e\x0b\x15\x1f\x1e\x1e\x1e"),
+    ],
+    ids=["png", "tiff"],
+)
+def test_lzwdecode__predictor(predictor, predicted):
+    parameters = DictionaryObject({
+        NameObject("/Predictor"): NumberObject(predictor),
+        NameObject("/Colors"): NumberObject(3),
+        NameObject("/Columns"): NumberObject(2),
+    })
+    encoded = LzwCodec().encode(predicted)
+
+    assert LZWDecode.decode(encoded, parameters) == b"\x0a\x14\x1e\x28\x32\x3c\x0b\x15\x1f\x29\x33\x3d"
+
+
+@pytest.mark.timeout(10)  # Has been 20 seconds before.
+def test_flatedecode__decode_png_prediction__speed():
+    columns = 4096
+    rows = 120000
+    row_length = columns + 1  # +1 for PNG filter byte
+
+    # Build raw PNG-predicted data: every row starts with filter byte 0 (PNG None)
+    raw = bytearray(rows * row_length)
+    for row in range(rows):
+        raw[row * row_length] = 0
+    data = bytes(raw)
+
+    Predictor._decode_png_prediction(data=data, bpp=1, row_length=row_length)
+
+
+@pytest.mark.parametrize(
+    ("colors", "bits_per_component", "columns", "encoded", "expected"),
+    [
+        pytest.param(1, 1, 16, b"\x0f\xe1", b"\x0f\xf0", id="1-bit-gray"),
+        pytest.param(1, 2, 8, b"\x0f\xe1", b"\x0f\xf0", id="2-bit-gray"),
+        pytest.param(1, 4, 4, b"\x0f\xe1", b"\x0f\xf0", id="4-bit-gray"),
+        pytest.param(3, 2, 4, b"\x12\x22\x22", b"\x12\x34\x56", id="2-bit-rgb"),
+        # A pixel has 12 bits, so the byte to the left is two bytes before.
+        pytest.param(3, 4, 2, b"\x12\x34\x44", b"\x12\x34\x56", id="4-bit-rgb"),
+    ],
+)
+def test_flatedecode__png_sub_filter__fewer_than_8_bits_per_component(
+    colors: int, bits_per_component: int, columns: int, encoded: bytes, expected: bytes
+) -> None:
+    """
+    The PNG filter Sub is reversed for images with fewer than 8 bits per component.
+
+    ISO 32000-2:2020, 7.4.4.4 (predictor functions), which refers to
+    ISO/IEC 15948:2004 for the PNG filters: they add the byte one pixel to
+    the left, with the size of a pixel rounded up to whole bytes.
+    """
+    parameters = DictionaryObject({
+        NameObject("/Predictor"): NumberObject(15),
+        NameObject("/Colors"): NumberObject(colors),
+        NameObject("/BitsPerComponent"): NumberObject(bits_per_component),
+        NameObject("/Columns"): NumberObject(columns),
+    })
+    sub_filter = b"\x01"
+    assert FlateDecode.decode(zlib.compress(sub_filter + encoded), parameters) == expected
+
+
+@pytest.mark.samples
+@pytest.mark.parametrize(
+    ("pdf_path", "page_index", "bytes_per_row"),
+    [
+        pytest.param("031-png-predictors/png-predictors.pdf", 0, 256 * 3, id="8-bit-rgb"),
+        pytest.param(
+            "032-png-predictors-low-bit-depth/png-predictors-low-bit-depth.pdf",
+            0,
+            256 // 8,
+            id="1-bit",
+        ),
+        pytest.param(
+            "032-png-predictors-low-bit-depth/png-predictors-low-bit-depth.pdf",
+            1,
+            256 // 4,
+            id="2-bit",
+        ),
+        pytest.param(
+            "032-png-predictors-low-bit-depth/png-predictors-low-bit-depth.pdf",
+            2,
+            256 // 2,
+            id="4-bit",
+        ),
+    ],
+)
+@pytest.mark.slow  # This is rather slow at the moment (about 22 seconds per parameter).
+def test_flatedecode__decode_png_prediction__matches_image_without_predictor(pdf_path, page_index, bytes_per_row):
+    """
+    An image using all PNG filter types is decoded like the same image without a predictor.
+
+    The image /Predicted consists of five bands of 50 rows, using the PNG filters None, Sub, Up, Average
+    and Paeth in turn. The image /Reference has the same pixels and no predictor.
+    """
+    reader = PdfReader(SAMPLE_ROOT / pdf_path)
+    x_objects = reader.pages[page_index]["/Resources"]["/XObject"]
+    reference = x_objects["/Reference"].get_object()
+    predicted = x_objects["/Predicted"].get_object()
+    assert predicted["/DecodeParms"]["/Predictor"] == 15
+    assert "/DecodeParms" not in reference
+
+    expected = reference.get_data()
+    assert len(expected) == bytes_per_row * 250
+    decoded = predicted.get_data()
+    # The first band uses the PNG filter None.
+    assert decoded[: bytes_per_row * 50] == expected[: bytes_per_row * 50]
+    assert decoded == expected
+
+
+@pytest.mark.parametrize(
+    ("color_type", "bytes_per_pixel"),
+    [
+        pytest.param(0, 1, id="grayscale"),
+        pytest.param(4, 2, id="grayscale-alpha"),
+        pytest.param(2, 3, id="rgb"),
+        pytest.param(6, 4, id="rgba"),
+    ],
+)
+def test_flatedecode__decode_png_prediction__matches_png_decoder(color_type, bytes_per_pixel):
+    """Rows using all PNG filter types are decoded like the PNG decoder of Pillow does."""
+    columns = 9
+    rows = 40
+    row_length = columns * bytes_per_pixel + 1
+    generator = random.Random(color_type)  # noqa: S311
+    data = bytearray()
+    for row in range(rows):
+        data.append(row % 5)  # None, Sub, Up, Average and Paeth filter
+        # Small values lead to ties in the Paeth predictor, large ones to sums exceeding a byte.
+        limit = 4 if row % 10 < 5 else 256
+        data.extend(generator.randrange(limit) for _ in range(row_length - 1))
+
+    def chunk(chunk_type: bytes, chunk_data: bytes) -> bytes:
+        checksum = zlib.crc32(chunk_type + chunk_data)
+        return struct.pack(">I", len(chunk_data)) + chunk_type + chunk_data + struct.pack(">I", checksum)
+
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", columns, rows, 8, color_type, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(data))
+        + chunk(b"IEND", b"")
+    )
+    with Image.open(BytesIO(png)) as image:
+        expected = image.tobytes()
+
+    assert Predictor._decode_png_prediction(data=bytes(data), bpp=bytes_per_pixel, row_length=row_length) == expected
+
+
+_FLATE_IMAGE_DATA = (
+    b"\x00\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00"
+    b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    b"\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff"
+    b"\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff"
+    b"\xff\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\xff"
+    b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    b"\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\xff"
+)
+
+
+def _generate_flate_pdf(decode_parms_type: type[PdfObject]) -> bytes:
+    compressed = zlib.compress(_FLATE_IMAGE_DATA)
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=10, height=10)
+
+    if decode_parms_type is DictionaryObject or decode_parms_type is IndirectObject:
+        decode_parms = DictionaryObject({
+            NameObject("/Predictor"): NumberObject(15),
+            NameObject("/Colors"): NumberObject(3),
+            NameObject("/BitsPerComponent"): NumberObject(8),
+            NameObject("/Columns"): NumberObject(10),
+        })
+        if decode_parms_type is IndirectObject:
+            decode_parms = writer._add_object(decode_parms)
+    else:
+        decode_parms = decode_parms_type()
+
+    image_stream = DecodedStreamObject()
+    image_stream.set_data(compressed)
+    image_stream.update({
+        NameObject("/Type"): NameObject("/XObject"),
+        NameObject("/Subtype"): NameObject("/Image"),
+        NameObject("/Width"): NumberObject(10),
+        NameObject("/Height"): NumberObject(10),
+        NameObject("/ColorSpace"): NameObject("/DeviceRGB"),
+        NameObject("/BitsPerComponent"): NumberObject(8),
+        NameObject("/Filter"): NameObject("/FlateDecode"),
+        NameObject("/DecodeParms"): decode_parms,
+    })
+
+    image_reference = writer._add_object(image_stream)
+    resources = DictionaryObject({
+        NameObject("/XObject"): DictionaryObject({
+            NameObject("/Im0"): image_reference
+        })
+    })
+    page[NameObject("/Resources")] = resources
+
+    contents = ContentStream(stream=None, pdf=writer)
+    contents.set_data(b"q\n10 0 0 10 0 0 cm\n/Im0 Do\nQ\n")
+    page.replace_contents(contents)
+
+    data = BytesIO()
+    writer.write(data)
+    return data.getvalue()
+
+
+@pytest.mark.parametrize(
+    "decode_params_type",
+    [
+        DictionaryObject,
+        IndirectObject,
+    ]
+)
+def test_flate_decode__decode__decode_parms_types__valid(decode_params_type: type[PdfObject]) -> None:
+    reader = PdfReader(BytesIO(_generate_flate_pdf(decode_params_type)))
+    page = reader.pages[0]
+    images = page.images
+    assert len(images) == 1
+    image = images[0]
+    for i in range(10):
+        for j in range(10):
+            pixel = (255, 255, 255) if i == j else (0, 0, 0)
+            assert image.image.getpixel((i, j)) == pixel
+
+
+def test_flate_decode__decode__decode_parms_types__array_object(caplog) -> None:
+    compressed = zlib.compress(_FLATE_IMAGE_DATA)
+    _ = FlateDecode.decode(decode_parms=ArrayObject([NumberObject(10)]), data=compressed)
+    assert caplog.messages == ["Detected invalid /DecodeParms, results might be incorrect: [10] (type ArrayObject)"]
+
+
+def test_flate_decode__decode__decode_parms_types__null_object(caplog) -> None:
+    compressed = zlib.compress(_FLATE_IMAGE_DATA)
+    _ = FlateDecode.decode(decode_parms=NullObject(), data=compressed)
+    assert caplog.messages == []
+
+
+@pytest.mark.timeout(10)  # Previously took about 28-33 seconds.
+def test_decompress__fallback__speed() -> None:
+    # `gzip` is an optional module: https://docs.python.org/3/library/gzip.html
+    gzip = pytest.importorskip("gzip")
+
+    buf = BytesIO()
+    size = 1_000_000
+    with gzip.GzipFile(fileobj=buf, mode="wb", compresslevel=1, mtime=0) as f:
+        f.write(os.urandom(size))  # incompressible: stream size ~= input size
+    compressed = buf.getvalue()
+
+    result = decompress(compressed)
+    assert len(result) == size
+
+
+@pytest.mark.parametrize(
+    ("parameters", "rows", "expected_message"),
+    [
+        (
+            DictionaryObject({"/Columns": NumberObject(-1)}),
+            42,
+            r"^Expected valid 32 bit unsigned value for /Columns, got -1!$"
+        ),
+        (
+            DictionaryObject({"/Columns": NumberObject(CCITTFaxDecode._MAXIMUM_UNSIGNED_LONG + 10)}),
+            42,
+            rf"^Expected valid 32 bit unsigned value for /Columns, got {CCITTFaxDecode._MAXIMUM_UNSIGNED_LONG + 10}!$"
+        ),
+        (
+            DictionaryObject({"/Columns": NumberObject(42)}),
+            -1,
+            r"^Expected valid 32 bit unsigned value for /Rows, got -1!$"
+        ),
+        (
+            DictionaryObject({"/Columns": NumberObject(42)}),
+            CCITTFaxDecode._MAXIMUM_UNSIGNED_LONG + 10,
+            fr"^Expected valid 32 bit unsigned value for /Rows, got {CCITTFaxDecode._MAXIMUM_UNSIGNED_LONG + 10}!$"
+        ),
+    ],
+    ids=["columns-negative", "columns-large", "rows-negative", "rows-large"]
+)
+def test_ccitt_get_parameters__limits(parameters, rows, expected_message):
+    with pytest.raises(expected_exception=PdfReadError, match=expected_message):
+        CCITTFaxDecode._get_parameters(parameters=parameters, rows=rows)
+
+
+@pytest.mark.parametrize(
+    ("parameters", "rows", "expected_message"),
+    [
+        (
+            DictionaryObject({NameObject("/K"): NameObject("/Wrong")}),
+            42,
+            r"^Expected integer for /K, got NameObject: '/Wrong'!$"
+        ),
+        (
+            DictionaryObject({NameObject("/Columns"): TextStringObject("x")}),
+            42,
+            r"^Expected integer for /Columns, got TextStringObject: 'x'!$"
+        ),
+        (
+            DictionaryObject({NameObject("/BlackIs1"): NumberObject(5)}),
+            42,
+            r"^Expected boolean for /BlackIs1, got NumberObject: 5!$"
+        ),
+        (
+            None,
+            NameObject("/Nope"),
+            r"^Expected integer for /Rows, got NameObject: '/Nope'!$"
+        ),
+    ],
+    ids=["k-name", "columns-string", "black-is-1-number", "rows-name"]
+)
+def test_ccitt_get_parameters__invalid_types(parameters, rows, expected_message):
+    with pytest.raises(expected_exception=PdfReadError, match=expected_message):
+        CCITTFaxDecode._get_parameters(parameters=parameters, rows=rows)
+
+
+def test_ccitt_get_parameters__skip_null_and_invalid_entries(caplog):
+    parameters = CCITTFaxDecode._get_parameters(
+        parameters=ArrayObject([
+            NullObject(),
+            NumberObject(7),
+            DictionaryObject({NameObject("/K"): NumberObject(-1)}),
+        ]),
+        rows=NullObject(),
+    )
+    assert parameters.K == -1
+    assert parameters.rows == 0
+    assert "Ignoring invalid DecodeParms entry: 7" in caplog.text
+
+
+def test_decode_stream_data__ccitt_fax_decode_without_height() -> None:
+    content_stream = ContentStream(stream=None, pdf=None)
+    content_stream.set_data(b"\x00")
+    content_stream[NameObject("/Filter")] = NameObject("/CCITTFaxDecode")
+
+    result = decode_stream_data(content_stream)
+    assert result.endswith(b"\x00")
+
+
+def test_decode_stream_data__non_dictionary_decode_parms(caplog) -> None:
+    content_stream = ContentStream(stream=None, pdf=None)
+    content_stream.set_data(b"hello")
+    content_stream[NameObject("/Filter")] = NameObject("/Crypt")
+    content_stream[NameObject("/DecodeParms")] = NumberObject(5)
+
+    assert decode_stream_data(content_stream) == b"hello"
+    assert "Ignoring invalid DecodeParms: 5" in caplog.text
+
+
+def test_decode_stream_data__null_decode_parms(caplog) -> None:
+    content_stream = ContentStream(stream=None, pdf=None)
+    content_stream.set_data(b"hello")
+    content_stream[NameObject("/Filter")] = NameObject("/Crypt")
+    content_stream[NameObject("/DecodeParms")] = NullObject()
+
+    assert decode_stream_data(content_stream) == b"hello"
+    assert caplog.text == ""
+
+
+def test_decode_stream_data__filter_limit() -> None:
+    content_stream = ContentStream(stream=None, pdf=None)
+    content_stream.set_data(b"INVALID")
+    content_stream[NameObject("/Filter")] = ArrayObject([NullObject()] * 50)
+
+    with pytest.raises(expected_exception=LimitReachedError, match=r"^Maximum filter count 16 exceeded: 50$"):
+        decode_stream_data(content_stream)
+
+
+def test_decode_stream_data__data_limit() -> None:
+    runs = 585_937
+    # A large run of `A` is invalid for `CCITTFaxDecode`, but this is not checked anywhere.
+    encoded_rle = b"\x81A" * runs + b"\x80"
+
+    content_stream = ContentStream(stream=None, pdf=None)
+    content_stream.set_data(encoded_rle)
+    content_stream[NameObject("/Filter")] = ArrayObject(
+        [NameObject("/RunLengthDecode")] + [NameObject("/CCITTFaxDecode")] * 10
+    )
+    content_stream[NameObject("/Height")] = NumberObject(42)
+    content_stream[NameObject("/DecodeParms")] = ArrayObject(
+        [
+            DictionaryObject({
+                NameObject("/Height"): NumberObject(42),
+            })
+        ] * 10
+    )
+
+    # Would accumulate to 1_426_179_407 bytes.
+    with pytest.raises(
+            expected_exception=LimitReachedError,
+            match=r"^Stream decoding exceeded the maximum accumulated decoding work of 300000000 bytes\.$"
+    ):
+        decode_stream_data(content_stream)
+
+
+@pytest.mark.timeout(2)
+def test_asciihexdecode__memory() -> None:
+    # "ModuleNotFoundError: No module named '_tracemalloc'" on PyPy.
+    tracemalloc = pytest.importorskip("tracemalloc", reason="Needs to measure memory usage")
+
+    data = b"0123456789ABCDEF \n\t" * 99_999 + b">"
+
+    tracemalloc.start()
+    try:
+        ASCIIHexDecode.decode(data)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    # Allow some overhead, but prevent excessive allocations.
+    # The old implementation consumed 17_202_330, which is about `9 * len(data)`.
+    assert peak < len(data) * 3
+
+
+@pytest.mark.parametrize(
+    "func",
+    [
+        pytest.param(partial(base64.a85decode, adobe=True, ignorechars=WHITESPACES_AS_BYTES), id="stdlib"),
+        pytest.param(partial(ASCII85Decode._decode_chunked, adobe=True, limit=10), id="chunked"),
+    ]
+)
+def test_ascii85decode__decode_chunked__matches_upstream(func: Callable[[bytes], bytes]) -> None:
+    data = b"TEST"
+    encoded = base64.a85encode(data, adobe=True, foldspaces=False)
+
+    # Original.
+    assert func(encoded) == data
+
+    # Without prefix.
+    assert func(encoded[2:]) == data
+
+    # Without suffix.
+    with pytest.raises(ValueError, match=r"^Ascii85 encoded byte sequences must end with b'~>'$"):
+        func(encoded[:-2])
+
+    # Without prefix and suffix.
+    with pytest.raises(ValueError, match=r"^Ascii85 encoded byte sequences must end with b'~>'$"):
+        func(encoded[2:-2])
+
+
+@pytest.mark.parametrize(
+    "func",
+    [
+        pytest.param(partial(ASCII85Decode.decode), id="regular"),
+        pytest.param(partial(ASCII85Decode._decode_chunked, adobe=True, limit=10), id="chunked"),
+    ]
+)
+def test_ascii85decode__limit_reached(func: Callable[[bytes], bytes]) -> None:
+    with apply_configuration(ascii85_maximum_output_length=10), \
+            pytest.raises(LimitReachedError, match=r"^Limit reached while decompressing\.$"):
+        func(b"<~abcdezzzzz~>")
+
+
+def test_ascii85decode__decode_chunked__multiple_chunks() -> None:
+    # No remainder.
+    data = b"TEST" * 100 + b"\x00" * 100
+    encoded = base64.a85encode(data, adobe=True, foldspaces=False)
+    with mock.patch.object(ASCII85Decode, "_CHUNK_SIZE", 10):
+        assert ASCII85Decode.decode(encoded) == data
+
+    # With remainder.
+    data = b"\x00" * 95
+    encoded = b"<~" + b"!" * 100 + b"z!!!!!!!!!!!!!!~>"
+    with mock.patch.object(ASCII85Decode, "_CHUNK_SIZE", 10):
+        assert ASCII85Decode.decode(encoded) == data
+        assert base64.a85decode(encoded, adobe=True) == data
+
+    # Without core.
+    encoded = b"<~12345~>"
+    with mock.patch.object(ASCII85Decode, "_CHUNK_SIZE", 4):
+        assert ASCII85Decode.decode(encoded) == b"2i\x9b2"
+        assert base64.a85decode(encoded, adobe=True) == b"2i\x9b2"
+
+
+def test_ascii85decode__memory() -> None:
+    # "ModuleNotFoundError: No module named '_tracemalloc'" on PyPy.
+    tracemalloc = pytest.importorskip("tracemalloc", reason="Needs to measure memory usage")
+
+    data = b"\x00" * 1_000_000
+    encoded = base64.a85encode(data, adobe=True, foldspaces=False)
+    compressed = zlib.compress(encoded, level=9)
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=10, height=10)
+    stream = DecodedStreamObject()
+    stream.set_data(compressed)
+
+    # PDF decoding order:
+    # FlateDecode -> ASCII85Decode
+    stream[NameObject("/Filter")] = ArrayObject([
+        NameObject("/FlateDecode"),
+        NameObject("/ASCII85Decode"),
+    ])
+    page[NameObject("/Contents")] = writer._add_object(stream)
+
+    output = BytesIO()
+    writer.write(output)
+
+    tracemalloc.start()
+    try:
+        reader = PdfReader(output)
+        page = reader.pages[0]
+        contents = page.get_contents()
+        assert contents is not None
+        assert contents.get_data() == data
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    # Allow some overhead, but prevent excessive allocations.
+    # The old implementation consumed 23_818_175 on Python 3.11 (now: 7_682_289),
+    # although since Python 3.15 there is a more efficient C implementation which has not been tested.
+    # https://github.com/python/cpython/commit/45d4a347205ede4568d912edf820e4de80213392
+    assert peak < 8_000_000

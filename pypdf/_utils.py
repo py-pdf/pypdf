@@ -30,10 +30,13 @@ __author__ = "Mathieu Fenniak"
 __author_email__ = "biziqe@mathieu.fenniak.net"
 
 import functools
+import inspect
 import logging
+import os
 import re
 import sys
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from io import DEFAULT_BUFFER_SIZE
@@ -42,15 +45,12 @@ from re import Pattern
 from typing import (
     IO,
     Any,
-    Optional,
-    Union,
+    NoReturn,
+    ParamSpec,
+    TypeAlias,
+    TypeVar,
+    cast,
 )
-
-if sys.version_info[:2] >= (3, 10):
-    # Python 3.10+: https://www.python.org/dev/peps/pep-0484/
-    from typing import TypeAlias
-else:
-    from typing_extensions import TypeAlias
 
 if sys.version_info >= (3, 11):
     from typing import Self
@@ -60,6 +60,7 @@ else:
 from .errors import (
     STREAM_TRUNCATED_PREMATURELY,
     DeprecationError,
+    LimitReachedError,
     PdfStreamError,
 )
 
@@ -72,10 +73,10 @@ CompressedTransformationMatrix: TypeAlias = tuple[
 
 StreamType = IO[Any]
 BinaryStreamType = IO[bytes]
-StrByteType = Union[str, StreamType]
+StrByteType = str | StreamType
 
 
-def parse_iso8824_date(text: Optional[str]) -> Optional[datetime]:
+def parse_iso8824_date(text: str | None) -> datetime | None:
     orgtext = text
     if not text:
         return None
@@ -152,33 +153,41 @@ def _get_max_pdf_version_header(header1: str, header2: str) -> str:
 
 
 WHITESPACES = (b"\x00", b"\t", b"\n", b"\f", b"\r", b" ")
-WHITESPACES_AS_BYTES = b"".join(WHITESPACES)
+WHITESPACES_AS_BYTES: bytes = b"".join(WHITESPACES)
 WHITESPACES_AS_REGEXP = b"[" + WHITESPACES_AS_BYTES + b"]"
 
 
-def read_until_whitespace(stream: StreamType, maxchars: Optional[int] = None) -> bytes:
+def read_until_whitespace(stream: StreamType, max_bytes: int | None = None, strict: bool = False) -> bytes:
     """
     Read non-whitespace characters and return them.
 
-    Stops upon encountering whitespace or when maxchars is reached.
+    Stops upon encountering whitespace or when max_bytes is reached.
 
     Args:
         stream: The data stream from which was read.
-        maxchars: The maximum number of bytes returned; by default unlimited.
+        max_bytes: The maximum number of bytes which are considered valid. One more byte
+            will always be read from the stream.
+        strict: Whether to raise an exception if the token exceeds max_bytes.
+            If False, a warning is logged and only the first max_bytes are returned.
 
     Returns:
         The data which was read.
 
     """
-    txt = b""
+    txt = bytearray()
     while True:
         tok = stream.read(1)
-        if tok.isspace() or not tok:
+        if tok.isspace() or tok in WHITESPACES or not tok:
+            break
+        if max_bytes is not None and len(txt) >= max_bytes:
+            if strict:
+                raise LimitReachedError(f"Token exceeds maximum length of {max_bytes} bytes.")
+            logger_warning(
+                "Token exceeds maximum length of %(max_bytes)d bytes.", source=__name__, max_bytes=max_bytes
+            )
             break
         txt += tok
-        if len(txt) == maxchars:
-            break
-    return txt
+    return bytes(txt)
 
 
 def read_non_whitespace(stream: BinaryStreamType) -> bytes:
@@ -232,6 +241,39 @@ def check_if_whitespace_only(value: bytes) -> bool:
     return all(b in WHITESPACES_AS_BYTES for b in value)
 
 
+NEUTRAL_CHARACTER_RANGES = (
+    ("\x00", "\x2F"),      # ASCII control codes, space, and early punctuation (!"#$%)
+    ("\x3A", "\x40"),      # ASCII operators and punctuation between digits & A (:;<=>?@)
+    ("\u0660", "\u066D"),  # Arabic-Indic digits and Arabic numeric separators
+    ("\u06F0", "\u06F9"),  # Extended Arabic-Indic (Persian) digits
+    ("\u2000", "\u206F"),  # General punctuation
+    ("\u20A0", "\u21FF"),  # Currency symbols, diacritical marks, letter-like symbols, number forms, arrows
+)
+
+
+def is_char_neutral(char: str, custom_special_characters: str = "") -> bool:
+    """Check if a character is part of neutral character ranges"""
+    if any(start <= char <= end for start, end in NEUTRAL_CHARACTER_RANGES):
+        return True
+
+    return bool(custom_special_characters and char in custom_special_characters)
+
+
+RTL_CHARACTER_RANGES: tuple[tuple[str, str], ...] = (
+    ("\u0590", "\u08FF"),  # Hebrew, Arabic, Syriac, Thaana, N'Ko, etc.
+    ("\uFB1D", "\uFDFF"),  # Hebrew & Arabic Presentation Forms-A
+    ("\uFE70", "\uFEFF"),  # Arabic Presentation Forms-B
+)
+
+
+def is_char_rtl(char: str, custom_rtl_min: str = "", custom_rtl_max: str = "") -> bool:
+    """Check if a character is part of RTL character ranges"""
+    if any(start <= char <= end for start, end in RTL_CHARACTER_RANGES):
+        return True
+
+    return bool(custom_rtl_min and custom_rtl_max and (custom_rtl_min <= char <= custom_rtl_max))
+
+
 def skip_over_comment(stream: StreamType) -> None:
     tok = stream.read(1)
     stream.seek(-1, 1)
@@ -242,44 +284,90 @@ def skip_over_comment(stream: StreamType) -> None:
                 raise PdfStreamError("File ended unexpectedly.")
 
 
-def read_until_regex(stream: StreamType, regex: Pattern[bytes]) -> bytes:
+def skip_over_comments(stream: StreamType, *, limit: int | None = None) -> None:
+    """
+    Skip consecutive leading comments and the whitespace following each one.
+
+    The stream must be positioned at the first comment, if any. If the next
+    character is not ``%``, the stream position is unchanged. If only whitespace
+    follows the last comment before EOF, leave the stream at the last whitespace
+    byte, preserving the existing read_object behaviour for a missing object.
+
+    Args:
+        stream: The stream to read from.
+        limit: The maximum number of comments to skip, or ``None`` for no limit.
+
+    Raises:
+        LimitReachedError: If another comment follows after ``limit`` comments;
+            the stream remains at its ``%`` without reading its body.
+        PdfStreamError: If a comment ends before a line ending.
+
+    """
+    tok = stream.read(1)
+    stream.seek(-len(tok), 1)
+    comment_count = 0
+    while tok == b"%":
+        if limit is not None and comment_count >= limit:
+            raise LimitReachedError(f"Maximum number of leading comments reached: {limit}.")
+        skip_over_comment(stream)
+        tok = read_non_whitespace(stream)
+        stream.seek(-1, 1)
+        comment_count += 1
+
+
+# read_until_regex() reads chunks of 16, 32, 64, ... bytes, up to 8192 bytes
+# each. The maximum token lengths of _CONTENT_STREAM_SIMPLE_TOKEN in
+# generic/_data_structures.py are derived from these chunk sizes; update them
+# when changing these values.
+_READ_UNTIL_REGEX_FIRST_CHUNK_SIZE = 16
+_READ_UNTIL_REGEX_MAXIMUM_CHUNK_SIZE = 8192
+
+
+def read_until_regex(*, stream: StreamType, regex: Pattern[bytes], length: int = sys.maxsize) -> bytes:
     """
     Read until the regular expression pattern matched (ignore the match).
     Treats EOF on the underlying stream as the end of the token to be matched.
 
     Args:
-        regex: re.Pattern
+        stream: The stream to read from.
+        regex: The pattern to search for.
+        length: The (approximated) maximum number of bytes to read before raising an exception.
 
     Returns:
         The read bytes.
 
     """
     parts: list[bytes] = []
-    total_len = 0
+    total_length = 0
     tail = b""
-    chunk_size = 16
+    chunk_size = _READ_UNTIL_REGEX_FIRST_CHUNK_SIZE
     while True:
-        tok = stream.read(chunk_size)
-        if not tok:
+        token = stream.read(chunk_size)
+        if not token:
             return b"".join(parts)
+        token_length = len(token)
+        if (current_length := total_length + token_length) >= length:
+            raise LimitReachedError(
+                f"Read stream length of {current_length} exceeds maximum allowed length of {length}."
+            )
+
         # Search overlap of previous tail + new chunk to catch
         # multi-byte regex matches spanning chunk boundaries.
-        buf = tail + tok
-        m = regex.search(buf)
-        if m is not None:
+        current_buffer = tail + token
+        search_match = regex.search(current_buffer)
+        parts.append(token)
+        if search_match is not None:
             overlap = len(tail)
-            actual_start = total_len - overlap + m.start()
-            stream.seek(actual_start - total_len - len(tok), 1)
-            parts.append(tok)
+            actual_start = total_length - overlap + search_match.start()
+            stream.seek(actual_start - total_length - token_length, 1)
             return b"".join(parts)[:actual_start]
-        parts.append(tok)
-        total_len += len(tok)
+        total_length += token_length
+
         # Fixed overlap: 16 bytes is sufficient for the short
         # delimiter patterns used in PDF parsing.
-        tail = tok[-16:]
-        if chunk_size < 8192:
+        tail = token[-16:]
+        if chunk_size < _READ_UNTIL_REGEX_MAXIMUM_CHUNK_SIZE:
             chunk_size <<= 1
-    return b"".join(parts)
 
 
 def read_block_backwards(stream: BinaryStreamType, to_read: int) -> bytes:
@@ -369,7 +457,7 @@ def matrix_multiply(
     a: TransformationMatrixType, b: TransformationMatrixType
 ) -> TransformationMatrixType:
     return tuple(  # type: ignore[return-value]
-        tuple(sum(float(i) * float(j) for i, j in zip(row, col)) for col in zip(*b))
+        tuple(sum(float(i) * float(j) for i, j in zip(row, col, strict=True)) for col in zip(*b, strict=True))
         for row in a
     )
 
@@ -390,7 +478,7 @@ def deprecate(msg: str, stacklevel: int = 3) -> None:
     warnings.warn(msg, DeprecationWarning, stacklevel=stacklevel)
 
 
-def deprecation(msg: str) -> None:
+def deprecation(msg: str) -> NoReturn:
     raise DeprecationError(msg)
 
 
@@ -402,11 +490,61 @@ def deprecate_with_replacement(old_name: str, new_name: str, removed_in: str) ->
     )
 
 
-def deprecation_with_replacement(old_name: str, new_name: str, removed_in: str) -> None:
+def deprecation_with_replacement(old_name: str, new_name: str, removed_in: str) -> NoReturn:
     """Raise an exception that a feature was already removed, but has a replacement."""
     deprecation(
         f"{old_name} is deprecated and was removed in pypdf {removed_in}. Use {new_name} instead."
     )
+
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def deprecate_positional_arguments(removed_in: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """
+    Accept positional arguments for keyword-only parameters, but issue a warning.
+
+    Use it for a function whose parameters became keyword-only. The positional
+    arguments that exceed the positional parameters are passed to the
+    keyword-only parameters in the order of the signature.
+
+    Args:
+        removed_in: The version in which positional arguments will raise an error.
+
+    Returns:
+        The decorator.
+
+    """
+    def decorator(func: Callable[_P, _R]) -> Callable[_P, _R]:
+        parameters = inspect.signature(func).parameters.values()
+        positional_count = sum(
+            parameter.kind in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
+            for parameter in parameters
+        )
+        keyword_only_names = [parameter.name for parameter in parameters if parameter.kind == parameter.KEYWORD_ONLY]
+
+        @functools.wraps(func)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            extra_args = args[positional_count:]
+            if extra_args:
+                if len(extra_args) > len(keyword_only_names):
+                    raise TypeError(
+                        f"{func.__qualname__}() takes {positional_count + len(keyword_only_names)} "
+                        f"positional arguments but {len(args)} were given"
+                    )
+                for name, value in zip(keyword_only_names, extra_args, strict=False):
+                    if name in kwargs:
+                        raise TypeError(f"{func.__qualname__}() got multiple values for argument '{name}'")
+                    kwargs[name] = value
+                deprecate_with_replacement(
+                    f"Passing positional arguments to {func.__qualname__}()", "keyword arguments", removed_in
+                )
+            return func(*args[:positional_count], **kwargs)
+
+        return cast(Callable[_P, _R], wrapper)
+
+    return decorator
 
 
 def deprecate_no_replacement(name: str, removed_in: str) -> None:
@@ -414,7 +552,7 @@ def deprecate_no_replacement(name: str, removed_in: str) -> None:
     deprecate(f"{name} is deprecated and will be removed in pypdf {removed_in}.", 4)
 
 
-def deprecation_no_replacement(name: str, removed_in: str) -> None:
+def deprecation_no_replacement(name: str, removed_in: str) -> NoReturn:
     """Raise an exception that a feature was already removed without replacement."""
     deprecation(f"{name} is deprecated and was removed in pypdf {removed_in}.")
 
@@ -428,10 +566,13 @@ def logger_error(message: str, *, source: str, **values: Any) -> None:
     See the docs on when to use which:
     https://pypdf.readthedocs.io/en/latest/user/suppress-warnings.html
     """
-    logging.getLogger(source).error(message, values)
+    if values:
+        logging.getLogger(source).error(message, values)
+    else:
+        logging.getLogger(source).error(message)
 
 
-def logger_warning(msg: str, src: str) -> None:
+def logger_warning(message: str, *, source: str, **values: Any) -> None:
     """
     Use this instead of logger.warning directly.
 
@@ -447,7 +588,13 @@ def logger_warning(msg: str, src: str) -> None:
       pypdf could apply a robustness fix to still read it. This applies mainly
       to strict=False mode.
     """
-    logging.getLogger(src).warning(msg)
+    if values:
+        logging.getLogger(source).warning(message, values)
+    else:
+        # Keep parity with logger_error and support plain warning messages.
+        # Passing an empty dict to logging is not equivalent to passing no args:
+        # plain messages would fail while being formatted.
+        logging.getLogger(source).warning(message)
 
 
 def rename_kwargs(
@@ -495,6 +642,22 @@ def _human_readable_bytes(bytes: int) -> str:
     return f"{bytes / 10**9:.1f} GB"
 
 
+def get_stream_size(stream: StreamType) -> int:
+    position = stream.tell()
+    stream.seek(0, os.SEEK_END)
+    size = stream.tell()
+    stream.seek(position)
+    return size
+
+
+def get_stream_data(stream: StreamType) -> bytes:
+    position = stream.tell()
+    stream.seek(0, os.SEEK_SET)
+    data = stream.read(-1)
+    stream.seek(position)
+    return cast(bytes, data)
+
+
 # The following class has been copied from Django:
 # https://github.com/django/django/blob/adae619426b6f50046b3daaa744db52989c9d6db/django/utils/functional.py#L51-L65
 # It received some modifications to comply with our own coding standards.
@@ -536,13 +699,13 @@ class classproperty:  # noqa: N801
     that can be accessed directly from the class.
     """
 
-    def __init__(self, method=None) -> None:  # type: ignore  # noqa: ANN001
+    def __init__(self, method=None) -> None:  # type: ignore[no-untyped-def]  # noqa: ANN001
         self.fget = method
 
-    def __get__(self, instance, cls=None) -> Any:  # type: ignore  # noqa: ANN001
+    def __get__(self, instance, cls=None) -> Any:  # type: ignore[no-untyped-def]  # noqa: ANN001
         return self.fget(cls)
 
-    def getter(self, method) -> Self:  # type: ignore  # noqa: ANN001
+    def getter(self, method) -> Self:  # type: ignore[no-untyped-def]  # noqa: ANN001
         self.fget = method
         return self
 
@@ -559,7 +722,7 @@ class File:
     """
     Data as bytes.
     """
-    indirect_reference: Optional[IndirectObject] = None
+    indirect_reference: IndirectObject | None = None
     """
     Reference to the object storing the stream.
     """
@@ -589,8 +752,6 @@ class Version:
                 continue
             integer_prefix = match.group(1)
             suffix = match.group(2)
-            if integer_prefix is None:
-                integer_prefix = 0
             parsed_components.append((int(integer_prefix), suffix))
         return parsed_components
 
@@ -605,9 +766,9 @@ class Version:
 
     def __lt__(self, other: Any) -> bool:
         if not isinstance(other, Version):
-            raise ValueError(f"Version cannot be compared against {type(other)}")
+            raise TypeError(f"Version cannot be compared against {type(other)}")
 
-        for self_component, other_component in zip(self.components, other.components):
+        for self_component, other_component in zip(self.components, other.components, strict=False):
             self_value, self_suffix = self_component
             other_value, other_suffix = other_component
 
@@ -622,3 +783,10 @@ class Version:
                 return False
 
         return len(self.components) < len(other.components)
+
+
+@dataclass
+class _TraversalState:
+    """Sometimes we need mutable objects which just count something."""
+    entry_count: int = 0
+    has_logged: bool = False
