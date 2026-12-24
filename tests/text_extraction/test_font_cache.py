@@ -180,6 +180,31 @@ def test_font_cache__size_includes_all_characters_of_a_mapping() -> None:
     assert font_cache._size >= size_without_mapping + 200
 
 
+def test_font_cache__size_includes_the_font_itself() -> None:
+    """
+    A font without any mapping or widths counts with its overhead and name.
+
+    A Type0 font can have neither /ToUnicode nor /W (ISO 32000-2:2020, 9.7).
+    """
+    descendant_font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/CIDFontType2"),
+        NameObject("/BaseFont"): NameObject("/Unknown"),
+    })
+    font_dictionary = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type0"),
+        NameObject("/BaseFont"): NameObject("/" + "A" * 100),
+        NameObject("/Encoding"): NameObject("/Identity-H"),
+        NameObject("/DescendantFonts"): ArrayObject([descendant_font]),
+    })
+    font_cache = FontCache()
+    font = font_cache.get_font(font_dictionary)
+
+    assert font.character_map == {}
+    assert font_cache._size >= 10 + 100
+
+
 def test_font_cache__least_recently_used_font_is_released_first(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     A font that was used recently is kept when the size limit is exceeded.

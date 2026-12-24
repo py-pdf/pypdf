@@ -417,8 +417,10 @@ class FontCache:
             self._fonts.move_to_end(id(font_dictionary))
             return entry[1]
         font = Font.from_font_resource(font_dictionary)
+        # Even an empty font takes about 1 kB, as much as 10 characters
+        size = 10 + len(font.name)
         # A /ToUnicode CMap can map one code to many characters
-        size = sum(max(1, len(text)) for text in font.character_map.values())
+        size += sum(max(1, len(text)) for text in font.character_map.values())
         size += len(font.character_widths)
         if isinstance(font.encoding, dict):
             size += len(font.encoding)
