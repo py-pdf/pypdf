@@ -145,6 +145,7 @@ def _add_form_xobject_operations(
             form_state_mgr,
             text_content.resources,
             context,
+            is_form_xobject=True,
         )
         bt_groups.extend(form_bts)
         tj_ops.extend(form_tjs)
@@ -384,6 +385,7 @@ def _collect_text_show_operations(
     state_mgr: TextStateManager,
     resources: "DictionaryObject | None",
     context: "TextExtractionContext | None",
+    is_form_xobject: bool = False,
 ) -> tuple[list[BTGroup], list[TextStateParams]]:
     """Collect raw BTGroups and TextStateParams from a page or form XObject stream."""
     bt_groups: list[BTGroup] = []
@@ -405,7 +407,10 @@ def _collect_text_show_operations(
             _add_form_xobject_operations(
                 operands, resources, state_mgr, strip_rotated, context, bt_groups, tj_ops
             )
-        elif op == b"cm":
+        elif op == b"cm" and is_form_xobject:
+            # Top-level cm operators of the page itself are deliberately ignored
+            # (existing layout mode behaviour), but must be honoured inside form
+            # XObjects so that their text is positioned relative to the page.
             state_mgr.add_cm(*operands)
         elif op == b"Tf":
             set_font_operation(state_mgr, fonts, operands)
