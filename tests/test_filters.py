@@ -572,12 +572,14 @@ def test_index_lookup():
     data = reader.pages[-1].images[-1]
     assert data.image.mode == "RGB"
     assert image_similarity(data.image, refimg) > 0.999
-    # indexed CMYK images
-    # currently with a TODO as we convert the palette to RGB
+    # Indexed CMYK image with an /SMask: the CMYK palette becomes an RGB
+    # palette, and the soft mask gives the pixels 249 different opacities.
+    # PNG keeps one opacity per palette entry at most (tRNS), so the image
+    # becomes RGBA and not PA.
     reader = PdfReader(BytesIO(get_data_from_url(name="tika-972174.pdf")))
     refimg = Image.open(BytesIO(get_data_from_url(name="usa.png")))
     data = reader.pages[0].images["/Im3"]
-    # assert data.image.mode == "PA" but currently "RGBA"
+    assert data.image.mode == "RGBA"
     assert image_similarity(data.image, refimg) > 0.999
 
 
@@ -1078,6 +1080,33 @@ def test_brotli_decode_stream_data():
     assert decode_stream_data(stream) == original
 
 
+@pytest.mark.samples
+def test_brotli_decode__image_predictor_matches_flate():
+    """
+    Regression test for issue #4384.
+
+    The PDF embeds the same 256x250 RGB test image (five 50-row bands covering PNG
+    predictors None, Sub, Up, Average, and Paeth) twice on page 0: ``/Reference``
+    with ``/FlateDecode`` and ``/Candidate`` with ``/BrotliDecode``, both using ``/Predictor 15``.
+    Both images must yield identical decoded bytes.
+    """
+    pytest.importorskip("brotli", reason="Requires brotli")
+
+    reader = PdfReader(SAMPLE_ROOT / "033-brotli-predictors" / "brotli-predictors.pdf")
+    xobjects = reader.pages[0]["/Resources"]["/XObject"]
+    reference = xobjects["/Reference"].get_object()
+    candidate = xobjects["/Candidate"].get_object()
+
+    assert reference["/Filter"] == "/FlateDecode"
+    assert candidate["/Filter"] == "/BrotliDecode"
+    assert candidate["/DecodeParms"]["/Predictor"] == 15
+    assert candidate.get_data() == reference.get_data()
+
+    images = reader.pages[0].images
+    assert len(images) == 2
+    assert images[1].image.tobytes() == images[0].image.tobytes()
+
+
 def test_brotli_pdf_roundtrip():
     """A PDF with BrotliDecode-compressed content stream can be read back."""
     pytest.importorskip("brotli", reason="Requires brotli")
@@ -1385,6 +1414,34 @@ def test_lzwdecode__predictor(predictor, predicted):
     assert LZWDecode.decode(encoded, parameters) == b"\x0a\x14\x1e\x28\x32\x3c\x0b\x15\x1f\x29\x33\x3d"
 
 
+@pytest.mark.parametrize("early_change", [0, 1])
+def test_lzwdecode__early_change(early_change):
+    # 256 distinct bytes give enough codes to reach the first width change.
+    data = bytes(range(256))
+    encoded = LzwCodec(early_change=early_change).encode(data)
+    parameters = DictionaryObject({
+        NameObject("/EarlyChange"): NumberObject(early_change),
+    })
+
+    assert LZWDecode.decode(encoded, parameters) == data
+
+    # Without the entry, the default value of 1 applies.
+    decoded_without_parameters = LZWDecode.decode(encoded)
+    if early_change == 1:
+        assert decoded_without_parameters == data
+    else:
+        assert decoded_without_parameters != data
+
+
+def test_lzwdecode__invalid_early_change(caplog):
+    data = b"Hello, World!"
+    encoded = LzwCodec().encode(data)
+    parameters = DictionaryObject({NameObject("/EarlyChange"): NumberObject(2)})
+
+    assert LZWDecode.decode(encoded, parameters) == data
+    assert "Ignoring invalid /EarlyChange value: 2" in caplog.text
+
+
 @pytest.mark.timeout(10)  # Has been 20 seconds before.
 def test_flatedecode__decode_png_prediction__speed():
     columns = 4096
@@ -1397,39 +1454,61 @@ def test_flatedecode__decode_png_prediction__speed():
         raw[row * row_length] = 0
     data = bytes(raw)
 
-    Predictor._decode_png_prediction(data=data, columns=columns, row_length=row_length)
+    Predictor._decode_png_prediction(data=data, bpp=1, row_length=row_length)
 
 
-_LOW_BIT_DEPTH_PNG_PREDICTION = pytest.mark.xfail(
-    reason="#4308: For fewer than 8 bits per pixel, the bytes per pixel are rounded down to 0 instead of up to 1",
-    strict=True,
+@pytest.mark.parametrize(
+    ("colors", "bits_per_component", "columns", "encoded", "expected"),
+    [
+        pytest.param(1, 1, 16, b"\x0f\xe1", b"\x0f\xf0", id="1-bit-gray"),
+        pytest.param(1, 2, 8, b"\x0f\xe1", b"\x0f\xf0", id="2-bit-gray"),
+        pytest.param(1, 4, 4, b"\x0f\xe1", b"\x0f\xf0", id="4-bit-gray"),
+        pytest.param(3, 2, 4, b"\x12\x22\x22", b"\x12\x34\x56", id="2-bit-rgb"),
+        # A pixel has 12 bits, so the byte to the left is two bytes before.
+        pytest.param(3, 4, 2, b"\x12\x34\x44", b"\x12\x34\x56", id="4-bit-rgb"),
+    ],
 )
+def test_flatedecode__png_sub_filter__fewer_than_8_bits_per_component(
+    colors: int, bits_per_component: int, columns: int, encoded: bytes, expected: bytes
+) -> None:
+    """
+    The PNG filter Sub is reversed for images with fewer than 8 bits per component.
+
+    ISO 32000-2:2020, 7.4.4.4 (predictor functions), which refers to
+    ISO/IEC 15948:2004 for the PNG filters: they add the byte one pixel to
+    the left, with the size of a pixel rounded up to whole bytes.
+    """
+    parameters = DictionaryObject({
+        NameObject("/Predictor"): NumberObject(15),
+        NameObject("/Colors"): NumberObject(colors),
+        NameObject("/BitsPerComponent"): NumberObject(bits_per_component),
+        NameObject("/Columns"): NumberObject(columns),
+    })
+    sub_filter = b"\x01"
+    assert FlateDecode.decode(zlib.compress(sub_filter + encoded), parameters) == expected
 
 
 @pytest.mark.samples
 @pytest.mark.parametrize(
     ("pdf_path", "page_index", "bytes_per_row"),
     [
-        ("031-png-predictors/png-predictors.pdf", 0, 256 * 3),  # RGB, 8 bits per component
+        pytest.param("031-png-predictors/png-predictors.pdf", 0, 256 * 3, id="8-bit-rgb"),
         pytest.param(
             "032-png-predictors-low-bit-depth/png-predictors-low-bit-depth.pdf",
             0,
             256 // 8,
-            marks=_LOW_BIT_DEPTH_PNG_PREDICTION,
             id="1-bit",
         ),
         pytest.param(
             "032-png-predictors-low-bit-depth/png-predictors-low-bit-depth.pdf",
             1,
             256 // 4,
-            marks=_LOW_BIT_DEPTH_PNG_PREDICTION,
             id="2-bit",
         ),
         pytest.param(
             "032-png-predictors-low-bit-depth/png-predictors-low-bit-depth.pdf",
             2,
             256 // 2,
-            marks=_LOW_BIT_DEPTH_PNG_PREDICTION,
             id="4-bit",
         ),
     ],
@@ -1492,7 +1571,7 @@ def test_flatedecode__decode_png_prediction__matches_png_decoder(color_type, byt
     with Image.open(BytesIO(png)) as image:
         expected = image.tobytes()
 
-    assert Predictor._decode_png_prediction(data=bytes(data), columns=columns, row_length=row_length) == expected
+    assert Predictor._decode_png_prediction(data=bytes(data), bpp=bytes_per_pixel, row_length=row_length) == expected
 
 
 _FLATE_IMAGE_DATA = (

@@ -299,6 +299,15 @@ class Font:
         encoding: str | dict[int, str],
         character_map: dict[Any, Any],
     ) -> str:
+        """
+        Find the character code representing a space glyph.
+
+        Returns an empty string when no space glyph can be identified, e.g. for a
+        CID font whose ``/ToUnicode`` map never assigns a CID to U+0020 because
+        the space glyph is never drawn. Callers must not treat the literal ``" "``
+        (chr(32)) as a stand-in for an unresolved CID: for composite fonts, CID
+        32 has no special meaning and may be some unrelated glyph.
+        """
         space_char = " "
         for glyph_id, char_str in character_map.items():
             if char_str == space_char:
@@ -309,7 +318,7 @@ class Font:
                 if char_str == space_char:
                     return chr(char_code)
 
-        return space_char
+        return ""
 
     @staticmethod
     def _get_type3_width_scale(pdf_font_dict: DictionaryObject) -> float:
@@ -356,7 +365,7 @@ class Font:
         flags: int,
         space_char: str
     ) -> float:
-        space_width = character_widths.get(space_char, 0)
+        space_width = character_widths.get(space_char, 0) if space_char else 0
         if space_width > 0:
             return space_width
 
