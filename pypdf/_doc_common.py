@@ -84,6 +84,7 @@ from .generic import (
 )
 from .generic._data_structures import _flatten_name_tree, _iter_name_tree
 from .generic._files import EmbeddedFile
+from .generic._structure import StructTree
 from .types import OutlineType, PagemodeType
 from .xmp import XmpInformation
 
@@ -1794,6 +1795,19 @@ class PdfDocCommon(ABC):
     def attachment_list(self) -> Iterator[EmbeddedFile]:
         """Iterable of attachment objects."""
         yield from EmbeddedFile._load(self.root_object, strict=self.strict)
+
+    @property
+    def structure_tree(self) -> StructTree | None:
+        """
+        The logical structure tree of a tagged PDF file, or ``None`` if the document has none.
+
+        Screen readers and other assistive technology read a document through its
+        structure tree. It can be used to check whether figures carry an alternate
+        description, for example.
+
+        The tree is parsed lazily, while walking it.
+        """
+        return StructTree._load(self)
 
     @abstractmethod
     def _get_pdf_bytes(self) -> bytes:

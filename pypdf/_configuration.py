@@ -125,6 +125,14 @@ class Configuration:
     named_destinations_maximum_depth: int = 100
     """The maximum allowed depth for a named destination name tree."""
 
+    structure_tree_maximum_entries: int = 1_000_000
+    """
+    The maximum allowed number of structure elements visited when walking the logical structure tree
+    of a tagged PDF file.
+    """
+    structure_tree_maximum_depth: int = 100
+    """The maximum allowed nesting depth of structure elements in the logical structure tree."""
+
     annotations_maximum_per_page: int = 100_000
     """
     The maximum allowed number of annotations processed per page when merging
