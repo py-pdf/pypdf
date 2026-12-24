@@ -6,6 +6,7 @@ Some parts are still in _page.py. In doubt, they will stay there.
 
 import math
 import re
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from typing import Any, Literal, cast
 
@@ -406,26 +407,27 @@ class FontCache:
     def __init__(self) -> None:
         # By the id of the font dictionary, which is kept so that its id stays unique.
         # The int is the size of the font. The least recently used font comes first.
-        self._fonts: dict[int, tuple[DictionaryObject, Font, int]] = {}
+        self._fonts: OrderedDict[int, tuple[DictionaryObject, Font, int]] = OrderedDict()
         self._size = 0
 
     def get_font(self, font_dictionary: DictionaryObject) -> Font:
         """Get the Font of a font dictionary, which is created at the first use."""
-        entry = self._fonts.pop(id(font_dictionary), None)
-        if entry is None:
-            font = Font.from_font_resource(font_dictionary)
-            size = len(font.character_map) + len(font.character_widths)
-            if isinstance(font.encoding, dict):
-                size += len(font.encoding)
-            entry = (font_dictionary, font, size)
-            self._size += size
-        self._fonts[id(font_dictionary)] = entry
-        return entry[1]
+        entry = self._fonts.get(id(font_dictionary))
+        if entry is not None:
+            self._fonts.move_to_end(id(font_dictionary))
+            return entry[1]
+        font = Font.from_font_resource(font_dictionary)
+        size = len(font.character_map) + len(font.character_widths)
+        if isinstance(font.encoding, dict):
+            size += len(font.encoding)
+        self._fonts[id(font_dictionary)] = (font_dictionary, font, size)
+        self._size += size
+        return font
 
     def limit_size(self) -> None:
         """Remove the least recently used fonts until the size limit is met."""
         while self._size > self.MAXIMUM_SIZE:
-            _, _, size = self._fonts.pop(next(iter(self._fonts)))
+            _, (_, _, size) = self._fonts.popitem(last=False)
             self._size -= size
 
 
