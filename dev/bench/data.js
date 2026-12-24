@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798102825234,
+  "lastUpdate": 1798105275478,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -139529,6 +139529,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.003368974119142855",
             "extra": "mean: 364.3836978000053 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "metsw24@gmail.com",
+            "name": "metsw24-max",
+            "username": "metsw24-max"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4b6ca7cbc4ff90ddd5280053afe364cba9db25d9",
+          "message": "ENH: Honour /EarlyChange when decoding LZW streams (#4684)\n\nLZWDecode ignored the /EarlyChange entry of /DecodeParms, so the LZW code\nwidth always grew one code early. A stream written with /EarlyChange 0\npostpones that growth and was therefore read with the wrong width from the\n255th code onwards, decoding to unrelated bytes without any warning. The\nvalue is now passed into LzwCodec, which shifts the three width transitions\nby it in both directions.",
+          "timestamp": "2026-12-24T10:38:53+01:00",
+          "tree_id": "44a768f785688ae3bfa1b3e131b9087250289b40",
+          "url": "https://github.com/py-pdf/pypdf/commit/4b6ca7cbc4ff90ddd5280053afe364cba9db25d9"
+        },
+        "date": 1798105257883,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 8.549584894996652,
+            "unit": "iter/sec",
+            "range": "stddev: 0.008248243401976189",
+            "extra": "mean: 116.96474300000403 msec\nrounds: 8"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 15.852926648317142,
+            "unit": "iter/sec",
+            "range": "stddev: 0.05804595293511527",
+            "extra": "mean: 63.07983517391437 msec\nrounds: 23"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.360333049322667,
+            "unit": "iter/sec",
+            "range": "stddev: 0.017988666338107896",
+            "extra": "mean: 2.7752103280000027 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 22.703309727845646,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0020609259776115793",
+            "extra": "mean: 44.04644133333117 msec\nrounds: 18"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.1385983678988942,
+            "unit": "iter/sec",
+            "range": "stddev: 0.05128595604858915",
+            "extra": "mean: 7.215092177200006 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.5664865216878903,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0028403307983298964",
+            "extra": "mean: 638.3712762000016 msec\nrounds: 5"
           }
         ]
       }
