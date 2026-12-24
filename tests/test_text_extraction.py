@@ -37,6 +37,7 @@ from pypdf.generic import (
     ContentStream,
     DecodedStreamObject,
     DictionaryObject,
+    IndirectObject,
     NameObject,
     NullObject,
     NumberObject,
@@ -1210,7 +1211,8 @@ def test_fixed_width_page__excessive_needed_spaces(caplog):
     assert caplog.messages == ["Limiting excessive whitespace from 13000 to 10000 characters."]
 
 
-def test_page__extract_text__xform__self_references(caplog):
+@pytest.mark.parametrize("extraction_mode", [pytest.param("plain", id="plain"), pytest.param("layout", id="layout")])
+def test_page__extract_text__xform__self_references(caplog, extraction_mode: str):
     writer = PdfWriter()
     page = writer.add_blank_page(width=10, height=10)
 
@@ -1230,7 +1232,7 @@ def test_page__extract_text__xform__self_references(caplog):
     content.set_data(b"q /X1 Do Q")
     page.replace_contents(content)
 
-    assert page.extract_text() == ""
+    assert page.extract_text(extraction_mode=extraction_mode) == ""
     assert caplog.messages == ["Detected cyclic form XObject reference, skipping /X1."]
 
 
@@ -1246,10 +1248,13 @@ def test_extract_xform_text__one_form_of_a_page():
     xform = page["/Resources"]["/XObject"]["/Group_6"].get_object()
 
     text = page.extract_xform_text(xform)
+    layout_text = page.extract_text(extraction_mode="layout")
 
     assert "Esri, TomTom" in text
     assert "OpenStreetMap" in text
     assert text in page.extract_text()
+    assert "Esri, TomTom" in layout_text
+    assert "OpenStreetMap" in layout_text
 
 
 def _create_page_with_utf16_cmap_font(data: bytes) -> PageObject:
@@ -1562,14 +1567,20 @@ def _generate_dag_with_forms(depth: int) -> bytes:
 
 
 @pytest.mark.timeout(5)
-def test_extract_text__form_xobject__limit(caplog) -> None:
+@pytest.mark.parametrize(
+    ("extraction_mode", "expected_text"),
+    [
+        pytest.param("plain", ".\n" * 46, id="plain"),
+        pytest.param("layout", "." * 46, id="layout"),
+    ],
+)
+def test_extract_text__form_xobject__limit(caplog, extraction_mode: str, expected_text: str) -> None:
     # Takes about 15 seconds without fix.
     reader = PdfReader(BytesIO(_generate_dag_with_forms(12)))
     page = reader.pages[0]
     with apply_configuration(xform_maximum_invocations_per_extraction=100):
-        text = page.extract_text()
-    assert len(text) == 92
-    assert text == ".\n" * 46
+        text = page.extract_text(extraction_mode=extraction_mode)
+    assert text == expected_text
     assert caplog.messages == [
         "Exceeded 100 form XObject invocations while extracting text; further form content is skipped."
     ]
@@ -2218,6 +2229,7 @@ def test_extract_text__content_without_text_operators_is_parsed_for_visitors(vis
     parse.assert_called_once()
 
 
+@pytest.mark.parametrize("extraction_mode", [pytest.param("plain", id="plain"), pytest.param("layout", id="layout")])
 @pytest.mark.parametrize(
     ("build_page", "content"),
     [
@@ -2233,14 +2245,63 @@ def test_extract_text__content_without_text_operators_is_parsed_for_visitors(vis
         ),
     ],
 )
-def test_extract_text__each_text_operator(build_page: Callable[[bytes], BytesIO], content: bytes) -> None:
+def test_extract_text__each_text_operator(
+    build_page: Callable[[bytes], BytesIO], content: bytes, extraction_mode: str
+) -> None:
     """
     extract_text() extracts the text of each operator that can add text.
 
     These are the text-showing operators (ISO 32000-2:2020, 9.4.3, Table 107)
     and Do with a form XObject (8.8.1, Table 86).
     """
-    assert PdfReader(build_page(content)).pages[0].extract_text() == "Hello"
+    assert PdfReader(build_page(content)).pages[0].extract_text(extraction_mode=extraction_mode) == "Hello"
+
+
+def test_extract_text__layout_form_xobject(caplog) -> None:
+    """Layout mode extracts form XObject text with /Matrix, state isolation, and ROB guards."""
+    # Real PDF with scaled form /Matrix [0.10022, 0, 0, 0.074093, 0, 0] (/Meta84).
+    geobase_page = PdfReader(RESOURCE_ROOT / "GeoBase_NHNC1_Data_Model_UML_EN.pdf").pages[9]
+    assert "cd Hydro Network" in geobase_page.extract_text(extraction_mode="layout")
+
+    # Page CTM + Form /Matrix positioning, plus graphics/text state isolation (200 Tz inside form
+    # must not compress spacing of page text painted after Do).
+    pdf = _page_with_form_xobject(
+        b"BT /F1 12 Tf 1 0 0 1 50 700 Tm (Left) Tj ET "
+        b"q 1 0 0 1 100 0 cm /Fx Do Q "
+        b"BT /F1 12 Tf 1 0 0 1 50 650 Tm (A) Tj 40 0 Td (B) Tj ET",
+        [1, 0, 0, 1, 80, 0],
+        b"BT /F1 12 Tf 200 Tz 1 0 0 1 20 700 Tm (Right) Tj ET",
+    )
+    lines = PdfReader(pdf).pages[0].extract_text(extraction_mode="layout").splitlines()
+    assert lines[0].startswith("Left")
+    assert lines[0].endswith("Right")
+    assert len(lines[0]) > len("LeftRight") + 5
+    assert "A" in lines[-1]
+    assert "B" in lines[-1]
+    assert "AB" not in lines[-1]
+
+    # Non-form XObjects (/Image), dangling indirect references, text-free forms, and bare Do
+    # without page resources must not crash or parse text-free form streams.
+    assert text_show_operations(ops=iter([([NameObject("/Fx")], b"Do")]), fonts={}) == []
+    reader = PdfReader(
+        _page_with_form_xobject(
+            b"q /Fx Do /Im Do /Missing Do Q",
+            [1, 0, 0, 1, 0, 0],
+            b"0.5 g 0 0 10 10 re f",
+        )
+    )
+    image = DecodedStreamObject()
+    image[NameObject("/Subtype")] = NameObject("/Image")
+    xobjects = reader.pages[0]["/Resources"]["/XObject"]
+    xobjects[NameObject("/Im")] = image
+    xobjects[NameObject("/Missing")] = IndirectObject(9999, 0, reader)
+    with mock.patch.object(
+        ContentStream, "_parse_content_stream", autospec=True, side_effect=ContentStream._parse_content_stream
+    ) as parse:
+        assert reader.pages[0].extract_text(extraction_mode="layout") == ""
+        # Only the page content stream is parsed; the text-free form /Fx is skipped by _has_text_operator.
+        parse.assert_called_once()
+    assert any("Impossible to decode XFormObject /Missing" in msg for msg in caplog.messages)
 
 
 @pytest.mark.enable_socket
