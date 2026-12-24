@@ -1580,9 +1580,16 @@ class PdfWriter(PdfDocCommon):
         """Patch up links that were added to the document earlier, to
         make sure they still point to the same pages.
         """
+        known_source_destinations: dict[PdfReader, dict[str, Destination]] = {}
         known_names: set[str] | None = None
         for (new_link, old_link) in self._unresolved_links:
-            old_page = old_link.find_referenced_page()
+            if isinstance(old_link, NamedReferenceLink):
+                source_pdf = old_link._source_pdf
+                if source_pdf not in known_source_destinations:
+                    known_source_destinations[source_pdf] = source_pdf.named_destinations
+                old_page = old_link.find_referenced_page(named_destinations=known_source_destinations[source_pdf])
+            else:
+                old_page = old_link.find_referenced_page()
             if not old_page:
                 continue
             new_page = self._merged_in_pages.get(old_page)

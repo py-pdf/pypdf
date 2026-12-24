@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from .._page import PageObject
     from .._reader import PdfReader
     from .._writer import PdfWriter
+    from . import Destination
 
 
 class NamedReferenceLink:
@@ -47,8 +48,22 @@ class NamedReferenceLink:
         self._reference = reference
         self._source_pdf = source_pdf
 
-    def find_referenced_page(self) -> IndirectObject | None:
-        destination = self._source_pdf.named_destinations.get(str(self._reference))
+    def find_referenced_page(
+        self,
+        *,
+        named_destinations: dict[str, "Destination"] | None = None,
+    ) -> IndirectObject | None:
+        """
+        Find the page in the source PDF which the named destination of the link points to.
+
+        Args:
+            named_destinations: Named destinations of the source PDF. Collecting them
+                is expensive if the source is a PdfWriter, thus callers resolving
+                many links should pass them.
+        """
+        if named_destinations is None:
+            named_destinations = self._source_pdf.named_destinations
+        destination = named_destinations.get(str(self._reference))
         if not destination:
             return None
         page = destination.page
