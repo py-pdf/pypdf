@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798102704630,
+  "lastUpdate": 1798102825234,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -194245,6 +194245,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0650549015488751",
             "extra": "mean: 685.0196652000022 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "info@martin-thoma.de",
+            "name": "Martin Thoma",
+            "username": "MartinThoma"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "0bb1c4ddf3f4275221d6a57b57a40d9f0b96e404",
+          "message": "TST: Expect RGBA for an indexed CMYK image with a soft mask (#4699)\n\ntest_index_lookup had a TODO that expected mode PA for /Im3 of\ntika-972174.pdf, an indexed image with a CMYK palette and an /SMask, and\nnoted that pypdf gives RGBA.\n\nPA cannot be the result. The soft mask gives the 293 x 209 pixels 249\ndifferent opacities, and an image with an /SMask is returned as PNG,\nwhich keeps at most one opacity per palette entry (tRNS). Pillow refuses\nto write mode PA as PNG. The CMYK palette has to become an RGB palette\neither way, as Pillow palettes are RGB.\n\nSo RGBA is the right mode. The test now asserts it and says why, instead\nof the TODO.\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-24T09:56:48+01:00",
+          "tree_id": "75e982b4a2098a9ed7aa3382040d8ac6be7b1f32",
+          "url": "https://github.com/py-pdf/pypdf/commit/0bb1c4ddf3f4275221d6a57b57a40d9f0b96e404"
+        },
+        "date": 1798102813914,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 66.08110968552911,
+            "unit": "iter/sec",
+            "range": "stddev: 0.009874435228256708",
+            "extra": "mean: 15.132917784808125 msec\nrounds: 79"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 44.34239923278863,
+            "unit": "iter/sec",
+            "range": "stddev: 0.011565269262134381",
+            "extra": "mean: 22.551779274508856 msec\nrounds: 51"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.690999303969474,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0619123878866743",
+            "extra": "mean: 591.3662989999978 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 51.123609239042935,
+            "unit": "iter/sec",
+            "range": "stddev: 0.017818146564211365",
+            "extra": "mean: 19.560434305884318 msec\nrounds: 85"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.31395190870773215,
+            "unit": "iter/sec",
+            "range": "stddev: 0.05209402979842266",
+            "extra": "mean: 3.185201211599997 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.851090080292582,
+            "unit": "iter/sec",
+            "range": "stddev: 0.03735034655401087",
+            "extra": "mean: 540.2222240000015 msec\nrounds: 5"
           }
         ]
       }
