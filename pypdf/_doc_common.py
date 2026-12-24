@@ -166,12 +166,13 @@ class DocumentInformation(DictionaryObject):
         Returns a ``TextStringObject`` or ``None`` if the title is not
         specified.
         """
-        return (
-            self._get_text(DocumentInformationAttributes.TITLE)
-            or self.get(DocumentInformationAttributes.TITLE).get_object()  # type: ignore[union-attr]
-            if self.get(DocumentInformationAttributes.TITLE)
-            else None
-        )
+        title = self._get_text(DocumentInformationAttributes.TITLE)
+        if title is not None:
+            return title
+        raw_title = self.get(DocumentInformationAttributes.TITLE)
+        if raw_title is not None:
+            return cast("str | None", raw_title.get_object())
+        return None
 
     @property
     def title_raw(self) -> str | None:
