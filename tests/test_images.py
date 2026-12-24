@@ -1443,3 +1443,26 @@ def test_image_file__width_height(directory: str, filename: str) -> None:
     assert image._image_data is not None  # Image loaded now.
 
     assert image.is_inline is ("inline" in filename)
+
+
+@pytest.mark.parametrize(
+    ("filename", "image_name", "abbreviation"),
+    [
+        ("GeoBase_NHNC1_Data_Model_UML_EN.pdf", "/Image7", "/DCT"),
+        ("issue-3850-1bit-indexed-flate.pdf", "/Im1", "/Fl"),
+    ],
+)
+def test_images__filter_abbreviation(filename: str, image_name: str, abbreviation: str) -> None:
+    """
+    An image XObject with an abbreviated filter name is extracted like one with the full name.
+
+    This test is a regression test for issue #4371
+    """
+    expected = PdfReader(RESOURCE_ROOT / filename).pages[0].images[image_name]
+
+    page = PdfReader(RESOURCE_ROOT / filename).pages[0]
+    page["/Resources"]["/XObject"][image_name][NameObject("/Filter")] = NameObject(abbreviation)
+    image = page.images[image_name]
+
+    assert image.name == expected.name
+    assert image.image == expected.image

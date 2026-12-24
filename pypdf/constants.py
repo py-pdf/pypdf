@@ -731,33 +731,32 @@ class ImageType(IntFlag):
     IMAGES = ALL  # for consistency with ObjectDeletionFlag
 
 
-_INLINE_IMAGE_VALUE_MAPPING = {
+# Abbreviated filter names (§8.9.7 of the 1.7 and 2.0 references) and their full names.
+_FILTER_ABBREVIATION_MAPPING: dict[str, str] = {
+    FilterTypeAbbreviations.AHx: FilterTypes.ASCII_HEX_DECODE,
+    FilterTypeAbbreviations.A85: FilterTypes.ASCII_85_DECODE,
+    FilterTypeAbbreviations.LZW: FilterTypes.LZW_DECODE,
+    FilterTypeAbbreviations.FL: FilterTypes.FLATE_DECODE,
+    FilterTypeAbbreviations.RL: FilterTypes.RUN_LENGTH_DECODE,
+    FilterTypeAbbreviations.CCF: FilterTypes.CCITT_FAX_DECODE,
+    FilterTypeAbbreviations.DCT: FilterTypes.DCT_DECODE,
+}
+
+_INLINE_IMAGE_VALUE_MAPPING: dict[str, str] = {
     # Short color space names.
     "/G": "/DeviceGray",
     "/RGB": "/DeviceRGB",
     "/CMYK": "/DeviceCMYK",
     "/I": "/Indexed",
     # Short filter names.
-    "/AHx": "/ASCIIHexDecode",
-    "/A85": "/ASCII85Decode",
-    "/LZW": "/LZWDecode",
-    "/Fl": "/FlateDecode",
-    "/RL": "/RunLengthDecode",
-    "/CCF": "/CCITTFaxDecode",
-    "/DCT": "/DCTDecode",
+    **_FILTER_ABBREVIATION_MAPPING,
     # Long color space names.
     "/DeviceGray": "/DeviceGray",
     "/DeviceRGB": "/DeviceRGB",
     "/DeviceCMYK": "/DeviceCMYK",
     "/Indexed": "/Indexed",
     # Long filter names.
-    "/ASCIIHexDecode": "/ASCIIHexDecode",
-    "/ASCII85Decode": "/ASCII85Decode",
-    "/LZWDecode": "/LZWDecode",
-    "/FlateDecode": "/FlateDecode",
-    "/RunLengthDecode": "/RunLengthDecode",
-    "/CCITTFaxDecode": "/CCITTFaxDecode",
-    "/DCTDecode": "/DCTDecode",
+    **{name: name for name in _FILTER_ABBREVIATION_MAPPING.values()},
     # Rendering intents (table 69 of ISO 3200-2:2020).
     "/AbsoluteColorimetric": "/AbsoluteColorimetric",
     "/RelativeColorimetric": "/RelativeColorimetric",
