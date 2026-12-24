@@ -404,25 +404,26 @@ class FontCache:
     MAXIMUM_SIZE = 1_000_000
 
     def __init__(self) -> None:
-        # By the id of the font dictionary, which is kept so that its id stays unique
-        self._fonts: dict[int, tuple[DictionaryObject, Font]] = {}
+        # By the id of the font dictionary, which is kept so that its id stays unique.
+        # The int is the size of the font. The least recently used font comes first.
+        self._fonts: dict[int, tuple[DictionaryObject, Font, int]] = {}
         self._size = 0
 
     def get_font(self, font_dictionary: DictionaryObject) -> Font:
         """Get the Font of a font dictionary, which is created at the first use."""
-        entry = self._fonts.get(id(font_dictionary))
-        if entry is not None:
-            return entry[1]
-        font = Font.from_font_resource(font_dictionary)
-        self._fonts[id(font_dictionary)] = (font_dictionary, font)
-        self._size += len(font.character_map) + len(font.character_widths)
-        return font
+        entry = self._fonts.pop(id(font_dictionary), None)
+        if entry is None:
+            font = Font.from_font_resource(font_dictionary)
+            entry = (font_dictionary, font, len(font.character_map) + len(font.character_widths))
+            self._size += entry[2]
+        self._fonts[id(font_dictionary)] = entry
+        return entry[1]
 
     def limit_size(self) -> None:
-        """Remove all fonts if they are too large to be kept for the next extraction."""
-        if self._size > self.MAXIMUM_SIZE:
-            self._fonts.clear()
-            self._size = 0
+        """Remove the least recently used fonts until the size limit is met."""
+        while self._size > self.MAXIMUM_SIZE:
+            _, _, size = self._fonts.pop(next(iter(self._fonts)))
+            self._size -= size
 
 
 def get_font_cache(pdf: Any) -> FontCache:

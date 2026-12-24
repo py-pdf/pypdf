@@ -126,3 +126,26 @@ def test_font_cache__large_fonts_are_not_kept(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(FontCache, "MAXIMUM_SIZE", 10)
     font_cache.limit_size()
     assert font_cache.get_font(font_dictionary) is not font
+
+
+def test_font_cache__least_recently_used_font_is_released_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    A font that was used recently is kept when the size limit is exceeded.
+
+    The limit has room for two of the three fonts, which have the same size.
+    The first one is used again, so the second one has to go.
+    """
+    first, second, third = (_create_font_dictionary() for _ in range(3))
+    font_cache = FontCache()
+    first_font = font_cache.get_font(first)
+    font_size = len(first_font.character_map) + len(first_font.character_widths)
+    second_font = font_cache.get_font(second)
+    third_font = font_cache.get_font(third)
+    font_cache.get_font(first)
+
+    monkeypatch.setattr(FontCache, "MAXIMUM_SIZE", 2 * font_size)
+    font_cache.limit_size()
+
+    assert font_cache.get_font(first) is first_font
+    assert font_cache.get_font(third) is third_font
+    assert font_cache.get_font(second) is not second_font
