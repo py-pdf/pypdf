@@ -63,3 +63,17 @@ writer = PdfWriter(clone_from=reader)
 # Save the new PDF to a file
 writer.write("out-decrypt.pdf")
 ```
+
+## FIPS mode
+
+You can allow `MD5` for `RC4` and `AES-128` encrypted files on systems running in FIPS mode:
+
+```python
+from pypdf import PdfReader, apply_configuration
+
+with apply_configuration(allow_md5_for_encryption_in_fips_mode=True):
+    reader = PdfReader("encrypted-file.pdf")
+    reader.decrypt("test")
+```
+
+This configuration value is described at {py:class}`~pypdf._configuration.Configuration`.
