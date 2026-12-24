@@ -155,6 +155,31 @@ def test_font_cache__size_includes_the_encoding() -> None:
     assert font_cache._size >= 256
 
 
+def test_font_cache__size_includes_all_characters_of_a_mapping() -> None:
+    """
+    A code that is mapped to many characters counts with all of them.
+
+    A /ToUnicode CMap can map one code to a string (ISO 32000-2:2020, 9.10.3).
+    """
+    to_unicode = DecodedStreamObject()
+    to_unicode.set_data(
+        b"begincmap\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+        b"1 beginbfchar\n<41> <" + b"0042" * 200 + b">\nendbfchar\nendcmap"
+    )
+    font_dictionary = _create_font_dictionary()
+    font_cache = FontCache()
+    font_cache.get_font(font_dictionary)
+    size_without_mapping = font_cache._size
+
+    font_dictionary = _create_font_dictionary()
+    font_dictionary[NameObject("/ToUnicode")] = to_unicode
+    font_cache = FontCache()
+    font = font_cache.get_font(font_dictionary)
+
+    assert font.character_map == {"A": "B" * 200}
+    assert font_cache._size >= size_without_mapping + 200
+
+
 def test_font_cache__least_recently_used_font_is_released_first(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     A font that was used recently is kept when the size limit is exceeded.

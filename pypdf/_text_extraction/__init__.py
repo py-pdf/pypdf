@@ -417,7 +417,9 @@ class FontCache:
             self._fonts.move_to_end(id(font_dictionary))
             return entry[1]
         font = Font.from_font_resource(font_dictionary)
-        size = len(font.character_map) + len(font.character_widths)
+        # A /ToUnicode CMap can map one code to many characters
+        size = sum(max(1, len(text)) for text in font.character_map.values())
+        size += len(font.character_widths)
         if isinstance(font.encoding, dict):
             size += len(font.encoding)
         self._fonts[id(font_dictionary)] = (font_dictionary, font, size)
