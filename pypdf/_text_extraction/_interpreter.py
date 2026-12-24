@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from .._codecs import encoding_dict_from_named_encoding
@@ -348,10 +349,10 @@ class TextInterpreter:
     def _handle_tj_array(self, operands: list[Any]) -> None:
         if not operands or not isinstance(operands[0], ArrayObject):
             return
-        for element in operands[0]:
+        for index, element in enumerate(operands[0]):
             # A name is a str too, but not text to show
             if isinstance(element, (str, bytes)) and not isinstance(element, NameObject):
-                self.extractor.show_text([element])
+                self.extractor.show_text([element], islice(operands[0], index + 1, None))
             if isinstance(element, (int, float, NumberObject, FloatObject)):
                 self.extractor.process_tj_offset(float(element))
 

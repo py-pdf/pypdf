@@ -646,6 +646,27 @@ def test_tj_gap_right_after_a_font_change_is_a_space() -> None:
 @pytest.mark.parametrize(
     ("content_stream", "expected"),
     [
+        pytest.param(b"200 700 Td (RIGHT) Tj -150 0 Td (LEFT) Tj", "RIGHT LEFT", id="far-to-the-left"),
+        # "Term" is 29.34 wide and ends where the dash starts
+        pytest.param(b"100 700 Td (- meaning) Tj -29.34 0 Td (Term) Tj", "- meaning Term", id="up-to-its-start"),
+        # Only the text up to the first word gap counts: "a b" as a whole would reach the previous text
+        pytest.param(b"200 700 Td (RIGHT) Tj -150 0 Td [(a) -12000 (b)] TJ", "RIGHT a b", id="with-a-word-gap"),
+        # The tilde is 7.01 wide and the letter starts 3 further left than the tilde
+        pytest.param(b"100 700 Td (~) Tj -3 0 Td (H) Tj", "~H", id="letter-below-an-accent"),
+        pytest.param(b"100 700 Td (S) Tj -8 0 Td (k=1) Tj", "Sk=1", id="limit-of-a-sum"),
+        # The first string alone ends before the sum, the strings together are drawn over it
+        pytest.param(b"100 700 Td (S) Tj -12 0 Td [(k) 20 (=1)] TJ", "Sk=1", id="kerned-limit-of-a-sum"),
+    ],
+)
+def test_text_shown_left_of_the_previous_text(content_stream: bytes, expected: str) -> None:
+    """Text shown wholly before the previous text on its line is a new word, text drawn over it is not."""
+    page = PdfReader(_page_with_helvetica(b"BT /F1 12 Tf " + content_stream + b" ET")).pages[0]
+    assert page.extract_text() == expected
+
+
+@pytest.mark.parametrize(
+    ("content_stream", "expected"),
+    [
         # ReportLab ends each drawString with T* (move to the next line) right before ET
         pytest.param(
             (
@@ -721,6 +742,12 @@ def test_move_without_text_after_it_keeps_a_label_with_its_value() -> None:
             b"1 0 0 1 40 700 Tm (add) Tj 1 0 0 1 40 700 Tm [-2668] TJ 20.016 0 Td (ress) Tj",
             "address",
             id="offset-then-td-to-the-end-of-the-text",
+        ),
+        # The move goes left of the text shown before, and the offset back to its end
+        pytest.param(
+            b"1 0 0 1 60 700 Tm (add) Tj 1 0 0 1 40 700 Tm [-3334.67 (ress)] TJ",
+            "address",
+            id="offset-after-a-move-to-the-left",
         ),
         # Without a move before it, an offset is still a word gap
         pytest.param(b"1 0 0 1 40 700 Tm (add) Tj [-1000 (ress)] TJ", "add ress", id="offset-without-a-move"),

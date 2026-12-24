@@ -27,11 +27,12 @@
 # ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from itertools import chain
 from typing import Any, NamedTuple
 
-from ..generic import DictionaryObject, TextStringObject
+from ..generic import DictionaryObject, NameObject, TextStringObject
 from ..generic._font import Font
 from . import OrientationNotFoundError, crlf_space_check, get_display_str, measure_shown_string, mult, orient
 from ._interpreter import TextState
@@ -52,6 +53,7 @@ class _PendingMove:
 
     str_widths: float  # Width of the text shown before the first of the moves
     font_state: _FontState  # Font values at the first of the moves
+    offset: float = 0.0  # Advance of the TJ offsets after the last of the moves
 
 
 class TextExtraction:
@@ -166,13 +168,43 @@ class TextExtraction:
             # the offset only moved the text matrix, and this move starts again from the
             # text line matrix (see process_tj_offset).
             self._pending_move.str_widths += str_widths
+            self._pending_move.offset = 0.0
 
-    def show_text(self, operands: list[Any]) -> None:
-        """Show the string in operands like Tj, after the pending move. Other operands show no text."""
+    def _measure_until_gap(self, elements: Iterable[Any]) -> float:
+        """Measure how far the strings among TJ elements reach, up to the first word gap."""
+        width = end = 0.0
+        for element in elements:
+            # A name is a str too, but not text to show
+            if isinstance(element, (str, bytes)) and not isinstance(element, NameObject):
+                width += measure_shown_string(
+                    element,
+                    self.state.font,
+                    self.state.font_size,
+                    self.state.character_spacing,
+                    self.state.word_spacing,
+                    self.state.horizontal_scaling,
+                )[2]
+                end = width
+            elif isinstance(element, (int, float)):
+                if -element >= self._synthetic_space_threshold:
+                    break
+                width -= float(element) * self.state.font_size * self.state.horizontal_scaling
+        return self.compute_str_widths(end)
+
+    def show_text(self, operands: list[Any], following: Iterable[Any] = ()) -> None:
+        """
+        Show the string in operands like Tj, after the pending move. Other operands show no text.
+
+        The elements that follow the string in a TJ array tell how far the text reaches.
+        """
         if self._pending_move is not None:
             pending_move = self._pending_move
             self._pending_move = None
-            self._post_process_text_operation(pending_move.str_widths, pending_move.font_state)
+            self._post_process_text_operation(
+                pending_move.str_widths,
+                pending_move.font_state,
+                pending_move.offset + self._measure_until_gap(chain(operands[:1], following)),
+            )
         self._handle_tj_operation(operands)
         self._post_process_text_operation(0.0)
 
@@ -187,6 +219,7 @@ class TextExtraction:
             advance = -offset * self.state.font_size * self.state.horizontal_scaling
             self._actual_str_size["str_widths"] += advance
             self._pending_move.str_widths -= self.compute_str_widths(advance)
+            self._pending_move.offset += self.compute_str_widths(advance)
             return
         # The offset moved the pen, so it counts towards the width and the added space does not.
         # Like the glyph widths, it is scaled horizontally.
@@ -211,7 +244,9 @@ class TextExtraction:
             self._actual_str_size["str_height"],
         )
 
-    def _post_process_text_operation(self, str_widths: float, font_state: _FontState | None = None) -> None:
+    def _post_process_text_operation(
+        self, str_widths: float, font_state: _FontState | None = None, shown_width: float = 0.0
+    ) -> None:
         """Handle common post-processing for text positioning operations."""
         text_was_empty = self.text == ""
         if font_state is None:
@@ -231,6 +266,7 @@ class TextExtraction:
                 self.compute_str_widths(font_state.synthetic_space_threshold * font_state.font_size),
                 font_state.str_height,
                 self._line_span,
+                shown_width,
             )
             if text_was_empty or self.text == "":
                 self.memo_cm = self.state.cm_matrix.copy()

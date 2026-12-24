@@ -125,6 +125,7 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
     spacewidth: float,
     str_height: float,
     line_span: tuple[int, float, float] | None,
+    shown_width: float = 0.0,
 ) -> tuple[str, str, list[float], list[float], tuple[int, float, float] | None]:
     cm_prev = cmtm_prev[0]
     tm_prev = cmtm_prev[1]
@@ -145,6 +146,7 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
     # matrices instead of the text matrices alone.
     scale_prev_x = math.sqrt(m_prev[0]**2 + m_prev[1]**2)
     scale_prev_y = math.sqrt(m_prev[2]**2 + m_prev[3]**2)
+    scale_x = math.sqrt(m[0]**2 + m[1]**2)
     scale_y = math.sqrt(m[2]**2 + m[3]**2)
     cm_prev = m
 
@@ -188,8 +190,17 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
         # baseline, so comparing its horizontal gap with the previous fragment
         # would miss the word separation (#4254).
         moved_to_other_baseline = abs(moved_height) > threshold
+        # Text continues a word where the previous fragment ends, or is drawn over it, like
+        # an accent or the limits of a sum. Text that also ends before the previous fragment
+        # starts does neither, except in right-to-left scripts, where it is the next letter.
+        shown_before = (
+            orientation in (0, 90)
+            and moved_width < -spacewidth * scale_prev_x
+            and moved_width + shown_width * scale_x < spacewidth * scale_prev_x
+            and not is_char_rtl(last, CUSTOM_RTL_MIN, CUSTOM_RTL_MAX)
+        )
         if (
-            (moved_to_other_baseline or moved_width >= (spacewidth + str_widths) * scale_prev_x)
+            (moved_to_other_baseline or shown_before or moved_width >= (spacewidth + str_widths) * scale_prev_x)
             and last not in ("", " ")
         ):
             text += " "
