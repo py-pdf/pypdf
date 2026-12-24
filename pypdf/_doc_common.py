@@ -1247,10 +1247,19 @@ class PdfDocCommon(ABC):
                 raise PdfReadError(f"Outline Entry Missing /Title attribute: {node!r}")
             title = ""
 
-        if "/A" in node:
+        # A null action is the same as no action (§7.3.7)
+        if "/A" in node and not is_null_or_none(node["/A"]):
             # Action, PDF 1.7 and PDF 2.0 §12.6 (only type GoTo supported)
-            action = cast(DictionaryObject, node["/A"])
-            if GoToActionArguments.S in action:
+            action = node["/A"]
+            if not isinstance(action, DictionaryObject):
+                if self.strict:
+                    raise PdfReadError(f"Outline Action is not a dictionary: {node!r}")
+                logger_warning(
+                    "Ignoring non-dictionary outline action %(action)r",
+                    source=__name__,
+                    action=action,
+                )
+            elif GoToActionArguments.S in action:
                 action_type = cast(NameObject, action[GoToActionArguments.S])
                 if action_type == "/GoTo":
                     if GoToActionArguments.D in action:
