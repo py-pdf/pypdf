@@ -31,17 +31,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
-from ..generic import ArrayObject, DictionaryObject, FloatObject, NameObject, NumberObject, TextStringObject
-from ..generic._font import Font, FontDescriptor
+from ..generic import DictionaryObject, TextStringObject
+from ..generic._font import Font
 from . import OrientationNotFoundError, crlf_space_check, get_display_str, measure_shown_string, mult, orient
 from ._interpreter import TextState
-
-
-def _get_number_operand(operands: list[Any], index: int, default: float) -> float:
-    """Return the operand at index as a float, or default if it is missing or not a number."""
-    if index < len(operands) and isinstance(operands[index], (int, float)):
-        return float(operands[index])
-    return default
 
 
 class _FontState(NamedTuple):
@@ -93,7 +86,7 @@ class TextExtraction:
         }  # will be set to string length calculation result
         # (axis index, min, max) of baselines kept on the current extracted line.
         self._line_span: tuple[int, float, float] | None = None
-        # A Td, Tm or T* that no text has been shown after yet, see process_operation.
+        # A Td, Tm or T* that no text has been shown after yet, see move_text_position.
         self._pending_move: _PendingMove | None = None
 
         # Text extraction variables
@@ -102,29 +95,6 @@ class TextExtraction:
         self.rtl_dir: bool = False  # right-to-left
         self.orientations: tuple[int, ...] = (0, 90, 180, 270)
         self.visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None = None
-        self.font_resources: dict[str, DictionaryObject] = {}
-        self.fonts: dict[str, Font] = {}
-
-        self.operation_handlers = {
-            b"BT": self._handle_bt,
-            b"ET": self._handle_et,
-            b"q": self._handle_save_graphics_state,
-            b"Q": self._handle_restore_graphics_state,
-            b"cm": self._handle_cm,
-            b"Tz": self._handle_tz,
-            b"Tc": self._handle_tc,
-            b"Tw": self._handle_tw,
-            b"TL": self._handle_tl,
-            b"Tf": self._handle_tf,
-            b"Td": self._handle_td,
-            b"TD": self._handle_td_with_leading,
-            b"Tm": self._handle_tm,
-            b"T*": self._handle_t_star,
-            b"Tj": self._handle_tj_operation,
-            b"TJ": self._handle_tj_array,
-            b"'": self._handle_move_and_show,
-            b'"': self._handle_move_and_show_with_spacing,
-        }
 
     def initialize_extraction(
         self,
@@ -141,11 +111,6 @@ class TextExtraction:
         self.rtl_dir = False
         self._line_span = None
         self._pending_move = None
-
-    def set_fonts(self, font_resources: dict[str, DictionaryObject], fonts: dict[str, Font]) -> None:
-        """Set the fonts that Tf can select, by their names in the resources."""
-        self.font_resources = font_resources
-        self.fonts = fonts
 
     def compute_str_widths(self, str_widths: float) -> float:
         return str_widths / 1000
@@ -185,31 +150,31 @@ class TextExtraction:
         self.memo_cm = self.state.cm_matrix.copy()
         self.memo_tm = self.state.tm_matrix.copy()
 
-    def process_operation(self, operator: bytes, operands: list[Any]) -> None:
-        if operator in self.operation_handlers:
-            handler = self.operation_handlers[operator]
-            if operator == b"Tj" and self._pending_move is not None:
-                pending_move = self._pending_move
-                self._pending_move = None
-                self._post_process_text_operation(pending_move.str_widths, pending_move.font_state)
-            str_widths = handler(operands)
+    def move_text_position(self) -> None:
+        """Handle a move of the text position, after the text matrix changed."""
+        # A move only matters once text is shown from the new position, so it is compared then:
+        # a move that is not followed by text, like the T* that ends each text object written
+        # by ReportLab, must not break the line when the next text object continues on it.
+        # The font values are taken at the first move, as when moves were compared right away,
+        # so a smaller font set before a superscript does not make its rise a line break.
+        str_widths = self.compute_str_widths(self._actual_str_size["str_widths"])
+        self._actual_str_size["str_widths"] = 0.0
+        if self._pending_move is None:
+            self._pending_move = _PendingMove(str_widths, self._font_state())
+        else:
+            # Includes a TJ offset shown since the previous move, which no longer applies:
+            # the offset only moved the text matrix, and this move starts again from the
+            # text line matrix (see process_tj_offset).
+            self._pending_move.str_widths += str_widths
 
-            # Post-process operations that affect text positioning. A move only matters once
-            # text is shown from the new position, so it is compared then: a move that is not
-            # followed by text, like the T* that ends each text object written by ReportLab,
-            # must not break the line when the next text object continues on it.
-            # The font values are taken at the first move, as when moves were compared right away,
-            # so a smaller font set before a superscript does not make its rise a line break.
-            if operator in {b"Td", b"Tm", b"T*"}:
-                if self._pending_move is None:
-                    self._pending_move = _PendingMove(str_widths or 0.0, self._font_state())
-                else:
-                    # Includes a TJ offset shown since the previous move, which no longer applies:
-                    # the offset only moved the text matrix, and this move starts again from the
-                    # text line matrix (see process_tj_offset).
-                    self._pending_move.str_widths += str_widths or 0.0
-            elif operator == b"Tj":
-                self._post_process_text_operation(str_widths or 0.0)
+    def show_text(self, operands: list[Any]) -> None:
+        """Show the string in operands like Tj, after the pending move. Other operands show no text."""
+        if self._pending_move is not None:
+            pending_move = self._pending_move
+            self._pending_move = None
+            self._post_process_text_operation(pending_move.str_widths, pending_move.font_state)
+        self._handle_tj_operation(operands)
+        self._post_process_text_operation(0.0)
 
     def process_tj_offset(self, offset: float) -> None:
         """Add a space for a word gap in a TJ array and count the offset in the text width."""
@@ -219,7 +184,7 @@ class TextExtraction:
             # back to the start of the line followed by [-3045.6 (es)] TJ can continue a word. The offset
             # counts as advance from the text line matrix, and for the word-gap check it shortens the
             # text shown before the move by as much.
-            advance = -offset * self.font_size * self.char_scale
+            advance = -offset * self.state.font_size * self.state.horizontal_scaling
             self._actual_str_size["str_widths"] += advance
             self._pending_move.str_widths -= self.compute_str_widths(advance)
             return
@@ -230,7 +195,7 @@ class TextExtraction:
         previous = self.text or self.output
         # A positive offset moves the next glyph back (kerning), so only a negative one can be a gap.
         if -offset >= self._synthetic_space_threshold and previous and previous[-1] not in " \n":
-            self.process_operation(b"Tj", [" "])
+            self.show_text([" "])
         self._actual_str_size["str_widths"] = str_widths
 
     def _font_state(self) -> _FontState:
@@ -318,7 +283,7 @@ class TextExtraction:
         actual_str_size["str_height"] = font_size
         return text, rtl_dir, actual_str_size
 
-    def _flush_text(self) -> None:
+    def flush_text(self) -> None:
         """Flush accumulated text to output and call visitor if present."""
         self.output += self.text
         if self.visitor_text is not None:
@@ -327,137 +292,22 @@ class TextExtraction:
         self.memo_cm = self.state.cm_matrix.copy()
         self.memo_tm = self.state.tm_matrix.copy()
 
-    # Operation handlers
-
-    def _handle_bt(self, operands: list[Any]) -> None:
-        """Handle BT (Begin Text) operation - Table 5.4 page 405."""
-        self.state.tm_matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
-        self._flush_text()
-
-    def _handle_et(self, operands: list[Any]) -> None:
-        """Handle ET (End Text) operation - Table 5.4 page 405."""
-        self._flush_text()
-
-    def _handle_save_graphics_state(self, operands: list[Any]) -> None:
-        """Handle q (Save graphics state) operation - Table 4.7 page 219."""
-        self.state.save()
-
-    def _handle_restore_graphics_state(self, operands: list[Any]) -> None:
-        """Handle Q (Restore graphics state) operation - Table 4.7 page 219."""
-        self.state.restore()
-
-    def _handle_cm(self, operands: list[Any]) -> None:
-        """Handle cm (Modify current matrix) operation - Table 4.7 page 219."""
-        self.output += self.text
-        if self.visitor_text is not None:
-            self.visitor_text(self.text, self.memo_cm, self.memo_tm, self.state.font_resource, self.state.font_size)
-        self.text = ""
-        try:
-            self.state.cm_matrix = mult([float(operand) for operand in operands[:6]], self.state.cm_matrix)
-        except MemoryError:  # pragma: no cover  # TODO: BLE001
-            raise
-        except Exception:
-            self.state.cm_matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
-        self.memo_cm = self.state.cm_matrix.copy()
-        self.memo_tm = self.state.tm_matrix.copy()
-
-    def _handle_tz(self, operands: list[Any]) -> None:
-        """Handle Tz (Set horizontal text scaling) operation - Table 5.2 page 398."""
-        self.state.horizontal_scaling = _get_number_operand(operands, 0, 100.0) / 100
-
-    def _handle_tc(self, operands: list[Any]) -> None:
-        """Handle Tc (Set character spacing) operation - Table 5.2 page 398."""
-        self.state.character_spacing = _get_number_operand(operands, 0, 0.0)
-
-    def _handle_tw(self, operands: list[Any]) -> None:
-        """Handle Tw (Set word spacing) operation - Table 5.2 page 398."""
-        self.state.word_spacing = _get_number_operand(operands, 0, 0.0)
-
-    def _handle_tl(self, operands: list[Any]) -> None:
-        """Handle TL (Set Text Leading) operation - Table 5.2 page 398."""
-        # The leading is measured in unscaled text space units (PDF 32000-1, 9.3.5)
-        # and T* applies the text matrix to it, so it must not be scaled here.
-        self.state.leading = _get_number_operand(operands, 0, 0.0)
-
-    def _handle_tf(self, operands: list[Any]) -> None:
-        """Handle Tf (Set font size) operation - Table 5.2 page 398."""
+    def set_font(self, previous_font_resource: DictionaryObject | None, previous_font_size: float) -> None:
+        """Handle Tf, after the font was changed from the given one."""
         if self.text != "":
             self._previous_synthetic_space_threshold = self._synthetic_space_threshold
             self.output += self.text  # .translate(cmap)
             if self.visitor_text is not None:
-                self.visitor_text(self.text, self.memo_cm, self.memo_tm, self.state.font_resource, self.state.font_size)
+                self.visitor_text(self.text, self.memo_cm, self.memo_tm, previous_font_resource, previous_font_size)
         self.text = ""
         self.memo_cm = self.state.cm_matrix.copy()
         self.memo_tm = self.state.tm_matrix.copy()
-        try:
-            self.state.font_resource = self.font_resources[operands[0]]
-            self.state.font = self.fonts[operands[0]]
-        except (KeyError, IndexError):  # font not found / operand missing
-            self.state.font_resource = None
-            font_descriptor = FontDescriptor()
-            self.state.font = Font(
-                "Unknown",
-                space_width=250,
-                encoding=dict.fromkeys(range(256), "�"),
-                font_descriptor=font_descriptor,
-                character_map={},
-            )
         self._synthetic_space_threshold = .475 * self.state.font.space_width
-        try:
-            self.state.font_size = float(operands[1])
-        except MemoryError:  # pragma: no cover  # TODO: BLE001
-            raise
-        except Exception:
-            pass  # keep previous size
 
-    def _handle_td(self, operands: list[Any]) -> float:
-        """Handle Td (Move text position) operation - Table 5.5 page 406."""
-        # A special case is a translating only tm:
-        # tm = [1, 0, 0, 1, e, f]
-        # i.e. tm[4] += tx, tm[5] += ty.
-        tx = _get_number_operand(operands, 0, 0.0)
-        ty = _get_number_operand(operands, 1, 0.0)
-        self.state.tm_matrix[4] += tx * self.state.tm_matrix[0] + ty * self.state.tm_matrix[2]
-        self.state.tm_matrix[5] += tx * self.state.tm_matrix[1] + ty * self.state.tm_matrix[3]
-        str_widths = self.compute_str_widths(self._actual_str_size["str_widths"])
-        self._actual_str_size["str_widths"] = 0.0
-        return str_widths
-
-    def _handle_td_with_leading(self, operands: list[Any]) -> None:
-        """Handle TD: move the text position and set the leading (9.4.2)."""
-        if len(operands) < 2:
-            return
-        # A non-numeric ty leaves the leading unchanged, like a non-numeric TL
-        if isinstance(operands[1], (int, float)):
-            self.process_operation(b"TL", [-operands[1]])
-        self.process_operation(b"Td", operands)
-
-    def _handle_tm(self, operands: list[Any]) -> float:
-        """Handle Tm (Set text matrix) operation - Table 5.5 page 406."""
-        try:
-            tm_matrix = [float(operand) for operand in operands[:6]]
-        except (TypeError, ValueError):
-            tm_matrix = []
-        # Fall back to the identity matrix when Tm carries the wrong number of
-        # operands, mirroring _handle_cm, so the text matrix stays a six-element
-        # list and later positioning operators do not read past its end.
-        self.state.tm_matrix = tm_matrix if len(tm_matrix) == 6 else [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
-        str_widths = self.compute_str_widths(self._actual_str_size["str_widths"])
-        self._actual_str_size["str_widths"] = 0.0
-        return str_widths
-
-    def _handle_t_star(self, operands: list[Any]) -> float:
-        """Handle T* (Move to next line) operation - Table 5.5 page 406."""
-        self.state.tm_matrix[4] -= self.state.leading * self.state.tm_matrix[2]
-        self.state.tm_matrix[5] -= self.state.leading * self.state.tm_matrix[3]
-        str_widths = self.compute_str_widths(self._actual_str_size["str_widths"])
-        self._actual_str_size["str_widths"] = 0.0
-        return str_widths
-
-    def _handle_tj_operation(self, operands: list[Any]) -> float:
+    def _handle_tj_operation(self, operands: list[Any]) -> None:
         """Handle Tj (Show text) operation - Table 5.5 page 406."""
         if not operands or not isinstance(operands[0], (str, bytes)):
-            return 0.0
+            return
         self._previous_synthetic_space_threshold = None
         self.text, self.rtl_dir, self._actual_str_size = self._handle_tj(
             self.text,
@@ -472,29 +322,3 @@ class TextExtraction:
             self.visitor_text,
             self._actual_str_size,
         )
-        return 0.0  # str_widths will be handled in post-processing
-
-    def _handle_tj_array(self, operands: list[Any]) -> None:
-        """Handle TJ: show strings and the gaps between them (9.4.3)."""
-        if not operands or not isinstance(operands[0], ArrayObject):
-            return
-        for element in operands[0]:
-            # A name is a str too, but not text to show
-            if isinstance(element, (str, bytes)) and not isinstance(element, NameObject):
-                self.process_operation(b"Tj", [element])
-            if isinstance(element, (int, float, NumberObject, FloatObject)):
-                self.process_tj_offset(float(element))
-
-    def _handle_move_and_show(self, operands: list[Any]) -> None:
-        """Handle ': move to the next line and show text (9.4.3)."""
-        self.process_operation(b"T*", [])
-        self.process_operation(b"Tj", operands)
-
-    def _handle_move_and_show_with_spacing(self, operands: list[Any]) -> None:
-        """Handle ": set Tw and Tc, move to the next line, show text (9.4.3)."""
-        if len(operands) < 3:
-            return
-        self.process_operation(b"Tw", [operands[0]])
-        self.process_operation(b"Tc", [operands[1]])
-        self.process_operation(b"T*", [])
-        self.process_operation(b"Tj", operands[2:])

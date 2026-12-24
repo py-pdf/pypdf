@@ -7,9 +7,17 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from .._codecs import encoding_dict_from_named_encoding
 from .._configuration import get_configuration
 from .._utils import _TraversalState, logger_warning
-from ..generic import ContentStream, DictionaryObject, NameObject, StreamObject
+from ..generic import (
+    ArrayObject,
+    ContentStream,
+    DictionaryObject,
+    FloatObject,
+    NameObject,
+    NumberObject,
+    StreamObject,
+)
 from ..generic._font import Font, FontDescriptor
-from . import _create_fonts, _get_content_stream_for_text, _get_font_resources, _get_page_resources
+from . import _create_fonts, _get_content_stream_for_text, _get_font_resources, _get_page_resources, mult
 
 if TYPE_CHECKING:
     from ._text_extractor import TextExtraction
@@ -17,6 +25,13 @@ if TYPE_CHECKING:
 
 def _create_identity_matrix() -> list[float]:
     return [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+
+
+def _get_number_operand(operands: list[Any], index: int, default: float) -> float:
+    """Return the operand at index as a float, or default if it is missing or not a number."""
+    if index < len(operands) and isinstance(operands[index], (int, float)):
+        return float(operands[index])
+    return default
 
 
 class TextState:
@@ -183,6 +198,176 @@ def _read_text_content(
     return _TextContent(resources, font_resources, fonts, content)
 
 
+class TextInterpreter:
+    """
+    Interpret the operators that text extraction needs, except Do.
+
+    The handlers change the TextState and then tell the TextExtraction, which
+    builds the text, what happened.
+    """
+
+    def __init__(self, text_content: _TextContent, extractor: "TextExtraction") -> None:
+        self.state = extractor.state
+        self.extractor = extractor
+        self.fonts = text_content.fonts
+        self.font_resources = text_content.font_resources
+        self._operator_handlers: dict[bytes, Callable[[list[Any]], None]] = {
+            b"BT": self._handle_bt,
+            b"ET": self._handle_et,
+            b"q": self._handle_save_graphics_state,
+            b"Q": self._handle_restore_graphics_state,
+            b"cm": self._handle_cm,
+            b"Tz": self._handle_tz,
+            b"Tc": self._handle_tc,
+            b"Tw": self._handle_tw,
+            b"TL": self._handle_tl,
+            b"Tf": self._handle_tf,
+            b"Td": self._handle_td,
+            b"TD": self._handle_td_with_leading,
+            b"Tm": self._handle_tm,
+            b"T*": self._handle_t_star,
+            b"Tj": self._handle_tj,
+            b"TJ": self._handle_tj_array,
+            b"'": self._handle_move_and_show,
+            b'"': self._handle_move_and_show_with_spacing,
+        }
+
+    def process_operation(self, operator: bytes, operands: list[Any]) -> None:
+        """Handle an operator; operators that do not matter for text are ignored."""
+        handler = self._operator_handlers.get(operator)
+        if handler is not None:
+            handler(operands)
+
+    # Graphics state, ISO 32000-2:2020, 8.4.4
+
+    def _handle_save_graphics_state(self, operands: list[Any]) -> None:
+        self.state.save()
+
+    def _handle_restore_graphics_state(self, operands: list[Any]) -> None:
+        self.state.restore()
+
+    def _handle_cm(self, operands: list[Any]) -> None:
+        state = self.state
+        try:
+            state.cm_matrix = mult([float(operand) for operand in operands[:6]], state.cm_matrix)
+        except MemoryError:  # pragma: no cover  # TODO: BLE001
+            raise
+        except Exception:
+            state.cm_matrix = _create_identity_matrix()
+        self.extractor.flush_text()
+
+    # Text objects, 9.4.1
+
+    def _handle_bt(self, operands: list[Any]) -> None:
+        self.state.tm_matrix = _create_identity_matrix()
+        self.extractor.flush_text()
+
+    def _handle_et(self, operands: list[Any]) -> None:
+        self.extractor.flush_text()
+
+    # Text state, 9.3
+
+    def _handle_tz(self, operands: list[Any]) -> None:
+        self.state.horizontal_scaling = _get_number_operand(operands, 0, 100.0) / 100
+
+    def _handle_tc(self, operands: list[Any]) -> None:
+        self.state.character_spacing = _get_number_operand(operands, 0, 0.0)
+
+    def _handle_tw(self, operands: list[Any]) -> None:
+        self.state.word_spacing = _get_number_operand(operands, 0, 0.0)
+
+    def _handle_tl(self, operands: list[Any]) -> None:
+        # The leading is measured in unscaled text space units (9.3.5)
+        # and T* applies the text matrix to it, so it must not be scaled here.
+        self.state.leading = _get_number_operand(operands, 0, 0.0)
+
+    def _handle_tf(self, operands: list[Any]) -> None:
+        state = self.state
+        previous_font_resource = state.font_resource
+        previous_font_size = state.font_size
+        try:
+            state.font_resource = self.font_resources[operands[0]]
+            state.font = self.fonts[operands[0]]
+        except (KeyError, IndexError):  # font not found / operand missing
+            state.font_resource = None
+            state.font = Font(
+                "Unknown",
+                space_width=250,
+                encoding=dict.fromkeys(range(256), "�"),
+                font_descriptor=FontDescriptor(),
+                character_map={},
+            )
+        try:
+            state.font_size = float(operands[1])
+        except MemoryError:  # pragma: no cover  # TODO: BLE001
+            raise
+        except Exception:
+            pass  # keep previous size
+        self.extractor.set_font(previous_font_resource, previous_font_size)
+
+    # Text positioning, 9.4.2
+
+    def _handle_td(self, operands: list[Any]) -> None:
+        tx = _get_number_operand(operands, 0, 0.0)
+        ty = _get_number_operand(operands, 1, 0.0)
+        tm_matrix = self.state.tm_matrix
+        tm_matrix[4] += tx * tm_matrix[0] + ty * tm_matrix[2]
+        tm_matrix[5] += tx * tm_matrix[1] + ty * tm_matrix[3]
+        self.extractor.move_text_position()
+
+    def _handle_td_with_leading(self, operands: list[Any]) -> None:
+        if len(operands) < 2:
+            return
+        # A non-numeric ty leaves the leading unchanged, like a non-numeric TL
+        if isinstance(operands[1], (int, float)):
+            self.state.leading = float(-operands[1])
+        self._handle_td(operands)
+
+    def _handle_tm(self, operands: list[Any]) -> None:
+        try:
+            tm_matrix = [float(operand) for operand in operands[:6]]
+        except (TypeError, ValueError):
+            tm_matrix = []
+        # Fall back to the identity matrix when Tm carries the wrong number of
+        # operands, mirroring cm, so the text matrix stays a six-element
+        # list and later positioning operators do not read past its end.
+        self.state.tm_matrix = tm_matrix if len(tm_matrix) == 6 else _create_identity_matrix()
+        self.extractor.move_text_position()
+
+    def _handle_t_star(self, operands: list[Any]) -> None:
+        state = self.state
+        state.tm_matrix[4] -= state.leading * state.tm_matrix[2]
+        state.tm_matrix[5] -= state.leading * state.tm_matrix[3]
+        self.extractor.move_text_position()
+
+    # Text showing, 9.4.3
+
+    def _handle_tj(self, operands: list[Any]) -> None:
+        self.extractor.show_text(operands)
+
+    def _handle_tj_array(self, operands: list[Any]) -> None:
+        if not operands or not isinstance(operands[0], ArrayObject):
+            return
+        for element in operands[0]:
+            # A name is a str too, but not text to show
+            if isinstance(element, (str, bytes)) and not isinstance(element, NameObject):
+                self.extractor.show_text([element])
+            if isinstance(element, (int, float, NumberObject, FloatObject)):
+                self.extractor.process_tj_offset(float(element))
+
+    def _handle_move_and_show(self, operands: list[Any]) -> None:
+        self._handle_t_star([])
+        self.extractor.show_text(operands)
+
+    def _handle_move_and_show_with_spacing(self, operands: list[Any]) -> None:
+        if len(operands) < 3:
+            return
+        self.state.word_spacing = _get_number_operand(operands, 0, 0.0)
+        self.state.character_spacing = _get_number_operand(operands, 1, 0.0)
+        self._handle_t_star([])
+        self.extractor.show_text(operands[2:])
+
+
 def _interpret_operators(
     text_content: _TextContent,
     extractor: "TextExtraction",
@@ -190,7 +375,7 @@ def _interpret_operators(
 ) -> None:
     """Pass the operators of the content stream to the TextExtraction."""
     resources = text_content.resources
-    extractor.set_fonts(text_content.font_resources, text_content.fonts)
+    interpreter = TextInterpreter(text_content, extractor)
 
     visitor_operand_before = context.visitor_operand_before
     visitor_operand_after = context.visitor_operand_after
@@ -200,7 +385,7 @@ def _interpret_operators(
         if operator == b"Do" and operands:
             _handle_do(operands[0], resources, extractor, context)
         else:
-            extractor.process_operation(operator, operands)
+            interpreter.process_operation(operator, operands)
         if visitor_operand_after is not None:
             visitor_operand_after(operator, operands, extractor.state.cm_matrix, extractor.state.tm_matrix)
 
