@@ -17,14 +17,7 @@ from ..generic import (
     StreamObject,
 )
 from ..generic._font import Font, FontDescriptor
-from . import (
-    FontCache,
-    _create_fonts,
-    _get_content_stream_for_text,
-    _get_font_resources,
-    _get_page_resources,
-    mult,
-)
+from . import FontCache, _create_fonts, _get_content_stream_for_text, _get_font_resources, _get_page_resources, mult
 
 if TYPE_CHECKING:
     from ._text_extractor import TextExtraction

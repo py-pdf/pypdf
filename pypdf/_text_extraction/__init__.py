@@ -8,7 +8,7 @@ import math
 import re
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import Any, Literal
 
 from .._utils import RTL_CHARACTER_RANGES, is_char_neutral, is_char_rtl, logger_warning
@@ -401,65 +401,41 @@ class FontCache:
     Font from the cache is shared, so it must not be changed.
     """
 
-    # The limit for the total size of the fonts, see _calculate_font_size().
-    # Fonts of this size take less than 200 MB.
+    # The limit for the total size of the fonts, which then take less than 200 MB
     MAXIMUM_SIZE = 1_000_000
 
     def __init__(self) -> None:
-        # By the id of the font dictionary, which is kept so that its id stays unique.
-        # The Font is None if it cannot be created. The int is the size of the font.
-        # The least recently used font comes first.
+        # The font dictionary, its Font (None if it cannot be created) and size, by the
+        # id of the font dictionary. The least recently used font comes first.
         self._fonts: OrderedDict[int, tuple[DictionaryObject, Font | None, int]] = OrderedDict()
         self._size = 0
 
     def __reduce__(self) -> tuple[type["FontCache"], tuple[()]]:
-        """Copy the cache as an empty one, as the ids do not fit to copied font dictionaries."""
+        """Copy the cache as an empty one, as copied font dictionaries have other ids."""
         return FontCache, ()
 
     def get_font(self, font_dictionary: DictionaryObject) -> Font | None:
-        """
-        Get the Font of a font dictionary, which is created at the first use.
-
-        Returns None if the Font cannot be created.
-        """
-        entry = self._fonts.get(id(font_dictionary))
-        if entry is not None:
+        """Get the Font of a font dictionary, or None if it cannot be created."""
+        if id(font_dictionary) in self._fonts:
             self._fonts.move_to_end(id(font_dictionary))
-            return entry[1]
-        font: Font | None
-        try:
+            return self._fonts[id(font_dictionary)][1]
+        font = None
+        size = 10  # Even an empty font takes about 1 kB, as much as 10 characters
+        with suppress(AttributeError, TypeError):
             font = Font.from_font_resource(font_dictionary)
-        except (AttributeError, TypeError):
-            font = None
-        size = _calculate_font_size(font)
+            size += len(font.name) + len(font.character_widths)
+            # A /ToUnicode CMap can map one code to many characters
+            size += sum(max(1, len(text)) for text in font.character_map.values())
+            if isinstance(font.encoding, dict):
+                size += len(font.encoding)
         self._fonts[id(font_dictionary)] = (font_dictionary, font, size)
         self._size += size
         return font
 
     def limit_size(self, used_count: int = 0) -> None:
-        """
-        Remove the least recently used fonts until the size limit is met.
-
-        The used_count most recently used fonts are kept in any case.
-        """
+        """Remove the least recently used fonts above the limit, but not the last used_count ones."""
         while self._size > self.MAXIMUM_SIZE and len(self._fonts) > used_count:
-            _, (_, _, size) = self._fonts.popitem(last=False)
-            self._size -= size
-
-
-def _calculate_font_size(font: Font | None) -> int:
-    """Calculate the size of a font for the limit of the font cache."""
-    # Even an empty font takes about 1 kB, as much as 10 characters
-    size = 10
-    if font is None:
-        return size
-    size += len(font.name)
-    # A /ToUnicode CMap can map one code to many characters
-    size += sum(max(1, len(text)) for text in font.character_map.values())
-    size += len(font.character_widths)
-    if isinstance(font.encoding, dict):
-        size += len(font.encoding)
-    return size
+            self._size -= self._fonts.popitem(last=False)[1][2]
 
 
 @contextmanager
@@ -468,12 +444,9 @@ def get_font_cache(pdf: Any) -> Iterator[FontCache]:
     Get the font cache for one text extraction from pdf.
 
     The objects of a reader do not change, so it keeps its fonts for all pages.
-    Those of a writer can change between two extractions, so its fonts are only
-    kept for one.
+    Those of a writer can change, so its fonts are only kept for one extraction.
     """
-    font_cache = getattr(pdf, "_font_cache", None)
-    if font_cache is None:
-        font_cache = FontCache()
+    font_cache = getattr(pdf, "_font_cache", None) or FontCache()
     try:
         yield font_cache
     finally:
@@ -487,10 +460,6 @@ def _create_fonts(font_resources: DictionaryObject, font_cache: FontCache) -> di
     Both text extraction modes use this, so that they read the same fonts. An
     entry that is not a font dictionary, or whose Font cannot be created, is
     skipped. The fonts come from the cache, so they must not be changed.
-
-    Fonts that this resource dictionary does not use are removed from the cache
-    if it is too large. Those that it uses are not, as fonts keeps them in memory
-    anyway, and a form XObject that is painted again needs them again.
 
     Returns:
         The Font objects, keyed by font name.
@@ -506,5 +475,6 @@ def _create_fonts(font_resources: DictionaryObject, font_cache: FontCache) -> di
         font = font_cache.get_font(font_dictionary)
         if font is not None:
             fonts[font_name] = font
+    # The used fonts stay, as a form XObject that is painted again needs them again
     font_cache.limit_size(used_count=len(used_ids))
     return fonts

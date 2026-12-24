@@ -1961,19 +1961,18 @@ class PageObject(DictionaryObject):
         """
         extractor = TextExtraction()
         extractor.initialize_extraction(orientations, visitor_text)
-        with get_font_cache(pdf) as font_cache:
-            context = TextExtractionContext(
-                pdf,
-                space_width,
-                visitor_operand_before,
-                visitor_operand_after,
-                has_visitor=any(
-                    visitor is not None for visitor in (visitor_operand_before, visitor_operand_after, visitor_text)
-                ),
-                known_ids=known_ids if known_ids is not None else set(),
-                traversal_state=traversal_state if traversal_state is not None else _TraversalState(),
-                font_cache=font_cache,
-            )
+        context = TextExtractionContext(
+            pdf,
+            space_width,
+            visitor_operand_before,
+            visitor_operand_after,
+            has_visitor=any(
+                visitor is not None for visitor in (visitor_operand_before, visitor_operand_after, visitor_text)
+            ),
+            known_ids=known_ids if known_ids is not None else set(),
+            traversal_state=traversal_state if traversal_state is not None else _TraversalState(),
+        )
+        with get_font_cache(pdf) as context.font_cache:
             interpret_content(obj, extractor, context, content_key)
         return extractor.finish()
 
