@@ -235,19 +235,27 @@ def _create_font_dictionary_with_long_mapping() -> DictionaryObject:
     return font_dictionary
 
 
+def _create_font_dictionary_with_long_subtype() -> DictionaryObject:
+    """Create a font dictionary whose /Subtype is an unknown name of 100 characters."""
+    font_dictionary = _create_font_dictionary("/Unknown")
+    font_dictionary[NameObject("/Subtype")] = NameObject("/" + "A" * 100)
+    return font_dictionary
+
+
 @pytest.mark.parametrize(
     ("font_dictionary", "expected_size"),
     [
-        # 10 for the font itself, its name, the encoding or mapping, and the default width
-        pytest.param(_create_type0_font_dictionary("/" + "A" * 100, ArrayObject()), 10 + 100 + 1, id="name"),
-        pytest.param(_create_font_dictionary("/Unknown"), 10 + 7 + 256 + 1, id="encoding"),
-        pytest.param(_create_font_dictionary_with_long_mapping(), 10 + 7 + 256 + 200 + 1, id="long-mapping"),
+        # 10 for the font itself, its name and subtype, the encoding or mapping, and the default width
+        pytest.param(_create_type0_font_dictionary("/" + "A" * 100, ArrayObject()), 10 + 100 + 5 + 1, id="name"),
+        pytest.param(_create_font_dictionary_with_long_subtype(), 10 + 7 + 100 + 256 + 1, id="subtype"),
+        pytest.param(_create_font_dictionary("/Unknown"), 10 + 7 + 5 + 256 + 1, id="encoding"),
+        pytest.param(_create_font_dictionary_with_long_mapping(), 10 + 7 + 5 + 256 + 200 + 1, id="long-mapping"),
     ],
 )
 def test_font_cache__size_includes_everything_a_font_keeps(
     font_dictionary: DictionaryObject, expected_size: int
 ) -> None:
-    """The size of a font includes its name, encoding, mapped characters and widths."""
+    """The size of a font includes its name, subtype, encoding, mapped characters and widths."""
     font_cache = FontCache()
     font_cache.get_font(font_dictionary)
 

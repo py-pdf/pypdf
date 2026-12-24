@@ -423,7 +423,7 @@ class FontCache:
         size = 10  # Even an empty font takes about 1 kB, as much as 10 characters
         with suppress(AttributeError, TypeError):
             font = Font.from_font_resource(font_dictionary)
-            size += len(font.name) + len(font.character_widths)
+            size += len(font.name) + len(font.sub_type) + len(font.character_widths)
             # A /ToUnicode CMap can map one code to many characters
             size += sum(max(1, len(text)) for text in font.character_map.values())
             if isinstance(font.encoding, dict):
