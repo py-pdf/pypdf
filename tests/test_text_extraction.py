@@ -649,8 +649,9 @@ def test_tj_gap_right_after_a_font_change_is_a_space() -> None:
         pytest.param(b"200 700 Td (RIGHT) Tj -150 0 Td (LEFT) Tj", "RIGHT LEFT", id="far-to-the-left"),
         # "Term" is 29.34 wide and ends where the dash starts
         pytest.param(b"100 700 Td (- meaning) Tj -29.34 0 Td (Term) Tj", "- meaning Term", id="up-to-its-start"),
-        # Only the text up to the first word gap counts: "a b" as a whole would reach the previous text
-        pytest.param(b"200 700 Td (RIGHT) Tj -150 0 Td [(a) -12000 (b)] TJ", "RIGHT a b", id="with-a-word-gap"),
+        # Only the text up to the first word gap counts: "a b" as a whole would reach the previous text.
+        # A name in the array shows nothing
+        pytest.param(b"200 700 Td (RIGHT) Tj -150 0 Td [(a) /Name -12000 (b)] TJ", "RIGHT a b", id="with-a-word-gap"),
         # The tilde is 7.01 wide and the letter starts 3 further left than the tilde
         pytest.param(b"100 700 Td (~) Tj -3 0 Td (H) Tj", "~H", id="letter-below-an-accent"),
         pytest.param(b"100 700 Td (S) Tj -8 0 Td (k=1) Tj", "Sk=1", id="limit-of-a-sum"),
