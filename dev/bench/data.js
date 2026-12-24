@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798101888919,
+  "lastUpdate": 1798102012373,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -194113,6 +194113,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.025013237197615418",
             "extra": "mean: 510.16563900000165 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "81820343+phanindrasai27@users.noreply.github.com",
+            "name": "Looper",
+            "username": "phanindrasai27"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "5f5074a45f696463b6bf41bfe15984a37f7188d6",
+          "message": "ROB: Raise PdfReadError when a content stream operand is an indirect reference (#4649)\n\n* ROB: raise PdfReadError when a content stream operand is an indirect reference\n\nRaise PdfReadError when the document an indirect content stream operand points\ninto is missing, instead of failing later with an unrelated error. Covered by a\nregression test.\n\n* TST: Describe the intended behaviour in the content stream operand test\n\nRename the test to match the test_content_stream__ naming convention, state\nwhat the code guarantees rather than what used to fail, and match the full\nerror message.\n\n* TST: Say what the operand test expects, not what the old code did\n\nThe second paragraph of the docstring described the assertion this change removes, which was out of date once the raise replaced it.",
+          "timestamp": "2026-12-24T09:42:45+01:00",
+          "tree_id": "7cc6016b0525f4eb6ab345aabef8d383f02a0928",
+          "url": "https://github.com/py-pdf/pypdf/commit/5f5074a45f696463b6bf41bfe15984a37f7188d6"
+        },
+        "date": 1798101998055,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 47.045256697506304,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01158456426405237",
+            "extra": "mean: 21.256128039216467 msec\nrounds: 51"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 36.818220178043546,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006208382473619232",
+            "extra": "mean: 27.16046552941056 msec\nrounds: 34"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.3729937373405978,
+            "unit": "iter/sec",
+            "range": "stddev: 0.030699139274874256",
+            "extra": "mean: 728.3354416000009 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 42.128435514037946,
+            "unit": "iter/sec",
+            "range": "stddev: 0.016661905035702272",
+            "extra": "mean: 23.736936532256983 msec\nrounds: 62"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.2863051232082648,
+            "unit": "iter/sec",
+            "range": "stddev: 0.04033277426669412",
+            "extra": "mean: 3.4927771769999993 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.459812105843756,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0650549015488751",
+            "extra": "mean: 685.0196652000022 msec\nrounds: 5"
           }
         ]
       }
