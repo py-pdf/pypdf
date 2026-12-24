@@ -4,14 +4,19 @@ from collections.abc import Iterator
 from itertools import groupby
 from math import ceil
 from pathlib import Path
-from typing import Any, Literal, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from ..._utils import logger_warning
 from ...generic import ArrayObject
 from ...generic._font import Font
 from .. import LAYOUT_NEW_BT_GROUP_SPACE_WIDTHS
+from .._interpreter import process_form_xobject
 from ._text_state_manager import TextStateManager
 from ._text_state_params import TextStateParams
+
+if TYPE_CHECKING:
+    from ...generic import DictionaryObject, StreamObject
+    from .._interpreter import TextExtractionContext, _TextContent
 
 WHITESPACE_LIMIT = 10_000
 NEWLINE_LIMIT = 1_000
@@ -116,12 +121,45 @@ def _show_text_operand(
         tj_ops.append(text_state_mgr.text_state_params(text))
 
 
+def _add_form_xobject_operations(
+    operands: list[Any],
+    resources: "DictionaryObject | None",
+    state_mgr: TextStateManager,
+    strip_rotated: bool,
+    context: "TextExtractionContext | None",
+    bt_groups: list[BTGroup],
+    tj_ops: list[TextStateParams],
+) -> None:
+    """Extract layout text operations from a form XObject painted by Do."""
+    if not operands or resources is None or context is None:
+        return
+
+    def handle_form_content(xform: "StreamObject", text_content: "_TextContent") -> None:
+        form_state_mgr = state_mgr.copy_for_xobject()
+        if "/Matrix" in xform and isinstance(matrix := xform["/Matrix"], ArrayObject) and len(matrix) == 6:
+            form_state_mgr.add_cm(*matrix)
+        form_bts, form_tjs = _collect_text_show_operations(
+            iter(text_content.content.operations),
+            text_content.fonts,
+            strip_rotated,
+            form_state_mgr,
+            text_content.resources,
+            context,
+        )
+        bt_groups.extend(form_bts)
+        tj_ops.extend(form_tjs)
+
+    process_form_xobject(operands[0], resources, context, handle_form_content)
+
+
 def recurse_to_target_op(
     ops: Iterator[tuple[list[Any], bytes]],
     text_state_mgr: TextStateManager,
     end_target: Literal[b"Q", b"ET"],
     fonts: dict[str, Font],
     strip_rotated: bool = True,
+    resources: "DictionaryObject | None" = None,
+    context: "TextExtractionContext | None" = None,
 ) -> tuple[list[BTGroup], list[TextStateParams]]:
     """
     Recurse operators between BT/ET and/or q/Q operators managing the transform
@@ -132,6 +170,9 @@ def recurse_to_target_op(
         text_state_mgr: a TextStateManager instance
         end_target: Either b"Q" (ends b"q" op) or b"ET" (ends b"BT" op)
         fonts: the fonts of the page resources, keyed by font name
+        strip_rotated: Removes text if rotated w.r.t. to the page.
+        resources: the /Resources dictionary of the current stream.
+        context: shared page extraction context for form XObject traversal.
 
     Returns:
         tuple: list of BTGroup dicts + list of TextStateParams dataclass instances.
@@ -222,10 +263,20 @@ def recurse_to_target_op(
             break
         if op == b"q" or (op == b"BT" and end_target == b"Q"):
             bts, tjs = recurse_to_target_op(
-                ops, text_state_mgr, b"ET" if op == b"BT" else b"Q", fonts, strip_rotated
+                ops,
+                text_state_mgr,
+                b"ET" if op == b"BT" else b"Q",
+                fonts,
+                strip_rotated,
+                resources,
+                context,
             )
             bt_groups.extend(bts)
             tj_ops.extend(tjs)
+        elif op == b"Do" and end_target == b"Q":
+            _add_form_xobject_operations(
+                operands, resources, text_state_mgr, strip_rotated, context, bt_groups, tj_ops
+            )
         elif op == b"cm":
             text_state_mgr.add_cm(*operands)
         elif op == b"BT":
@@ -326,11 +377,50 @@ def y_coordinate_groups(
     return ty_groups
 
 
+def _collect_text_show_operations(
+    ops: Iterator[tuple[list[Any], bytes]],
+    fonts: dict[str, Font],
+    strip_rotated: bool,
+    state_mgr: TextStateManager,
+    resources: "DictionaryObject | None",
+    context: "TextExtractionContext | None",
+) -> tuple[list[BTGroup], list[TextStateParams]]:
+    """Collect raw BTGroups and TextStateParams from a page or form XObject stream."""
+    bt_groups: list[BTGroup] = []
+    tj_ops: list[TextStateParams] = []
+    for operands, op in ops:
+        if op in (b"BT", b"q"):
+            bts, tjs = recurse_to_target_op(
+                ops,
+                state_mgr,
+                b"ET" if op == b"BT" else b"Q",
+                fonts,
+                strip_rotated,
+                resources,
+                context,
+            )
+            bt_groups.extend(bts)
+            tj_ops.extend(tjs)
+        elif op == b"Do":
+            _add_form_xobject_operations(
+                operands, resources, state_mgr, strip_rotated, context, bt_groups, tj_ops
+            )
+        elif op == b"cm":
+            state_mgr.add_cm(*operands)
+        elif op == b"Tf":
+            set_font_operation(state_mgr, fonts, operands)
+        else:  # set Tc, Tw, Tz, TL, and Ts if required. ignores all other ops
+            state_mgr.set_state_param(op, operands)
+    return bt_groups, tj_ops
+
+
 def text_show_operations(
     ops: Iterator[tuple[list[Any], bytes]],
     fonts: dict[str, Font],
     strip_rotated: bool = True,
     debug_path: Path | None = None,
+    resources: "DictionaryObject | None" = None,
+    context: "TextExtractionContext | None" = None,
 ) -> list[BTGroup]:
     """
     Extract text from BT/ET operator pairs.
@@ -340,25 +430,16 @@ def text_show_operations(
         fonts (Dict[str, Font]): font dictionary
         strip_rotated: Removes text if rotated w.r.t. to the page. Defaults to True.
         debug_path (Path, optional): Path to a directory for saving debug output.
+        resources: the /Resources dictionary of the page, for resolving form XObjects.
+        context: shared page extraction context for form XObject traversal.
 
     Returns:
         List[BTGroup]: list of dicts of text rendered by each BT operator
 
     """
-    state_mgr = TextStateManager()  # transformation stack manager
-    bt_groups: list[BTGroup] = []  # BT operator dict
-    tj_ops: list[TextStateParams] = []  # Tj/TJ operator data
-    for operands, op in ops:
-        if op in (b"BT", b"q"):
-            bts, tjs = recurse_to_target_op(
-                ops, state_mgr, b"ET" if op == b"BT" else b"Q", fonts, strip_rotated
-            )
-            bt_groups.extend(bts)
-            tj_ops.extend(tjs)
-        elif op == b"Tf":
-            set_font_operation(state_mgr, fonts, operands)
-        else:  # set Tc, Tw, Tz, TL, and Ts if required. ignores all other ops
-            state_mgr.set_state_param(op, operands)
+    bt_groups, tj_ops = _collect_text_show_operations(
+        ops, fonts, strip_rotated, TextStateManager(), resources, context
+    )
 
     if any(tj.rotated for tj in tj_ops):
         if strip_rotated:

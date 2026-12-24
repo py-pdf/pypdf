@@ -2008,7 +2008,8 @@ class PageObject(DictionaryObject):
                 closely adheres to the rendered layout in the source pdf.
 
         """
-        fonts = _create_fonts(_get_font_resources(_get_page_resources(self)))
+        resources = _get_page_resources(self)
+        fonts = _create_fonts(_get_font_resources(resources))
         if debug_path:  # pragma: no cover
             import json  # noqa: PLC0415
 
@@ -2026,7 +2027,12 @@ class PageObject(DictionaryObject):
 
         ops = iter(ContentStream(contents, self.pdf, "bytes").operations)
         bt_groups = _layout_mode.text_show_operations(
-            ops, fonts, strip_rotated, debug_path
+            ops,
+            fonts,
+            strip_rotated,
+            debug_path,
+            resources=resources,
+            context=TextExtractionContext(self.pdf),
         )
 
         if not bt_groups:

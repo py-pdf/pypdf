@@ -246,3 +246,20 @@ class TextStateManager:
         for transform in self.transform_stack.maps[1:]:
             eff_transform = mult(eff_transform, transform)
         return eff_transform
+
+    def copy_for_xobject(self) -> "TextStateManager":
+        """Create an isolated state manager inheriting the CTM and graphics state for a form XObject."""
+        ctm_maps = [m for m in self.transform_stack.maps if not (m["is_text"] or m["is_render"])]
+        ctm: list[float] = [float(ctm_maps[0][i]) for i in range(6)]
+        for transform in ctm_maps[1:]:
+            ctm = mult(ctm, transform)
+        child = TextStateManager()
+        child.transform_stack = ChainMap(self.new_transform(*ctm))
+        child.Tc = self.Tc
+        child.Tw = self.Tw
+        child.Tz = self.Tz
+        child.TL = self.TL
+        child.Ts = self.Ts
+        child.font = self.font
+        child.font_size = self.font_size
+        return child

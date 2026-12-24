@@ -399,7 +399,72 @@ def _handle_do(
     """Handle Do (paint an XObject), ISO 32000-2:2020, 8.8."""
     extractor.begin_xobject()
     try:
-        _interpret_form_xobject(name, resources, extractor, context)
+        process_form_xobject(
+            name,
+            resources,
+            context,
+            lambda _xform, text_content: _extract_form_xobject_text(text_content, extractor, context),
+        )
+    finally:
+        extractor.end_xobject()
+
+
+def _extract_form_xobject_text(
+    text_content: _TextContent,
+    extractor: "TextExtraction",
+    context: TextExtractionContext,
+) -> None:
+    """Build and append plain-mode text from a form XObject's content."""
+    form_extractor = extractor.create_form_extractor()
+    _interpret_operators(text_content, form_extractor, context)
+    extractor.add_form_text(form_extractor)
+
+
+def process_form_xobject(
+    name: Any,
+    resources: DictionaryObject,
+    context: TextExtractionContext,
+    handle_content: Callable[[StreamObject, _TextContent], None],
+) -> None:
+    """Resolve and guard a form XObject painted by Do, then call handle_content (8.8, 8.10)."""
+    try:
+        xobjects = cast(DictionaryObject, resources["/XObject"])
+        xform = cast(StreamObject, xobjects[name])
+        if xform["/Subtype"] != NameObject("/Form"):
+            return
+
+        xform_id = id(xform)
+        if xform_id in context.known_ids:
+            logger_warning(
+                "Detected cyclic form XObject reference, skipping %(operand)s.",
+                source=__name__,
+                operand=name,
+            )
+            return
+
+        configuration = get_configuration()
+        traversal_state = context.traversal_state
+        if traversal_state.entry_count >= configuration.xform_maximum_invocations_per_extraction:
+            if not traversal_state.has_logged:
+                traversal_state.has_logged = True
+                logger_warning(
+                    (
+                        "Exceeded %(limit)d form XObject invocations while extracting text; "
+                        "further form content is skipped."
+                    ),
+                    source=__name__,
+                    limit=configuration.xform_maximum_invocations_per_extraction,
+                )
+            return
+
+        traversal_state.entry_count += 1
+        context.known_ids.add(xform_id)
+        try:
+            text_content = _read_text_content(xform, context, None)
+            if text_content is not None:
+                handle_content(xform, text_content)
+        finally:
+            context.known_ids.discard(xform_id)
     except MemoryError:  # pragma: no cover  # TODO: BLE001
         raise
     except Exception as exception:
@@ -409,53 +474,3 @@ def _handle_do(
             operand=name,
             exception=exception,
         )
-    finally:
-        extractor.end_xobject()
-
-
-def _interpret_form_xobject(
-    name: Any,
-    resources: DictionaryObject,
-    extractor: "TextExtraction",
-    context: TextExtractionContext,
-) -> None:
-    """Add the text of the form XObject of the given name (8.10)."""
-    xobjects = cast(DictionaryObject, resources["/XObject"])
-    xform = cast(StreamObject, xobjects[name])
-    if xform["/Subtype"] == NameObject("/Image"):
-        return
-
-    xform_id = id(xform)
-    if xform_id in context.known_ids:
-        logger_warning(
-            "Detected cyclic form XObject reference, skipping %(operand)s.",
-            source=__name__,
-            operand=name,
-        )
-        return
-
-    configuration = get_configuration()
-    traversal_state = context.traversal_state
-    if traversal_state.entry_count >= configuration.xform_maximum_invocations_per_extraction:
-        if not traversal_state.has_logged:
-            traversal_state.has_logged = True
-            logger_warning(
-                (
-                    "Exceeded %(limit)d form XObject invocations while extracting text; "
-                    "further form content is skipped."
-                ),
-                source=__name__,
-                limit=configuration.xform_maximum_invocations_per_extraction,
-            )
-        return
-
-    traversal_state.entry_count += 1
-    context.known_ids.add(xform_id)
-    try:
-        text_content = _read_text_content(xform, context, None)
-        if text_content is not None:
-            form_extractor = extractor.create_form_extractor()
-            _interpret_operators(text_content, form_extractor, context)
-            extractor.add_form_text(form_extractor)
-    finally:
-        context.known_ids.discard(xform_id)
