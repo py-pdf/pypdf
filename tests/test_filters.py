@@ -491,6 +491,31 @@ def test_flatedecode__tiff_predictor__add_16_bit_samples(colors, encoded, expect
     assert FlateDecode.decode(zlib.compress(encoded * 2), parameters) == expected * 2
 
 
+@pytest.mark.parametrize(
+    ("bits", "colors", "columns", "encoded", "expected"),
+    [
+        pytest.param(1, 1, 16, b"\x80\x00", b"\xff\xff", id="one-bit"),
+        pytest.param(2, 1, 5, b"\xe7\x95", b"\xd9\xd5", id="two-bit-padded"),
+        pytest.param(2, 3, 3, b"\x6f\xe6\x00", b"\x6c\x57\x40", id="two-bit-rgb"),
+        pytest.param(4, 3, 2, b"\xf0\x19\x2f", b"\xf0\x18\x20", id="four-bit-rgb"),
+    ],
+)
+def test_flatedecode__tiff_predictor__packed_samples(bits, colors, columns, encoded, expected):
+    """
+    TIFF prediction adds each packed sample to the same channel of the previous pixel.
+
+    This test is a regression test for issue #4703.
+    """
+    parameters = DictionaryObject({
+        NameObject("/Predictor"): NumberObject(2),
+        NameObject("/Colors"): NumberObject(colors),
+        NameObject("/Columns"): NumberObject(columns),
+        NameObject("/BitsPerComponent"): NumberObject(bits),
+    })
+    # Each row starts afresh, and padding bits after the last pixel stay unchanged.
+    assert FlateDecode.decode(zlib.compress(encoded * 2), parameters) == expected * 2
+
+
 @pytest.mark.enable_socket
 def test_rgba():
     """Decode RGB with transparency"""
