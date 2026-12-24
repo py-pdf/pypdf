@@ -2048,6 +2048,43 @@ def test_decode_pdfdocencoding_performance():
     )
 
 
+def _toy_pdf_with_length(replacement: bytes) -> bytes:
+    """toy.pdf with its /Length value replaced, line endings normalised to LF.
+
+    The fixture is plain ASCII, so a Windows checkout with core.autocrlf writes it
+    with CRLF endings and every offset in its xref table is then wrong: the strict
+    reader reports a broken xref instead of reaching the stream. Normalising back to
+    LF restores the bytes the xref was built for, on every platform.
+    """
+    data = (RESOURCE_ROOT / "toy.pdf").read_bytes().replace(b"\r\n", b"\n")
+    return data.replace(b"/Length 396", replacement)
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [b"/Length << /NotANumber true >>", b"/Length 19.0", b"/Length 19.5"],
+    ids=["dict", "float-integer-value", "float-fractional-value"],
+)
+def test_stream_with_a_non_integer_length(replacement: bytes) -> None:
+    """A /Length that is not an integer is read up to the endstream marker.
+
+    The reader falls back to scanning for the marker when /Length is missing;
+    a non-integer value takes the same path rather than raising TypeError out
+    of stream.read().
+    """
+    data = _toy_pdf_with_length(replacement)
+    reader = PdfReader(BytesIO(data))
+    assert len(reader.pages) == 1
+    assert isinstance(reader.pages[0].get_contents(), ContentStream)
+
+
+def test_stream_with_a_non_integer_length_is_an_error_in_strict_mode() -> None:
+    """In strict mode a non-integer /Length is reported like a missing one."""
+    data = _toy_pdf_with_length(b"/Length 19.5")
+    with pytest.raises(PdfStreamError, match=r"^Stream length is not an integer$"):
+        PdfReader(BytesIO(data), strict=True).pages[0].get_contents()
+
+
 def test_content_stream__indirect_reference_operand():
     """An indirect reference is not a valid content stream operand (ISO 32000-1, 7.8.2).
 
