@@ -13,6 +13,7 @@ from pypdf._cmap import (
     _derive_encoding_from_cff_type1_font_file,
     _derive_encoding_from_truetype_font_file,
     _derive_encoding_from_type1_font_file,
+    _glyph_name_to_unicode,
     _parse_encoding,
     _parse_encoding_from_embedded_font,
     get_encoding,
@@ -1054,12 +1055,14 @@ def test_get_encoding__differences_with_indirect_entries(caplog: pytest.LogCaptu
     ("glyph_name", "expected"),
     [
         ("/u1D6FD", "𝛽"),
+        ("/uni0938094D0924", "\u0938\u094d\u0924"),
+        ("/uni00410042", "AB"),
         ("/unknown", "/unknown"),
         ("/uFFFFFFFFFFFFFFFFFFFF", "/uFFFFFFFFFFFFFFFFFFFF"),
     ],
 )
 def test_get_encoding__unicode_glyph_names(glyph_name, expected):
-    """Regression test for #2273: decode Unicode glyph names in /Differences."""
+    """Regression test for #2273 and #4700: decode Unicode glyph names in /Differences."""
     encoding, _ = get_encoding(
         _generate_font_with_differences(ArrayObject([NumberObject(65), NameObject(glyph_name)])),
         "Type1",
@@ -1067,6 +1070,31 @@ def test_get_encoding__unicode_glyph_names(glyph_name, expected):
     )
 
     assert encoding[65] == expected
+
+
+@pytest.mark.parametrize(
+    ("glyph_name", "expected"),
+    [
+        ("/uni004100420043", "ABC"),
+        ("/uni0041", "A"),
+        ("/uni", None),
+        ("/uni004", None),
+        ("/uni0041004", None),
+        ("/uniZZZZ", None),
+        ("/u110000", None),
+        ("/uFFFFFFFFFFFFFFFFFFFF", None),
+        ("/other", None),
+    ],
+)
+def test__glyph_name_to_unicode(glyph_name, expected):
+    """Issue #4700: decode multi-character uni glyph names without OverflowError."""
+    assert _glyph_name_to_unicode(glyph_name) == expected
+
+
+def test__derive_encoding_from_type1_font_file_multi_character_uni_glyph():
+    """Issue #4700: embedded Type1 fonts with multi-character uni glyph names must not crash."""
+    font_data = b"/Encoding 256 array\nreadonly def\ndup 65 /uni0938094D0924 put\neexec\n"
+    assert _derive_encoding_from_type1_font_file(font_data) == {65: "\u0938\u094d\u0924"}
 
 
 def _build_cff_font_program(encoding: dict[int, str]) -> bytes:
