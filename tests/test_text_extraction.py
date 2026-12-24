@@ -647,8 +647,25 @@ def test_tj_gap_right_after_a_font_change_is_a_space() -> None:
     ("content_stream", "expected"),
     [
         pytest.param(b"200 700 Td (RIGHT) Tj -150 0 Td (LEFT) Tj", "RIGHT LEFT", id="far-to-the-left"),
-        # "Term" is 29.34 wide and ends where the dash starts
-        pytest.param(b"100 700 Td (- meaning) Tj -29.34 0 Td (Term) Tj", "- meaning Term", id="up-to-its-start"),
+        # "Term" is 27.996 wide and ends where the dash starts, give or take the rounding of the move
+        pytest.param(b"100 700 Td (- meaning) Tj -28 0 Td (Term) Tj", "- meaning Term", id="up-to-its-start"),
+        pytest.param(b"100 700 Td (- meaning) Tj -27.99 0 Td (Term) Tj", "- meaning Term", id="just-over-its-start"),
+        # The "i" is 2.664 wide: it is drawn over the "m", or touches it like the letters of a mirrored word
+        pytest.param(b"100 700 Td (m) Tj -2 0 Td (i) Tj", "mi", id="letter-over-a-letter"),
+        pytest.param(b"100 700 Td (m) Tj -2.67 0 Td (i) Tj", "mi", id="letter-touching-a-letter"),
+        pytest.param(b"100 700 Td (m) Tj -12 0 Td (i) Tj", "m i", id="letter-away-from-a-letter"),
+        # Drawn over the middle of the word, from after its start
+        pytest.param(b"100 700 Td (resume) Tj 8 0 Td (~) Tj", "resume~", id="accent-inside-a-word"),
+        # In text turned upside down, the next text is further left. "on" is 13.34 wide
+        pytest.param(b"-1 0 0 -1 300 700 Tm (on) Tj 13.34 0 Td (e) Tj", "one", id="upside-down"),
+        # The empty string starts the new line, and the number is further left
+        pytest.param(b"100 700 Td (Title) Tj 0 -20 Td () Tj -20 0 Td (1) Tj", "Title\n1", id="after-a-line-break"),
+        # The offset belongs to the first move and does not count after the second
+        pytest.param(
+            b"1 0 0 1 200 700 Tm (RIGHT) Tj 1 0 0 1 50 700 Tm [-12000] TJ 1 0 0 1 50 700 Tm (LEFT) Tj",
+            "RIGHT LEFT",
+            id="offset-between-two-moves",
+        ),
         # Only the text up to the first word gap counts: "a b" as a whole would reach the previous text.
         # A name in the array shows nothing
         pytest.param(b"200 700 Td (RIGHT) Tj -150 0 Td [(a) /Name -12000 (b)] TJ", "RIGHT a b", id="with-a-word-gap"),
@@ -663,6 +680,18 @@ def test_text_shown_left_of_the_previous_text(content_stream: bytes, expected: s
     """Text shown wholly before the previous text on its line is a new word, text drawn over it is not."""
     page = PdfReader(_page_with_helvetica(b"BT /F1 12 Tf " + content_stream + b" ET")).pages[0]
     assert page.extract_text() == expected
+
+
+def test_right_to_left_text_shown_left_of_the_previous_text() -> None:
+    """In a right-to-left script, text shown before the previous text continues it."""
+    # "ab" is 13.34 wide and "cd" 12.67
+    page = PdfReader(_page_with_helvetica(b"BT /F1 12 Tf 200 700 Td (ab) Tj -12.67 0 Td (cd) Tj ET")).pages[0]
+    assert page.extract_text() == "ab cd"
+    set_custom_rtl("a", "z")
+    try:
+        assert page.extract_text() == "dcba"
+    finally:
+        set_custom_rtl("", "")
 
 
 @pytest.mark.parametrize(
@@ -749,6 +778,12 @@ def test_move_without_text_after_it_keeps_a_label_with_its_value() -> None:
             b"1 0 0 1 60 700 Tm (add) Tj 1 0 0 1 40 700 Tm [-3334.67 (ress)] TJ",
             "address",
             id="offset-after-a-move-to-the-left",
+        ),
+        # Without the offset, the "s" would end before the text shown before it
+        pytest.param(
+            b"1 0 0 1 60 700 Tm (addres) Tj 1 0 0 1 20 700 Tm [-6334.67 (s)] TJ",
+            "address",
+            id="offset-before-a-short-text",
         ),
         # Without a move before it, an offset is still a word gap
         pytest.param(b"1 0 0 1 40 700 Tm (add) Tj [-1000 (ress)] TJ", "add ress", id="offset-without-a-move"),

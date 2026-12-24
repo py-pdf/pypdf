@@ -126,6 +126,7 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
     str_height: float,
     line_span: tuple[int, float, float] | None,
     shown_width: float = 0.0,
+    last_width: float = 0.0,
 ) -> tuple[str, str, list[float], list[float], tuple[int, float, float] | None]:
     cm_prev = cmtm_prev[0]
     tm_prev = cmtm_prev[1]
@@ -191,17 +192,18 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
         # would miss the word separation (#4254).
         moved_to_other_baseline = abs(moved_height) > threshold
         # Text continues a word where the previous fragment ends, or is drawn over it, like
-        # an accent or the limits of a sum. Text that also ends before the previous fragment
-        # starts does neither, except in right-to-left scripts, where it is the next letter.
+        # an accent or the limits of a sum. Text that starts before the previous fragment and ends
+        # a word gap before its last character does neither, except in right-to-left scripts,
+        # where it is the next letter.
         shown_before = (
             orientation in (0, 90)
             and moved_width < -spacewidth * scale_prev_x
-            and moved_width + shown_width * scale_x < spacewidth * scale_prev_x
+            and moved_width + shown_width * scale_x < (str_widths - last_width - spacewidth) * scale_prev_x
             and not is_char_rtl(last, CUSTOM_RTL_MIN, CUSTOM_RTL_MAX)
         )
         if (
             (moved_to_other_baseline or shown_before or moved_width >= (spacewidth + str_widths) * scale_prev_x)
-            and last not in ("", " ")
+            and last not in ("", " ", "\n")
         ):
             text += " "
         if last in ("", "\n") or line_span is None or line_span[0] != axis_index:

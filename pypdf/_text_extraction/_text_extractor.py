@@ -53,7 +53,6 @@ class _PendingMove:
 
     str_widths: float  # Width of the text shown before the first of the moves
     font_state: _FontState  # Font values at the first of the moves
-    offset: float = 0.0  # Advance of the TJ offsets after the last of the moves
 
 
 class TextExtraction:
@@ -86,6 +85,8 @@ class TextExtraction:
             "str_widths": 0.0,
             "str_height": 0.0,
         }  # will be set to string length calculation result
+        # Width of the last character shown, in the unit of str_widths
+        self._last_width: float = 0.0
         # (axis index, min, max) of baselines kept on the current extracted line.
         self._line_span: tuple[int, float, float] | None = None
         # A Td, Tm or T* that no text has been shown after yet, see move_text_position.
@@ -168,7 +169,6 @@ class TextExtraction:
             # the offset only moved the text matrix, and this move starts again from the
             # text line matrix (see process_tj_offset).
             self._pending_move.str_widths += str_widths
-            self._pending_move.offset = 0.0
 
     def _measure_until_gap(self, elements: Iterable[Any]) -> float:
         """Measure how far the strings among TJ elements reach, up to the first word gap."""
@@ -203,7 +203,7 @@ class TextExtraction:
             self._post_process_text_operation(
                 pending_move.str_widths,
                 pending_move.font_state,
-                pending_move.offset + self._measure_until_gap(chain(operands[:1], following)),
+                self._measure_until_gap(chain(operands[:1], following)),
             )
         self._handle_tj_operation(operands)
         self._post_process_text_operation(0.0)
@@ -219,7 +219,6 @@ class TextExtraction:
             advance = -offset * self.state.font_size * self.state.horizontal_scaling
             self._actual_str_size["str_widths"] += advance
             self._pending_move.str_widths -= self.compute_str_widths(advance)
-            self._pending_move.offset += self.compute_str_widths(advance)
             return
         # The offset moved the pen, so it counts towards the width and the added space does not.
         # Like the glyph widths, it is scaled horizontally.
@@ -267,6 +266,7 @@ class TextExtraction:
                 font_state.str_height,
                 self._line_span,
                 shown_width,
+                self.compute_str_widths(self._last_width),
             )
             if text_was_empty or self.text == "":
                 self.memo_cm = self.state.cm_matrix.copy()
@@ -315,6 +315,9 @@ class TextExtraction:
                 visitor_text,
             )
             self.output += completed
+        self._last_width = font.get_advance(
+            text_operands[-1:], font_size=font_size, horizontal_scaling=self.state.horizontal_scaling
+        )
         actual_str_size["str_widths"] += advance
         actual_str_size["str_height"] = font_size
         return text, rtl_dir, actual_str_size
