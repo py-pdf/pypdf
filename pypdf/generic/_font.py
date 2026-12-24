@@ -319,6 +319,8 @@ class Font:
                     continue
 
                 code_char = chr(char_code)
+                # ToUnicode takes precedence over Encoding during text
+                # extraction. Skip codes that map to a non-space character.
                 if code_char not in character_map or character_map[code_char] == space_char:
                     return code_char
 
