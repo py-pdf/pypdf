@@ -654,10 +654,20 @@ def test_tj_gap_right_after_a_font_change_is_a_space() -> None:
         pytest.param(b"100 700 Td (m) Tj -2 0 Td (i) Tj", "mi", id="letter-over-a-letter"),
         pytest.param(b"100 700 Td (m) Tj -2.67 0 Td (i) Tj", "mi", id="letter-touching-a-letter"),
         pytest.param(b"100 700 Td (m) Tj -12 0 Td (i) Tj", "m i", id="letter-away-from-a-letter"),
+        # "CFR" is 24.66 wide: a text of several letters up to a mark drawn before it is a new word
+        pytest.param(b"100 700 Td (.) Tj -24.66 0 Td (CFR) Tj", ". CFR", id="text-touching-a-mark"),
+        pytest.param(b"100 700 Td (.) Tj -24 0 Td (CFR) Tj", ". CFR", id="text-just-over-a-mark"),
+        pytest.param(b"100 700 Td (.) Tj -24.66 0 Td [(C) 0 (FR)] TJ", ". CFR", id="strings-touching-a-mark"),
         # Drawn over the middle of the word, from after its start
         pytest.param(b"100 700 Td (resume) Tj 8 0 Td (~) Tj", "resume~", id="accent-inside-a-word"),
         # In text turned upside down, the next text is further left. "on" is 13.34 wide
         pytest.param(b"-1 0 0 -1 300 700 Tm (on) Tj 13.34 0 Td (e) Tj", "one", id="upside-down"),
+        pytest.param(b"-1 0 0 -1 300 700 Tm (LEFT) Tj 90 0 Td (RIGHT) Tj", "LEFT RIGHT", id="upside-down-gap"),
+        pytest.param(b"-1 0 0 -1 300 700 Tm (RIGHT) Tj -90 0 Td (LEFT) Tj", "RIGHT LEFT", id="upside-down-before"),
+        # Text running down the page
+        pytest.param(b"0 -1 1 0 300 700 Tm (on) Tj 13.34 0 Td (e) Tj", "one", id="downwards"),
+        pytest.param(b"0 -1 1 0 300 700 Tm (LEFT) Tj 90 0 Td (RIGHT) Tj", "LEFT RIGHT", id="downwards-gap"),
+        pytest.param(b"0 -1 1 0 300 700 Tm (RIGHT) Tj -90 0 Td (LEFT) Tj", "RIGHT LEFT", id="downwards-before"),
         # The empty string starts the new line, and the number is further left
         pytest.param(b"100 700 Td (Title) Tj 0 -20 Td () Tj -20 0 Td (1) Tj", "Title\n1", id="after-a-line-break"),
         # The offset belongs to the first move and does not count after the second

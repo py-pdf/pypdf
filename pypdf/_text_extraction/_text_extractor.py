@@ -170,26 +170,29 @@ class TextExtraction:
             # text line matrix (see process_tj_offset).
             self._pending_move.str_widths += str_widths
 
-    def _measure_until_gap(self, elements: Iterable[Any]) -> float:
-        """Measure how far the strings among TJ elements reach, up to the first word gap."""
+    def _measure_until_gap(self, elements: Iterable[Any]) -> tuple[float, int]:
+        """Measure how far the strings among TJ elements reach up to the first word gap, and count their characters."""
         width = end = 0.0
+        length = 0
         for element in elements:
             # A name is a str too, but not text to show
             if isinstance(element, (str, bytes)) and not isinstance(element, NameObject):
-                width += measure_shown_string(
+                shown, _, advance = measure_shown_string(
                     element,
                     self.state.font,
                     self.state.font_size,
                     self.state.character_spacing,
                     self.state.word_spacing,
                     self.state.horizontal_scaling,
-                )[2]
+                )
+                width += advance
+                length += len(shown)
                 end = width
             elif isinstance(element, (int, float)):
                 if -element >= self._synthetic_space_threshold:
                     break
                 width -= float(element) * self.state.font_size * self.state.horizontal_scaling
-        return self.compute_str_widths(end)
+        return self.compute_str_widths(end), length
 
     def show_text(self, operands: list[Any], following: Iterable[Any] = ()) -> None:
         """
@@ -203,7 +206,7 @@ class TextExtraction:
             self._post_process_text_operation(
                 pending_move.str_widths,
                 pending_move.font_state,
-                self._measure_until_gap(chain(operands[:1], following)),
+                *self._measure_until_gap(chain(operands[:1], following)),
             )
         self._handle_tj_operation(operands)
         self._post_process_text_operation(0.0)
@@ -244,7 +247,11 @@ class TextExtraction:
         )
 
     def _post_process_text_operation(
-        self, str_widths: float, font_state: _FontState | None = None, shown_width: float = 0.0
+        self,
+        str_widths: float,
+        font_state: _FontState | None = None,
+        shown_width: float = 0.0,
+        shown_length: int = 0,
     ) -> None:
         """Handle common post-processing for text positioning operations."""
         text_was_empty = self.text == ""
@@ -267,6 +274,7 @@ class TextExtraction:
                 self._line_span,
                 shown_width,
                 self.compute_str_widths(self._last_width),
+                shown_length,
             )
             if text_was_empty or self.text == "":
                 self.memo_cm = self.state.cm_matrix.copy()

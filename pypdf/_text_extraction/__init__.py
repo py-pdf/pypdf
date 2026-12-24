@@ -127,6 +127,7 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
     line_span: tuple[int, float, float] | None,
     shown_width: float = 0.0,
     last_width: float = 0.0,
+    shown_length: int = 0,
 ) -> tuple[str, str, list[float], list[float], tuple[int, float, float] | None]:
     cm_prev = cmtm_prev[0]
     tm_prev = cmtm_prev[1]
@@ -159,6 +160,8 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
     elif orientation in (90, 270):
         moved_height = delta_x
         moved_width = delta_y
+    if orientation in (180, 270):  # Text upside down or running down the page moves the other way.
+        moved_width = -moved_width
     # Keep track of the baseline range of the current extracted line. A centered
     # row label can fall between the two baselines of a wrapped cell (#4130), so
     # comparing only with the immediately preceding fragment can incorrectly
@@ -192,13 +195,15 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
         # would miss the word separation (#4254).
         moved_to_other_baseline = abs(moved_height) > threshold
         # Text continues a word where the previous fragment ends, or is drawn over it, like
-        # an accent or the limits of a sum. Text that starts before the previous fragment and ends
-        # a word gap before its last character does neither, except in right-to-left scripts,
-        # where it is the next letter.
+        # an accent or the limits of a sum. Text that starts and ends before it is a new word.
+        # A letter that only touches the last character does not tell, as some files draw a word
+        # from its last letter to its first, so it needs a word gap. A longer text cannot
+        # continue a word that way, so it may even reach half a word gap into that character.
+        # In right-to-left scripts, the text further left is always the next one.
+        gap = spacewidth if shown_length == 1 else -0.5 * spacewidth
         shown_before = (
-            orientation in (0, 90)
-            and moved_width < -spacewidth * scale_prev_x
-            and moved_width + shown_width * scale_x < (str_widths - last_width - spacewidth) * scale_prev_x
+            moved_width < -spacewidth * scale_prev_x
+            and moved_width + shown_width * scale_x < (str_widths - last_width - gap) * scale_prev_x
             and not is_char_rtl(last, CUSTOM_RTL_MIN, CUSTOM_RTL_MAX)
         )
         if (
