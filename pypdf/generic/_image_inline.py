@@ -298,6 +298,10 @@ def extract_inline_default(stream: StreamType) -> bytes:
             ):
                 stream.seek(saved_pos, 0)
                 continue
+            # Include the first non-whitespace byte in the lookahead. It may be
+            # the only binary byte before the real EI, or the slash of a name.
+            if tok3:
+                stream.seek(-1, 1)
             if is_followed_by_binary_data(stream):
                 # Inline image contains `EI ` sequence usually marking the end of it, but
                 # is followed by binary data which does not make sense for the actual end.
@@ -353,20 +357,25 @@ def is_followed_by_binary_data(stream: IO[bytes], length: int = 10) -> bool:
         return False
     if operator_end is None:
         # We probably are inside an operation.
-        operator_end = length
+        operator_end = len(data)
     operator_length = operator_end - operator_start
     operator = data[operator_start:operator_end]
+    if operator[0] >= 127:
+        # A PDF operator cannot start with a non-printable or high-bit byte.
+        return True
     if operator.startswith(b"/") and operator_length > 1:
         # Name object.
         return False
-    if operator.replace(b".", b"").isdigit():
-        # Graphics operator, for example a move. A number (integer or float).
+    # Operands can exceed the usual three-character limit for operators.
+    if operator in (b"true", b"false", b"null"):
         return False
-    if operator_length > 3:  # noqa: SIM103
-        # Usually, the operators inside a content stream should not have more than three characters,
-        # especially after an inline image.
-        return True
-    return False
+    if operator[:1] + operator[-1:] in (b"()", b"<>", b"[]"):
+        # A string, dictionary or array contained in the lookahead.
+        return False
+    number = operator[1:] if operator.startswith((b"+", b"-")) else operator
+    if number.replace(b".", b"", 1).isdigit():
+        return False
+    return operator_length > 3
 
 
 def _read_settings_dictionary(
