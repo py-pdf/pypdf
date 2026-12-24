@@ -1,0 +1,65 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 100] /Resources << /Font << /F1 4 0 R >> >> /Contents 7 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type0 /BaseFont /Minimal /Encoding /Identity-H /DescendantFonts [5 0 R] /ToUnicode 6 0 R >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Minimal /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 560 /W [ 32 [801] 65 [500 500 500 500 500] ] /FontDescriptor 8 0 R >>
+endobj
+6 0 obj
+<< /Length 315 >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CMapName /Minimal-UTF16 def
+/CMapType 2 def
+1 begincodespacerange
+<0000> <FFFF>
+endcodespacerange
+5 beginbfchar
+<0041> <0061>
+<0042> <0062>
+<0043> <0063>
+<0044> <0064>
+<0045> <0065>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end
+endstream
+endobj
+7 0 obj
+<< /Length 60 >>
+stream
+BT /F1 24 Tf 20 40 Td [<004100420043> -255 <00440045>] TJ ET
+endstream
+endobj
+8 0 obj
+<< /Type /FontDescriptor /FontName /Minimal /Flags 4 /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontBBox [0 -200 1000 800] >>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000000373 00000 n 
+0000000593 00000 n 
+0000000959 00000 n 
+0000001069 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R >>
+startxref
+1234
+%%EOF
