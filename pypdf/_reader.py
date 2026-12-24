@@ -469,7 +469,8 @@ class PdfReader(PdfDocCommon):
             # Parse ALL objects in this stream in one pass and cache them.
             # This avoids O(N²) behavior when many objects from the same stream
             # are resolved individually (each call would re-parse the header).
-            stream_data = BytesIO(obj_stm.get_data())
+            # The parsed objects are cached, so the decoded data is not needed again.
+            stream_data = BytesIO(obj_stm._get_data_without_caching())
             n_value = obj_stm.get("/N")
             first_value = obj_stm.get("/First")
             if not isinstance(n_value, NumberObject) or not isinstance(
@@ -973,6 +974,11 @@ class PdfReader(PdfDocCommon):
                 if any(
                     line.strip().endswith(tr) for tr in (b"%%EO", b"%%E", b"%%", b"%")
                 ):
+                    # A complete %%EOF just above means the last line is
+                    # data appended after the marker, not a truncated one.
+                    if self._find_complete_eof_marker_above(stream):
+                        logger_warning("Ignoring data after %%EOF marker", source=__name__)
+                        break
                     # Consider the file as truncated while
                     # having enough confidence to carry on.
                     logger_warning("EOF marker seems truncated", source=__name__)
@@ -990,6 +996,42 @@ class PdfReader(PdfDocCommon):
                 logger_warning("EOF marker not found", source=__name__)
             end_position = stream.tell()
             line = read_previous_line(stream)
+
+    # Upper bound on the number of lines _find_complete_eof_marker_above looks
+    # at above a last line that looks like a truncated %%EOF marker.
+    _MAXIMUM_LINES_AFTER_EOF_MARKER = 5
+
+    @classmethod
+    def _find_complete_eof_marker_above(cls, stream: StreamType) -> bool:
+        """
+        Look for a complete ``%%EOF`` line just above the current position.
+
+        Some producers append a few bytes after the ``%%EOF`` marker, such as
+        the start of another PDF header. If its last line ends with ``%``, it
+        looks like a truncated marker (#2853). A ``startxref`` line or an
+        offset means the marker really is truncated, so the search stops there.
+
+        Args:
+            stream: The PDF byte stream, positioned at the start of the line
+                that looks like a truncated marker.
+
+        Returns:
+            True if a complete marker was found; the stream is then positioned
+            at the start of its line. False otherwise; the stream position is
+            restored.
+
+        """
+        position = stream.tell()
+        for _ in range(cls._MAXIMUM_LINES_AFTER_EOF_MARKER):
+            if stream.tell() <= 0:
+                break
+            line = read_previous_line(stream)
+            if line.startswith(b"%%EOF"):
+                return True
+            if b"startxref" in line or cls._is_valid_startxref_value(line.strip()):
+                break
+        stream.seek(position)
+        return False
 
     def _find_startxref_pos(self, stream: StreamType) -> int:
         """
@@ -1347,9 +1389,8 @@ class PdfReader(PdfDocCommon):
                         break
                     raise PdfReadError(f"Trailer cannot be read: {exception!s}") from exception  # pragma: no cover
                 self._process_xref_stream(xrefstream, stream)
-                if "/Prev" in xrefstream:
-                    startxref = cast(int, xrefstream["/Prev"])
-                else:
+                startxref = self._get_trailer_offset(trailer=xrefstream, key="/Prev")
+                if startxref is None:
                     break
             else:
                 startxref = self._read_xref_other_error(stream, startxref)
@@ -1383,8 +1424,9 @@ class PdfReader(PdfDocCommon):
         for key in self._XREF_STREAM_TRAILER_KEYS:
             if key in xrefstream and key not in self.trailer:
                 self.trailer[NameObject(key)] = xrefstream.raw_get(key)
-        if "/XRefStm" in xrefstream:
-            self._try_read_xref_stm(stream, cast(int, xrefstream["/XRefStm"]))
+        xref_stm = self._get_trailer_offset(trailer=xrefstream, key="/XRefStm")
+        if xref_stm is not None:
+            self._try_read_xref_stm(stream, xref_stm)
 
     def _read_xref(self, stream: StreamType) -> int | None:
         self._read_standard_xref_table(stream)
@@ -1402,10 +1444,36 @@ class PdfReader(PdfDocCommon):
         for key, value in new_trailer.items():
             if key not in self.trailer:
                 self.trailer[key] = value
-        if "/XRefStm" in new_trailer:
-            self._try_read_xref_stm(stream, cast(int, new_trailer["/XRefStm"]))
-        if "/Prev" in new_trailer:
-            return cast(int, new_trailer["/Prev"])
+        xref_stm = self._get_trailer_offset(trailer=new_trailer, key="/XRefStm")
+        if xref_stm is not None:
+            self._try_read_xref_stm(stream, xref_stm)
+        return self._get_trailer_offset(trailer=new_trailer, key="/Prev")
+
+    def _get_trailer_offset(self, *, trailer: DictionaryObject, key: str) -> int | None:
+        """
+        Return the byte offset that a trailer stores in ``key``, or None.
+
+        The offset must be a direct integer. It is read without resolving
+        indirect references, as the cross-reference data is still incomplete.
+        """
+        if key not in trailer:
+            return None
+        value = trailer.raw_get(key)
+        if isinstance(value, int):
+            return value
+        # Describe a reference by its object number, as its repr changes between runs.
+        if isinstance(value, IndirectObject):
+            description = f"{value.idnum} {value.generation} R"
+        else:
+            description = repr(value)
+        if self.strict:
+            raise PdfReadError(f"{key} in the trailer is not an integer: {description}")
+        logger_warning(
+            "%(key)s in the trailer is not an integer: %(description)s, ignoring it",
+            source=__name__,
+            key=key,
+            description=description,
+        )
         return None
 
     def _read_xref_other_error(

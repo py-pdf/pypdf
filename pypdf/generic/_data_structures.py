@@ -1914,7 +1914,7 @@ class Field(TreeObject):
             FieldDictionaryAttributes.attributes()
             + CheckboxRadioButtonAttributes.attributes()
         )
-        self.indirect_reference = data.indirect_reference
+        self.indirect_reference = getattr(data, "indirect_reference", None)
         for attr in field_attributes:
             with contextlib.suppress(KeyError):
                 self[NameObject(attr)] = data[attr]

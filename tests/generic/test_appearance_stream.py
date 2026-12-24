@@ -4,7 +4,7 @@ import subprocess
 import sys
 from io import BytesIO
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from unittest import mock
 
 import pytest
@@ -25,6 +25,7 @@ from pypdf.generic import (
 )
 from pypdf.generic._appearance_stream import (
     HAS_RTL_SUPPORT,
+    TEXT_SPACE_TO_GLYPH_SPACE_FACTOR,
     BaseStreamAppearance,
     BaseStreamConfig,
     TextStreamAppearance,
@@ -656,6 +657,196 @@ def test_password_field_appearance_masks_value(flatten: bool) -> None:
     assert cast(int, widget["/Ff"]) == FieldDictionaryAttributes.FfBits.Password
 
 
+def _build_field_hierarchy(
+    *,
+    widget_entries: dict[NameObject, Any] | None = None,
+    parent_entries: dict[NameObject, Any] | None = None,
+    grandparent_entries: dict[NameObject, Any] | None = None,
+    acro_form_entries: dict[NameObject, Any] | None = None,
+) -> tuple[PdfWriter, DictionaryObject]:
+    """Create a writer with one page and an optional multi-level field hierarchy."""
+    writer = PdfWriter()
+    writer.add_blank_page(width=612, height=792)
+
+    fields_ref: Any = None
+    parent_ref: Any = None
+
+    if grandparent_entries is not None:
+        grandparent_ref = writer._add_object(DictionaryObject(grandparent_entries))
+        fields_ref = grandparent_ref
+        parent_ref = grandparent_ref
+
+    if parent_entries is not None:
+        parent_dict = DictionaryObject(parent_entries)
+        if parent_ref is not None:
+            parent_dict[NameObject("/Parent")] = parent_ref
+        parent_ref = writer._add_object(parent_dict)
+        if grandparent_entries is not None:
+            cast(DictionaryObject, grandparent_ref.get_object())[NameObject("/Kids")] = ArrayObject([parent_ref])
+        else:
+            fields_ref = parent_ref
+
+    widget_dict = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Annot"),
+            NameObject("/Subtype"): NameObject("/Widget"),
+            NameObject("/Rect"): RectangleObject((0, 0, 200, 20)),
+            NameObject("/DA"): TextStringObject("/Helv 12 Tf 0 g"),
+            **(widget_entries or {}),
+        }
+    )
+    if parent_ref is not None:
+        widget_dict[NameObject("/Parent")] = parent_ref
+    widget = writer.add_annotation(0, widget_dict)
+    if parent_ref is not None:
+        cast(DictionaryObject, parent_ref.get_object())[NameObject("/Kids")] = ArrayObject(
+            [widget.indirect_reference]
+        )
+    else:
+        fields_ref = widget.indirect_reference
+
+    acro_form = DictionaryObject({NameObject("/Fields"): ArrayObject([fields_ref]), **(acro_form_entries or {})})
+    writer.root_object[NameObject("/AcroForm")] = acro_form
+    return writer, widget
+
+
+def test_inherited_password_field_appearance_masks_value() -> None:
+    writer, widget = _build_field_hierarchy(
+        parent_entries={
+            NameObject("/T"): TextStringObject("group"),
+            NameObject("/Ff"): NumberObject(FieldDictionaryAttributes.FfBits.Password),
+        },
+        widget_entries={
+            NameObject("/FT"): NameObject("/Tx"),
+            NameObject("/T"): TextStringObject("password"),
+        },
+    )
+
+    writer.update_page_form_field_values(writer.pages[0], {"group.password": "TOPSECRET"}, auto_regenerate=False)
+
+    appearance = cast(DecodedStreamObject, cast(DictionaryObject, widget["/AP"])["/N"].get_object()).get_data()
+    assert b"TOPSECRET" not in appearance
+    assert b"(*********) Tj" in appearance
+
+
+def test_split_widget_password_flag_masks_value() -> None:
+    writer, widget = _build_field_hierarchy(
+        parent_entries={
+            NameObject("/FT"): NameObject("/Tx"),
+            NameObject("/T"): TextStringObject("password"),
+        },
+    )
+
+    writer.update_page_form_field_values(
+        writer.pages[0],
+        {"password": "TOPSECRET"},
+        flags=FieldDictionaryAttributes.FfBits.Password,
+        auto_regenerate=False,
+    )
+
+    appearance = cast(DecodedStreamObject, cast(DictionaryObject, widget["/AP"])["/N"].get_object()).get_data()
+    assert b"TOPSECRET" not in appearance
+    assert b"(*********) Tj" in appearance
+
+
+def test_split_widget_inherits_comb_maxlen_and_widget_mk() -> None:
+    writer, widget = _build_field_hierarchy(
+        grandparent_entries={
+            NameObject("/T"): TextStringObject("group"),
+            NameObject("/Ff"): NumberObject(FieldDictionaryAttributes.FfBits.Comb),
+            NameObject("/MaxLen"): NumberObject(4),
+        },
+        parent_entries={
+            NameObject("/FT"): NameObject("/Tx"),
+            NameObject("/T"): TextStringObject("code"),
+        },
+        widget_entries={
+            NameObject("/Rect"): RectangleObject((0, 0, 100, 20)),
+            NameObject("/DA"): TextStringObject("/Helv 10 Tf 0 g"),
+            NameObject("/MK"): DictionaryObject({NameObject("/R"): NumberObject(90)}),
+        },
+    )
+
+    writer.update_page_form_field_values(writer.pages[0], {"group.code": "AB"}, auto_regenerate=False)
+
+    appearance_obj = cast(DecodedStreamObject, cast(DictionaryObject, widget["/AP"])["/N"].get_object())
+    assert appearance_obj["/Matrix"] == ArrayObject([0.0, 1, -1, 0.0, 20, 0.0])
+    # Width 100 divided into /MaxLen 4 cells puts cells at 25pt intervals.
+    assert b"9.165 6.41 Td\n(A) Tj\n25.0 0.0 Td\n(B) Tj" in appearance_obj.get_data()
+
+
+def test_text_field_inherits_quadding_from_parent_and_acro_form() -> None:
+    writer_acro, widget_acro = _build_field_hierarchy(
+        widget_entries={
+            NameObject("/FT"): NameObject("/Tx"),
+            NameObject("/T"): TextStringObject("aligned"),
+        },
+        acro_form_entries={NameObject("/Q"): NumberObject(2)},
+    )
+    writer_acro.update_page_form_field_values(writer_acro.pages[0], {"aligned": "Hi"}, auto_regenerate=False)
+    data_acro = cast(DecodedStreamObject, cast(DictionaryObject, widget_acro["/AP"])["/N"].get_object()).get_data()
+    assert b"186.672 5.692 Td\n(Hi) Tj" in data_acro
+
+    writer_parent, widget_parent = _build_field_hierarchy(
+        parent_entries={
+            NameObject("/T"): TextStringObject("group"),
+            NameObject("/Q"): NumberObject(1),
+        },
+        widget_entries={
+            NameObject("/FT"): NameObject("/Tx"),
+            NameObject("/T"): TextStringObject("aligned"),
+        },
+        acro_form_entries={NameObject("/Q"): NumberObject(2)},
+    )
+    writer_parent.update_page_form_field_values(
+        writer_parent.pages[0], {"group.aligned": "Hi"}, auto_regenerate=False
+    )
+    data_parent = cast(
+        DecodedStreamObject, cast(DictionaryObject, widget_parent["/AP"])["/N"].get_object()
+    ).get_data()
+    assert b"94.336 5.692 Td\n(Hi) Tj" in data_parent
+
+
+def test_split_widget_quadding_and_type_do_not_override_field() -> None:
+    writer, widget = _build_field_hierarchy(
+        parent_entries={
+            NameObject("/FT"): NameObject("/Tx"),
+            NameObject("/T"): TextStringObject("aligned"),
+            NameObject("/Q"): NumberObject(2),
+        },
+        widget_entries={
+            NameObject("/Q"): NumberObject(0),
+            NameObject("/FT"): NameObject("/Ch"),
+        },
+    )
+    writer.update_page_form_field_values(writer.pages[0], {"aligned": "Hi"}, auto_regenerate=False)
+    data = cast(DecodedStreamObject, cast(DictionaryObject, widget["/AP"])["/N"].get_object()).get_data()
+    assert b"186.672 5.692 Td\n(Hi) Tj" in data
+
+
+def test_split_choice_field_inherits_option_and_value_on_flatten() -> None:
+    writer, widget = _build_field_hierarchy(
+        grandparent_entries={
+            NameObject("/Opt"): ArrayObject([TextStringObject("Opt1"), TextStringObject("Opt2")]),
+            NameObject("/V"): ArrayObject([TextStringObject("Opt2")]),
+        },
+        parent_entries={
+            NameObject("/FT"): NameObject("/Ch"),
+            NameObject("/T"): TextStringObject("choice"),
+        },
+        widget_entries={NameObject("/Rect"): RectangleObject((0, 0, 200, 50))},
+    )
+
+    writer.update_page_form_field_values(
+        writer.pages[0], cast(Any, {"choice": None}), auto_regenerate=False, flatten=True
+    )
+
+    data = cast(DecodedStreamObject, cast(DictionaryObject, widget["/AP"])["/N"].get_object()).get_data()
+    assert b"1 5.82 198.0 14.0 re\n0.5 0.5 0.5 rg\nf\n" in data
+    assert b"(Opt1) Tj" in data
+    assert b"(Opt2) Tj" in data
+
+
 @pytest.mark.parametrize("force_duplicate", [False, True])
 def test_text_stream_appearance__clone(force_duplicate: bool) -> None:
     """The clone of an appearance stream has the entries and the content of its source."""
@@ -747,3 +938,25 @@ def test_text_stream_appearance_highlights_selected_options() -> None:
         b"BT\n"
     )
     assert b" re\n" not in data.split(b"BT\n", 1)[1]
+
+
+def test_scale_text__multiline_descenders_stay_inside_field() -> None:
+    """
+    Auto-sized multiline text keeps the descenders of the last line inside the field.
+
+    Regression test for #4627.
+    """
+    height = 60
+    text = ("The quick brown fox jumps over the lazy dog, piggy. " * 5)[:250]
+    appearance_stream = TextStreamAppearance(
+        layout=BaseStreamConfig(rectangle=RectangleObject((0, 0, 295, height)), border_width=0),
+        text=text,
+        is_multiline=True,
+    )
+    stream_data = appearance_stream.get_data().decode("latin-1")
+    font_size = float(cast(re.Match[str], re.search(r"^/Helv\s+(\S+)\s+Tf\b", stream_data, re.MULTILINE)).group(1))
+    last_baseline = sum(float(y) for y in re.findall(r"^\d+\s+(\S+)\s+Td$", stream_data, re.MULTILINE))
+    # Bottom of the font bounding box (bbox[1]) of Helvetica in CORE_FONT_METRICS; Helvetica is the fallback font.
+    helvetica_bbox_bottom = -225
+    assert last_baseline + helvetica_bbox_bottom * font_size / TEXT_SPACE_TO_GLYPH_SPACE_FACTOR >= 0
+    assert font_size == pytest.approx(10.4)

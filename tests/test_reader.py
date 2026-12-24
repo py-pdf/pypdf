@@ -1,5 +1,6 @@
 """Test the pypdf._reader module."""
 import io
+import re
 import struct
 import sys
 import time
@@ -23,11 +24,12 @@ from pypdf.errors import (
     PdfStreamError,
     WrongPasswordError,
 )
-from pypdf.filters import FlateDecode
+from pypdf.filters import FlateDecode, decode_stream_data
 from pypdf.generic import (
     ArrayObject,
     Destination,
     DictionaryObject,
+    EncodedStreamObject,
     IndirectObject,
     NameObject,
     NullObject,
@@ -671,6 +673,88 @@ def test_eof_marker_not_at_line_start(
     assert [warning for warning in normalize_warnings(caplog.text) if warning] == expected_warnings
 
 
+def _make_blank_pdf_bytes() -> bytes:
+    writer = PdfWriter()
+    writer.add_blank_page(200, 200)
+    buffer = BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(
+    "make_data",
+    [
+        pytest.param(lambda data: data + b"%PDF-1.4\r\n%\xe2\xe3\xcf\xd3\r\n%", id="header-after-marker"),
+        pytest.param(lambda data: data[:-1] + b"%PDF-1.4\r\n%\xe2\xe3\xcf\xd3\r\n%", id="header-glued-to-marker"),
+        pytest.param(lambda data: data + b"x\r\n%", id="one-line-between"),
+        pytest.param(lambda data: data + b"\r\n%", id="directly-below"),
+    ],
+)
+@pytest.mark.parametrize("strict", [False, True], ids=["non-strict", "strict"])
+def test_data_after_eof_marker_ending_with_percent(caplog, make_data, strict):
+    """A last line ending with % below a complete %%EOF is not a truncated marker (#4644)."""
+    data = _make_blank_pdf_bytes()
+    expected = PdfReader(BytesIO(data))._startxref
+
+    caplog.clear()
+    reader = PdfReader(BytesIO(make_data(data)), strict=strict)
+    assert len(reader.pages) == 1
+    assert reader._startxref == expected
+    assert caplog.messages == ["Ignoring data after %%EOF marker"]
+
+
+@pytest.mark.parametrize(
+    "pdf_data",
+    [
+        # More lines after %%EOF than the bounded backward scan looks at.
+        _make_blank_pdf_bytes() + b"a\nb\nc\nd\ne\nf\n%",
+        # The backward scan reaches the start of the stream.
+        b"%PDF-1.7\nx\n%",
+    ],
+    ids=["beyond-scan-limit", "start-of-stream"],
+)
+def test_data_after_eof_marker_without_complete_marker_raises(pdf_data):
+    """Without a complete %%EOF close above, a last line ending with % is still a truncated marker."""
+    with pytest.raises(PdfReadError, match=r"^startxref not found$"):
+        PdfReader(BytesIO(pdf_data))
+
+
+@pytest.mark.parametrize("cut", [3, 4, 5], ids=["marker-cut-to-%%E", "marker-cut-to-%%", "marker-cut-to-%"])
+@pytest.mark.parametrize("incremental", [False, True], ids=["single-revision", "incremental"])
+def test_truncated_eof_marker_still_detected(caplog, cut, incremental):
+    """A really truncated %%EOF marker is still accepted (#2853)."""
+    data = _make_blank_pdf_bytes()
+    if incremental:
+        # The complete %%EOF of the first revision must not be used instead.
+        writer = PdfWriter(BytesIO(data), incremental=True)
+        writer.add_blank_page(200, 200)
+        buffer = BytesIO()
+        writer.write(buffer)
+        data = buffer.getvalue()
+    expected = PdfReader(BytesIO(data))._startxref
+
+    caplog.clear()
+    reader = PdfReader(BytesIO(data[:-cut]))
+    assert reader._startxref == expected
+    assert caplog.messages == ["EOF marker seems truncated"]
+
+
+@pytest.mark.parametrize("spelling", ["{}", "+{}", " {} ", "0{}"], ids=["plain", "sign", "spaces", "leading-zero"])
+def test_truncated_eof_marker_below_offset_is_not_skipped(caplog, spelling):
+    """An offset above a truncated marker is used, even with a %%EOF further above."""
+    data = _make_blank_pdf_bytes()
+    expected = PdfReader(BytesIO(data))._startxref
+
+    offset = spelling.format(expected).encode()
+    caplog.clear()
+    reader = PdfReader(BytesIO(data + b"%%EOF\n" + offset + b"\n%%"))
+    assert reader._startxref == expected
+    assert caplog.messages == [
+        "EOF marker seems truncated",
+        "found startxref pointing to a previous revision after a corrupt one",
+    ]
+
+
 @pytest.mark.parametrize(
     ("pdffile", "password", "should_fail"),
     [
@@ -896,6 +980,57 @@ def test_circular_xref_prev_reference(caplog):
     )
     PdfReader(io.BytesIO(pdf_data))
     assert "Circular xref chain detected" in caplog.text
+
+
+def _build_pdf_with_trailer_entries(entries: bytes) -> bytes:
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] >>",
+    ]
+    pdf = b"%PDF-1.4\n"
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(pdf))
+        pdf += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    xref_offset = len(pdf)
+    pdf += b"xref\n0 4\n0000000000 65535 f \n"
+    pdf += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    pdf += b"trailer\n<< /Size 4 /Root 1 0 R %s >>\nstartxref\n%d\n%%%%EOF\n" % (entries, xref_offset)
+    return pdf
+
+
+@pytest.mark.parametrize(
+    ("entries", "message"),
+    [
+        (b"/Prev 999 0 R", "/Prev in the trailer is not an integer: 999 0 R"),
+        (b"/Prev 2 0 R", "/Prev in the trailer is not an integer: 2 0 R"),
+        (b"/Prev /Name", "/Prev in the trailer is not an integer: '/Name'"),
+        (b"/XRefStm 999 0 R", "/XRefStm in the trailer is not an integer: 999 0 R"),
+    ],
+)
+def test_trailer_offset_not_an_integer(entries, message, caplog):
+    """A trailer /Prev or /XRefStm that is not an integer is ignored, not resolved."""
+    pdf_data = _build_pdf_with_trailer_entries(entries)
+
+    reader = PdfReader(BytesIO(pdf_data))
+    assert len(reader.pages) == 1
+    assert caplog.messages == [f"{message}, ignoring it"]
+
+    with pytest.raises(PdfReadError, match=f"^{re.escape(message)}$"):
+        PdfReader(BytesIO(pdf_data), strict=True)
+
+
+@pytest.mark.parametrize("key", ["/Prev", "/XRefStm"])
+def test_xref_stream_offset_not_an_integer(key, caplog):
+    """A /Prev or /XRefStm in a cross-reference stream that is not an integer is ignored."""
+    encoded = FlateDecode.encode(b"\x02\x02")
+    pdf_data = _generate_pdf15_xref_stream_pdf_file(size=22, encoded=encoded, index="[20 2]")
+    pdf_data = pdf_data.replace(b"/Root 1 0 R ", b"/Root 1 0 R " + key.encode() + b" 999 0 R ")
+
+    reader = PdfReader(BytesIO(pdf_data))
+    assert list(reader.xref_objStm) == [20, 21]
+    assert caplog.messages == [f"{key} in the trailer is not an integer: 999 0 R, ignoring it"]
 
 
 def test_cyclic_pages_tree():
@@ -2877,6 +3012,50 @@ def test_objstm_cache_hit_returns_target():
     ref = IndirectObject(second_id, 0, reader)
     result = reader._get_object_from_stream(ref)
     assert result is reader.cache_get_indirect_object(0, second_id)
+
+
+def test_get_object_from_stream__does_not_retain_decoded_object_stream():
+    """Resolving objects from an object stream does not keep its decoded data cached."""
+    reader = PdfReader(RESOURCE_ROOT / "crazyones.pdf")
+    object_stream_ids = {stream_id for stream_id, _ in reader.xref_objStm.values()}
+    assert object_stream_ids
+
+    for idnum in reader.xref_objStm:
+        assert reader.get_object(idnum) is not None
+
+    for stream_id in object_stream_ids:
+        object_stream = reader.get_object(stream_id)
+        assert isinstance(object_stream, EncodedStreamObject)
+        assert object_stream.decoded_self is None
+
+
+def test_get_object_from_stream__decodes_object_stream_once():
+    """All objects of an object stream are parsed from a single decode of the stream."""
+    reader = PdfReader(RESOURCE_ROOT / "crazyones.pdf")
+    object_stream_ids = {stream_id for stream_id, _ in reader.xref_objStm.values()}
+
+    with mock.patch(
+        "pypdf.filters.decode_stream_data", wraps=decode_stream_data
+    ) as decode:
+        for idnum in reader.xref_objStm:
+            assert reader.get_object(idnum) is not None
+        decoded_ids = [call.args[0].indirect_reference.idnum for call in decode.call_args_list]
+
+    assert sorted(decoded_ids) == sorted(object_stream_ids)
+
+
+def test_get_object_from_stream__preserves_existing_decoded_cache():
+    """A decoded cache created before by the user is kept."""
+    reader = PdfReader(RESOURCE_ROOT / "crazyones.pdf")
+    idnum, (stream_id, _) = next(iter(reader.xref_objStm.items()))
+    object_stream = reader.get_object(stream_id)
+    assert isinstance(object_stream, EncodedStreamObject)
+    object_stream.get_data()
+    cache = object_stream.decoded_self
+    assert cache is not None
+
+    assert reader.get_object(idnum) is not None
+    assert object_stream.decoded_self is cache
 
 
 def test_objstm_skips_cache_for_overridden_objects():

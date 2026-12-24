@@ -9,6 +9,7 @@ import sys
 import zlib
 from collections.abc import Callable
 from copy import deepcopy
+from functools import partial
 from io import BytesIO
 from itertools import product as cartesian_product
 from pathlib import Path
@@ -21,6 +22,7 @@ from PIL import Image, ImageOps
 from pypdf import PdfReader, PdfWriter, apply_configuration
 from pypdf._codecs._codecs import LzwCodec
 from pypdf._codecs._predictors import Predictor
+from pypdf._utils import WHITESPACES_AS_BYTES
 from pypdf.errors import DependencyError, DeprecationError, LimitReachedError, PdfReadError, PdfStreamError
 from pypdf.filters import (
     ASCII85Decode,
@@ -251,14 +253,57 @@ def test_ccitt_fax_decode():
 
     # This is the header of an empty TIFF image.
     assert CCITTFaxDecode.decode(data, parameters) == (
-        b"II*\x00\x08\x00\x00\x00\x08\x00\x00\x01\x04\x00\x01\x00\x00\x00\x11\x00"
-        b"\x00\x00\x01\x01\x04\x00\x01\x00\x00\x00\x00\x00\x00\x00\x02\x01"
-        b"\x03\x00\x01\x00\x00\x00\x01\x00\x00\x00\x03\x01\x03\x00\x01\x00"
-        b"\x00\x00\x04\x00\x00\x00\x06\x01\x03\x00\x01\x00\x00\x00\x00\x00"
-        b"\x00\x00\x11\x01\x04\x00\x01\x00\x00\x00l\x00\x00\x00\x16\x01"
-        b"\x04\x00\x01\x00\x00\x00\x00\x00\x00\x00\x17\x01\x04\x00\x01\x00"
+        b"II*\x00\x08\x00\x00\x00\t\x00\x00\x01\x04\x00\x01\x00"
+        b"\x00\x00\x11\x00\x00\x00\x01\x01\x04\x00\x01\x00\x00\x00\x00\x00"
+        b"\x00\x00\x02\x01\x03\x00\x01\x00\x00\x00\x01\x00\x00\x00\x03\x01"
+        b"\x03\x00\x01\x00\x00\x00\x04\x00\x00\x00\x06\x01\x03\x00\x01\x00"
+        b"\x00\x00\x00\x00\x00\x00\x11\x01\x04\x00\x01\x00\x00\x00x\x00"
+        b"\x00\x00\x16\x01\x04\x00\x01\x00\x00\x00\x00\x00\x00\x00\x17\x01"
+        b"\x04\x00\x01\x00\x00\x00\x00\x00\x00\x00%\x01\x04\x00\x01\x00"
         b"\x00\x00\x00\x00\x00\x00\x00\x00"
     )
+
+
+@pytest.mark.parametrize(
+    ("k", "data"),
+    [
+        pytest.param(
+            -1,
+            b"&\xa0\xbc\xad9\x1c?\xca?\xf28\xbf\xe3\xfc~8\x00\x80\x08",
+            id="group-4",
+        ),
+        pytest.param(
+            0,
+            b"\x00\x13P\\\x00MV\x88\x00MP\xe1\xc7@\x02j\x87GC\xa0\x015C\xa1\xc5\x1d"
+            b"\x0e\x80\x04\xd5\x0e\x8e\x87@\x02j\x87\x0e:\x00\x13U\xa2",
+            id="group-3-one-dimensional",
+        ),
+        pytest.param(
+            1,
+            b"\x00\x19\xa8.\x00)Z@\x06j\x87\x0e:\x00\x17(\xfc\x00f\xa8t8\xa3\xa1\xd0"
+            b"\x00\xbc|\x00f\xa8p\xe3\xa0\x01c\x80",
+            id="group-3-two-dimensional",
+        ),
+    ],
+)
+def test_ccitt_fax_decode__encodings(k, data):
+    # The same 16x8 image, encoded as Group 4, as purely one-dimensional Group 3
+    # and as mixed one- and two-dimensional Group 3 data.
+    parameters = DictionaryObject(
+        {
+            "/K": NumberObject(k),
+            "/Columns": NumberObject(16),
+            "/BlackIs1": BooleanObject(True),
+        }
+    )
+
+    result = CCITTFaxDecode.decode(data, parameters, height=8)
+
+    with Image.open(BytesIO(result)) as image:
+        assert image.size == (16, 8)
+        assert image.tobytes() == (
+            b"\xff\xff\x80\x01\xbf\xfd\xa0\x05\xaf\xf5\xa0\x05\xbf\xfd\x80\x01"
+        )
 
 
 def test_ccitt_fax_decode__unsigned_columns():
@@ -412,6 +457,38 @@ def test_tiff_predictor():
     img = Image.open(BytesIO(data.data))
     assert ".png" in data.name
     assert get_image_data(img) == get_image_data(refimg)
+
+
+@pytest.mark.parametrize(
+    ("colors", "encoded", "expected"),
+    [
+        pytest.param(1, b"\x00\xff\xff\x02", b"\x00\xff\x00\x01", id="gray"),
+        pytest.param(
+            3,
+            b"\x00\xff\x80\x00\x00\x01\xff\x02\x80\x00\xff\xff",
+            b"\x00\xff\x80\x00\x00\x01\x00\x01\x00\x00\x00\x00",
+            id="rgb",
+        ),
+    ],
+)
+def test_flatedecode__tiff_predictor__add_16_bit_samples(colors, encoded, expected):
+    """
+    The TIFF predictor decodes rows of 16-bit samples.
+
+    ISO 32000-2:2020, Table 8: /Predictor 2 is TIFF Predictor 2, which adds
+    each sample to the one of the previous pixel. With /BitsPerComponent 16 the
+    samples are added as a whole, keeping the carry between their two bytes.
+    """
+    parameters = DictionaryObject(
+        {
+            NameObject("/Predictor"): NumberObject(2),
+            NameObject("/Colors"): NumberObject(colors),
+            NameObject("/Columns"): NumberObject(2),
+            NameObject("/BitsPerComponent"): NumberObject(16),
+        }
+    )
+    # Two identical rows: the prediction restarts at the beginning of each row.
+    assert FlateDecode.decode(zlib.compress(encoded * 2), parameters) == expected * 2
 
 
 @pytest.mark.enable_socket
@@ -1001,6 +1078,33 @@ def test_brotli_decode_stream_data():
     assert decode_stream_data(stream) == original
 
 
+@pytest.mark.samples
+def test_brotli_decode__image_predictor_matches_flate():
+    """
+    Regression test for issue #4384.
+
+    The PDF embeds the same 256x250 RGB test image (five 50-row bands covering PNG
+    predictors None, Sub, Up, Average, and Paeth) twice on page 0: ``/Reference``
+    with ``/FlateDecode`` and ``/Candidate`` with ``/BrotliDecode``, both using ``/Predictor 15``.
+    Both images must yield identical decoded bytes.
+    """
+    pytest.importorskip("brotli", reason="Requires brotli")
+
+    reader = PdfReader(SAMPLE_ROOT / "033-brotli-predictors" / "brotli-predictors.pdf")
+    xobjects = reader.pages[0]["/Resources"]["/XObject"]
+    reference = xobjects["/Reference"].get_object()
+    candidate = xobjects["/Candidate"].get_object()
+
+    assert reference["/Filter"] == "/FlateDecode"
+    assert candidate["/Filter"] == "/BrotliDecode"
+    assert candidate["/DecodeParms"]["/Predictor"] == 15
+    assert candidate.get_data() == reference.get_data()
+
+    images = reader.pages[0].images
+    assert len(images) == 2
+    assert images[1].image.tobytes() == images[0].image.tobytes()
+
+
 def test_brotli_pdf_roundtrip():
     """A PDF with BrotliDecode-compressed content stream can be read back."""
     pytest.importorskip("brotli", reason="Requires brotli")
@@ -1320,43 +1424,66 @@ def test_flatedecode__decode_png_prediction__speed():
         raw[row * row_length] = 0
     data = bytes(raw)
 
-    Predictor._decode_png_prediction(data=data, columns=columns, row_length=row_length)
+    Predictor._decode_png_prediction(data=data, bpp=1, row_length=row_length)
 
 
-_LOW_BIT_DEPTH_PNG_PREDICTION = pytest.mark.xfail(
-    reason="#4308: For fewer than 8 bits per pixel, the bytes per pixel are rounded down to 0 instead of up to 1",
-    strict=True,
+@pytest.mark.parametrize(
+    ("colors", "bits_per_component", "columns", "encoded", "expected"),
+    [
+        pytest.param(1, 1, 16, b"\x0f\xe1", b"\x0f\xf0", id="1-bit-gray"),
+        pytest.param(1, 2, 8, b"\x0f\xe1", b"\x0f\xf0", id="2-bit-gray"),
+        pytest.param(1, 4, 4, b"\x0f\xe1", b"\x0f\xf0", id="4-bit-gray"),
+        pytest.param(3, 2, 4, b"\x12\x22\x22", b"\x12\x34\x56", id="2-bit-rgb"),
+        # A pixel has 12 bits, so the byte to the left is two bytes before.
+        pytest.param(3, 4, 2, b"\x12\x34\x44", b"\x12\x34\x56", id="4-bit-rgb"),
+    ],
 )
+def test_flatedecode__png_sub_filter__fewer_than_8_bits_per_component(
+    colors: int, bits_per_component: int, columns: int, encoded: bytes, expected: bytes
+) -> None:
+    """
+    The PNG filter Sub is reversed for images with fewer than 8 bits per component.
+
+    ISO 32000-2:2020, 7.4.4.4 (predictor functions), which refers to
+    ISO/IEC 15948:2004 for the PNG filters: they add the byte one pixel to
+    the left, with the size of a pixel rounded up to whole bytes.
+    """
+    parameters = DictionaryObject({
+        NameObject("/Predictor"): NumberObject(15),
+        NameObject("/Colors"): NumberObject(colors),
+        NameObject("/BitsPerComponent"): NumberObject(bits_per_component),
+        NameObject("/Columns"): NumberObject(columns),
+    })
+    sub_filter = b"\x01"
+    assert FlateDecode.decode(zlib.compress(sub_filter + encoded), parameters) == expected
 
 
 @pytest.mark.samples
 @pytest.mark.parametrize(
     ("pdf_path", "page_index", "bytes_per_row"),
     [
-        ("031-png-predictors/png-predictors.pdf", 0, 256 * 3),  # RGB, 8 bits per component
+        pytest.param("031-png-predictors/png-predictors.pdf", 0, 256 * 3, id="8-bit-rgb"),
         pytest.param(
             "032-png-predictors-low-bit-depth/png-predictors-low-bit-depth.pdf",
             0,
             256 // 8,
-            marks=_LOW_BIT_DEPTH_PNG_PREDICTION,
             id="1-bit",
         ),
         pytest.param(
             "032-png-predictors-low-bit-depth/png-predictors-low-bit-depth.pdf",
             1,
             256 // 4,
-            marks=_LOW_BIT_DEPTH_PNG_PREDICTION,
             id="2-bit",
         ),
         pytest.param(
             "032-png-predictors-low-bit-depth/png-predictors-low-bit-depth.pdf",
             2,
             256 // 2,
-            marks=_LOW_BIT_DEPTH_PNG_PREDICTION,
             id="4-bit",
         ),
     ],
 )
+@pytest.mark.slow  # This is rather slow at the moment (about 22 seconds per parameter).
 def test_flatedecode__decode_png_prediction__matches_image_without_predictor(pdf_path, page_index, bytes_per_row):
     """
     An image using all PNG filter types is decoded like the same image without a predictor.
@@ -1414,7 +1541,7 @@ def test_flatedecode__decode_png_prediction__matches_png_decoder(color_type, byt
     with Image.open(BytesIO(png)) as image:
         expected = image.tobytes()
 
-    assert Predictor._decode_png_prediction(data=bytes(data), columns=columns, row_length=row_length) == expected
+    assert Predictor._decode_png_prediction(data=bytes(data), bpp=bytes_per_pixel, row_length=row_length) == expected
 
 
 _FLATE_IMAGE_DATA = (
@@ -1672,7 +1799,7 @@ def test_decode_stream_data__data_limit() -> None:
 @pytest.mark.timeout(2)
 def test_asciihexdecode__memory() -> None:
     # "ModuleNotFoundError: No module named '_tracemalloc'" on PyPy.
-    tracemalloc = pytest.importorskip("tracemalloc", "Needs to measure memory usage")
+    tracemalloc = pytest.importorskip("tracemalloc", reason="Needs to measure memory usage")
 
     data = b"0123456789ABCDEF \n\t" * 99_999 + b">"
 
@@ -1686,3 +1813,105 @@ def test_asciihexdecode__memory() -> None:
     # Allow some overhead, but prevent excessive allocations.
     # The old implementation consumed 17_202_330, which is about `9 * len(data)`.
     assert peak < len(data) * 3
+
+
+@pytest.mark.parametrize(
+    "func",
+    [
+        pytest.param(partial(base64.a85decode, adobe=True, ignorechars=WHITESPACES_AS_BYTES), id="stdlib"),
+        pytest.param(partial(ASCII85Decode._decode_chunked, adobe=True, limit=10), id="chunked"),
+    ]
+)
+def test_ascii85decode__decode_chunked__matches_upstream(func: Callable[[bytes], bytes]) -> None:
+    data = b"TEST"
+    encoded = base64.a85encode(data, adobe=True, foldspaces=False)
+
+    # Original.
+    assert func(encoded) == data
+
+    # Without prefix.
+    assert func(encoded[2:]) == data
+
+    # Without suffix.
+    with pytest.raises(ValueError, match=r"^Ascii85 encoded byte sequences must end with b'~>'$"):
+        func(encoded[:-2])
+
+    # Without prefix and suffix.
+    with pytest.raises(ValueError, match=r"^Ascii85 encoded byte sequences must end with b'~>'$"):
+        func(encoded[2:-2])
+
+
+@pytest.mark.parametrize(
+    "func",
+    [
+        pytest.param(partial(ASCII85Decode.decode), id="regular"),
+        pytest.param(partial(ASCII85Decode._decode_chunked, adobe=True, limit=10), id="chunked"),
+    ]
+)
+def test_ascii85decode__limit_reached(func: Callable[[bytes], bytes]) -> None:
+    with apply_configuration(ascii85_maximum_output_length=10), \
+            pytest.raises(LimitReachedError, match=r"^Limit reached while decompressing\.$"):
+        func(b"<~abcdezzzzz~>")
+
+
+def test_ascii85decode__decode_chunked__multiple_chunks() -> None:
+    # No remainder.
+    data = b"TEST" * 100 + b"\x00" * 100
+    encoded = base64.a85encode(data, adobe=True, foldspaces=False)
+    with mock.patch.object(ASCII85Decode, "_CHUNK_SIZE", 10):
+        assert ASCII85Decode.decode(encoded) == data
+
+    # With remainder.
+    data = b"\x00" * 95
+    encoded = b"<~" + b"!" * 100 + b"z!!!!!!!!!!!!!!~>"
+    with mock.patch.object(ASCII85Decode, "_CHUNK_SIZE", 10):
+        assert ASCII85Decode.decode(encoded) == data
+        assert base64.a85decode(encoded, adobe=True) == data
+
+    # Without core.
+    encoded = b"<~12345~>"
+    with mock.patch.object(ASCII85Decode, "_CHUNK_SIZE", 4):
+        assert ASCII85Decode.decode(encoded) == b"2i\x9b2"
+        assert base64.a85decode(encoded, adobe=True) == b"2i\x9b2"
+
+
+def test_ascii85decode__memory() -> None:
+    # "ModuleNotFoundError: No module named '_tracemalloc'" on PyPy.
+    tracemalloc = pytest.importorskip("tracemalloc", reason="Needs to measure memory usage")
+
+    data = b"\x00" * 1_000_000
+    encoded = base64.a85encode(data, adobe=True, foldspaces=False)
+    compressed = zlib.compress(encoded, level=9)
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=10, height=10)
+    stream = DecodedStreamObject()
+    stream.set_data(compressed)
+
+    # PDF decoding order:
+    # FlateDecode -> ASCII85Decode
+    stream[NameObject("/Filter")] = ArrayObject([
+        NameObject("/FlateDecode"),
+        NameObject("/ASCII85Decode"),
+    ])
+    page[NameObject("/Contents")] = writer._add_object(stream)
+
+    output = BytesIO()
+    writer.write(output)
+
+    tracemalloc.start()
+    try:
+        reader = PdfReader(output)
+        page = reader.pages[0]
+        contents = page.get_contents()
+        assert contents is not None
+        assert contents.get_data() == data
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    # Allow some overhead, but prevent excessive allocations.
+    # The old implementation consumed 23_818_175 on Python 3.11 (now: 7_682_289),
+    # although since Python 3.15 there is a more efficient C implementation which has not been tested.
+    # https://github.com/python/cpython/commit/45d4a347205ede4568d912edf820e4de80213392
+    assert peak < 8_000_000
