@@ -847,6 +847,54 @@ def test_split_choice_field_inherits_option_and_value_on_flatten() -> None:
     assert b"(Opt2) Tj" in data
 
 
+@pytest.mark.parametrize(
+    ("value", "selected"),
+    [
+        ("b", "Beta"),
+        (["a", "c"], ["Alpha", "Gamma"]),
+        # A value that is not an export value is used as it is.
+        ("Beta", "Beta"),
+        ("unknown", "unknown"),
+    ],
+)
+def test_list_box_options_with_export_values(value: str | list[str], selected: str | list[str]) -> None:
+    """
+    A list box shows the display text of its options, not their export values.
+
+    An option in /Opt is either a text string or an array of the export value
+    and the text to display (ISO 32000-2:2020, 12.7.5.4, Table 234). Both forms
+    have to result in the same appearance.
+    """
+    def get_appearance(options: ArrayObject, field_value: str | list[str]) -> bytes:
+        writer, widget = _build_field_hierarchy(
+            widget_entries={
+                NameObject("/FT"): NameObject("/Ch"),
+                NameObject("/T"): TextStringObject("choice"),
+                NameObject("/Rect"): RectangleObject((0, 0, 200, 50)),
+                NameObject("/Opt"): options,
+            },
+        )
+        writer.update_page_form_field_values(writer.pages[0], {"choice": field_value}, auto_regenerate=False)
+        assert cast(Any, widget["/V"]) == field_value
+        return cast(DecodedStreamObject, cast(DictionaryObject, widget["/AP"])["/N"].get_object()).get_data()
+
+    texts = ["Alpha", "Beta", "Gamma"]
+    plain = get_appearance(ArrayObject(map(TextStringObject, texts)), selected)
+    with_export_values = get_appearance(
+        ArrayObject([
+            ArrayObject([TextStringObject("a"), TextStringObject("Alpha")]),
+            ArrayObject([TextStringObject("b"), TextStringObject("Beta")]),
+            ArrayObject([TextStringObject("c"), TextStringObject("Gamma")]),
+        ]),
+        value,
+    )
+
+    assert with_export_values == plain
+    assert re.findall(rb"\((\w+)\) Tj", with_export_values) == [b"Alpha", b"Beta", b"Gamma"]
+    highlight_count = {"b": 1, "Beta": 1, "unknown": 0}.get(str(value), 2)
+    assert with_export_values.count(b" 198.0 14.0 re\n") == highlight_count
+
+
 @pytest.mark.parametrize("force_duplicate", [False, True])
 def test_text_stream_appearance__clone(force_duplicate: bool) -> None:
     """The clone of an appearance stream has the entries and the content of its source."""
