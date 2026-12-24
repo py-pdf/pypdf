@@ -366,14 +366,16 @@ def is_followed_by_binary_data(stream: IO[bytes], length: int = 10) -> bool:
     if operator.startswith(b"/") and operator_length > 1:
         # Name object.
         return False
-    if operator.replace(b".", b"").isdigit():
-        # Graphics operator, for example a move. A number (integer or float).
+    # Operands can exceed the usual three-character limit for operators.
+    if operator in (b"true", b"false", b"null"):
         return False
-    if operator_length > 3:  # noqa: SIM103
-        # Usually, the operators inside a content stream should not have more than three characters,
-        # especially after an inline image.
-        return True
-    return False
+    if operator[:1] + operator[-1:] in (b"()", b"<>", b"[]"):
+        # A string, dictionary or array contained in the lookahead.
+        return False
+    number = operator[1:] if operator.startswith((b"+", b"-")) else operator
+    if number.replace(b".", b"", 1).isdigit():
+        return False
+    return operator_length > 3
 
 
 def _read_settings_dictionary(
