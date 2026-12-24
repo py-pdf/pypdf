@@ -1961,18 +1961,20 @@ class PageObject(DictionaryObject):
         """
         extractor = TextExtraction()
         extractor.initialize_extraction(orientations, visitor_text)
-        context = TextExtractionContext(
-            pdf,
-            space_width,
-            visitor_operand_before,
-            visitor_operand_after,
-            has_visitor=any(
-                visitor is not None for visitor in (visitor_operand_before, visitor_operand_after, visitor_text)
-            ),
-            known_ids=known_ids if known_ids is not None else set(),
-            traversal_state=traversal_state if traversal_state is not None else _TraversalState(),
-        )
-        interpret_content(obj, extractor, context, content_key)
+        with get_font_cache(pdf) as font_cache:
+            context = TextExtractionContext(
+                pdf,
+                space_width,
+                visitor_operand_before,
+                visitor_operand_after,
+                has_visitor=any(
+                    visitor is not None for visitor in (visitor_operand_before, visitor_operand_after, visitor_text)
+                ),
+                known_ids=known_ids if known_ids is not None else set(),
+                traversal_state=traversal_state if traversal_state is not None else _TraversalState(),
+                font_cache=font_cache,
+            )
+            interpret_content(obj, extractor, context, content_key)
         return extractor.finish()
 
     def _layout_mode_text(
@@ -2009,7 +2011,8 @@ class PageObject(DictionaryObject):
                 closely adheres to the rendered layout in the source pdf.
 
         """
-        fonts = _create_fonts(_get_font_resources(_get_page_resources(self)), get_font_cache(self.pdf))
+        with get_font_cache(self.pdf) as font_cache:
+            fonts = _create_fonts(_get_font_resources(_get_page_resources(self)), font_cache)
         if debug_path:  # pragma: no cover
             import json  # noqa: PLC0415
 

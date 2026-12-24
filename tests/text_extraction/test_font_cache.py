@@ -1,12 +1,14 @@
 """Tests for the fonts that text extraction keeps between pages and form XObjects."""
 
+from copy import deepcopy
+from io import BytesIO
 from typing import Any, Literal
 from unittest import mock
 
 import pytest
 
 from pypdf import PdfReader, PdfWriter
-from pypdf._text_extraction import FontCache
+from pypdf._text_extraction import FontCache, _create_fonts
 from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, NameObject, NumberObject
 from pypdf.generic._font import Font
 from tests import RESOURCE_ROOT
@@ -21,6 +23,42 @@ def _create_font_dictionary() -> DictionaryObject:
         NameObject("/BaseFont"): NameObject("/Helvetica"),
         NameObject("/Encoding"): DictionaryObject({NameObject("/Differences"): differences}),
     })
+
+
+def _create_writer_with_forms(forms: list[dict[str, DictionaryObject]], content: bytes) -> PdfWriter:
+    """
+    Create a writer with one page that has form XObjects named /X0, /X1, ...
+
+    Each form is given by its font dictionaries, by name, and shows an A in its
+    font /F1. The content is the content stream of the page.
+    """
+    writer = PdfWriter()
+    page = writer.add_blank_page(200, 200)
+    font_references = {id(font): writer._add_object(font) for form_fonts in forms for font in form_fonts.values()}
+    xobjects = DictionaryObject()
+    for index, form_fonts in enumerate(forms):
+        fonts = DictionaryObject({NameObject(name): font_references[id(font)] for name, font in form_fonts.items()})
+        form = DecodedStreamObject()
+        form.set_data(b"BT /F1 12 Tf (A) Tj ET")
+        form.update({
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Form"),
+            NameObject("/BBox"): ArrayObject([NumberObject(0), NumberObject(0), NumberObject(200), NumberObject(200)]),
+            NameObject("/Resources"): DictionaryObject({NameObject("/Font"): fonts}),
+        })
+        xobjects[NameObject(f"/X{index}")] = writer._add_object(form)
+    page[NameObject("/Resources")] = DictionaryObject({NameObject("/XObject"): xobjects})
+    contents = DecodedStreamObject()
+    contents.set_data(content)
+    page[NameObject("/Contents")] = writer._add_object(contents)
+    return writer
+
+
+def _create_reader(writer: PdfWriter) -> PdfReader:
+    """Create a reader for the document of a writer."""
+    stream = BytesIO()
+    writer.write(stream)
+    return PdfReader(stream)
 
 
 def _count_created_fonts() -> Any:
@@ -54,28 +92,141 @@ def test_font_cache__form_xobject_painted_again_shares_its_fonts() -> None:
     Each Do paints the form with the fonts of its own resource dictionary
     (ISO 32000-2:2020, 8.10.1).
     """
-    writer = PdfWriter()
-    page = writer.add_blank_page(200, 200)
-    form = DecodedStreamObject()
-    form.set_data(b"BT /F1 12 Tf (A) Tj ET")
-    fonts = DictionaryObject({NameObject("/F1"): writer._add_object(_create_font_dictionary())})
-    form.update({
-        NameObject("/Type"): NameObject("/XObject"),
-        NameObject("/Subtype"): NameObject("/Form"),
-        NameObject("/BBox"): ArrayObject([NumberObject(0), NumberObject(0), NumberObject(200), NumberObject(200)]),
-        NameObject("/Resources"): DictionaryObject({NameObject("/Font"): fonts}),
-    })
-    xobjects = DictionaryObject({NameObject("/X1"): writer._add_object(form)})
-    page[NameObject("/Resources")] = DictionaryObject({NameObject("/XObject"): xobjects})
-    content = DecodedStreamObject()
-    content.set_data(b"/X1 Do /X1 Do /X1 Do")
-    page[NameObject("/Contents")] = writer._add_object(content)
+    writer = _create_writer_with_forms([{"/F1": _create_font_dictionary()}], b"/X0 Do /X0 Do /X0 Do")
 
     with _count_created_fonts() as from_font_resource:
-        text = page.extract_text()
+        text = writer.pages[0].extract_text()
 
     assert text.split() == ["B", "B", "B"]
     assert from_font_resource.call_count == 1
+
+
+def test_font_cache__fonts_of_a_form_xobject_are_kept_above_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    A form XObject has its fonts created once, even if they exceed the limit.
+
+    Its resource dictionary has four names for two fonts, in turns.
+    """
+    monkeypatch.setattr(FontCache, "MAXIMUM_SIZE", 10)
+    first, second = _create_font_dictionary(), _create_font_dictionary()
+    writer = _create_writer_with_forms(
+        [{"/F1": first, "/F2": second, "/F3": first, "/F4": second}], b"/X0 Do /X0 Do /X0 Do"
+    )
+
+    with _count_created_fonts() as from_font_resource:
+        text = writer.pages[0].extract_text()
+
+    assert text.split() == ["B", "B", "B"]
+    assert from_font_resource.call_count == 2
+
+
+@pytest.mark.parametrize("use_reader", [pytest.param(True, id="reader"), pytest.param(False, id="writer")])
+def test_font_cache__fonts_of_earlier_form_xobjects_are_released(
+    monkeypatch: pytest.MonkeyPatch, use_reader: bool
+) -> None:
+    """
+    The size limit is also met while a page with many form XObjects is read.
+
+    Each of the 6 form XObjects has a font of its own. The limit has room for
+    two of them.
+    """
+    font_cache = FontCache()
+    font_cache.get_font(_create_font_dictionary())
+    maximum_size = 2 * font_cache._size
+    monkeypatch.setattr(FontCache, "MAXIMUM_SIZE", maximum_size)
+    writer = _create_writer_with_forms(
+        [{"/F1": _create_font_dictionary()} for _ in range(6)], b"/X0 Do /X1 Do /X2 Do /X3 Do /X4 Do /X5 Do"
+    )
+    page = (_create_reader(writer) if use_reader else writer).pages[0]
+    sizes = []
+
+    def create_fonts(font_resources: DictionaryObject, font_cache: FontCache) -> dict[str, Font]:
+        fonts = _create_fonts(font_resources, font_cache)
+        sizes.append(font_cache._size)
+        return fonts
+
+    with mock.patch("pypdf._text_extraction._interpreter._create_fonts", create_fonts):
+        text = page.extract_text()
+
+    assert text.split() == ["B"] * 6
+    assert len(sizes) == 7  # The page and its 6 form XObjects
+    assert max(sizes) == maximum_size
+
+
+@pytest.mark.parametrize("extraction_mode", [pytest.param("plain", id="plain"), pytest.param("layout", id="layout")])
+def test_font_cache__size_limit_is_met_after_an_extraction(
+    monkeypatch: pytest.MonkeyPatch, extraction_mode: Literal["plain", "layout"]
+) -> None:
+    """A reader does not keep the fonts of the page it has read if they exceed the size limit."""
+    monkeypatch.setattr(FontCache, "MAXIMUM_SIZE", 10)
+    path = RESOURCE_ROOT / "pdflatex-outline.pdf"
+    reader = PdfReader(path)
+
+    text = reader.pages[0].extract_text(extraction_mode=extraction_mode)
+
+    assert text
+    assert reader._font_cache._size <= 10
+
+
+def test_font_cache__size_limit_is_met_after_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reader does not keep too many fonts if the extraction of a page fails."""
+    monkeypatch.setattr(FontCache, "MAXIMUM_SIZE", 10)
+    reader = PdfReader(RESOURCE_ROOT / "pdflatex-outline.pdf")
+
+    def raise_error(*_args: Any) -> None:
+        raise ValueError("visitor failed")
+
+    with pytest.raises(ValueError, match=r"^visitor failed$"):
+        reader.pages[0].extract_text(visitor_operand_before=raise_error)
+
+    assert reader._font_cache._size <= 10
+
+
+def test_font_cache__font_that_cannot_be_created_is_tried_once() -> None:
+    """
+    A malformed font dictionary is not read again for each use.
+
+    The width in its /W array (ISO 32000-2:2020, 9.7.4.3) is not a number.
+    """
+    descendant_font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/CIDFontType2"),
+        NameObject("/BaseFont"): NameObject("/Unknown"),
+        NameObject("/W"): ArrayObject([NumberObject(0), ArrayObject([NameObject("/Invalid")])]),
+    })
+    font_dictionary = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type0"),
+        NameObject("/BaseFont"): NameObject("/Unknown"),
+        NameObject("/Encoding"): NameObject("/Identity-H"),
+        NameObject("/DescendantFonts"): ArrayObject([descendant_font]),
+    })
+    with pytest.raises(TypeError):
+        Font.from_font_resource(font_dictionary)
+    writer = _create_writer_with_forms([{"/F1": font_dictionary}], b"/X0 Do /X0 Do /X0 Do")
+
+    with _count_created_fonts() as from_font_resource:
+        writer.pages[0].extract_text()
+
+    assert from_font_resource.call_count == 1
+
+
+def test_font_cache__copied_reader_starts_with_an_empty_cache() -> None:
+    """
+    A copy of a reader does not use the fonts of the original.
+
+    The cache finds a font by the id of its dictionary, and the copied
+    dictionaries have other ids.
+    """
+    reader = PdfReader(BytesIO((RESOURCE_ROOT / "pdflatex-outline.pdf").read_bytes()))
+    expected = reader.pages[0].extract_text()
+
+    copied_reader = deepcopy(reader)
+
+    assert not copied_reader._font_cache._fonts
+    assert copied_reader._font_cache._size == 0
+    assert reader._font_cache._fonts
+    assert copied_reader.pages[0].extract_text() == expected
 
 
 def test_font_cache__writer_reads_a_changed_font_again() -> None:
@@ -115,7 +266,7 @@ def test_font_cache__space_width_applies_to_one_extraction_only() -> None:
 
 
 def test_font_cache__large_fonts_are_not_kept(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The fonts of earlier pages are released once they exceed the size limit."""
+    """Fonts that are not used anymore are released once they exceed the size limit."""
     font_dictionary = _create_font_dictionary()
     font_cache = FontCache()
     font = font_cache.get_font(font_dictionary)

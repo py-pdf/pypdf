@@ -23,7 +23,6 @@ from . import (
     _get_content_stream_for_text,
     _get_font_resources,
     _get_page_resources,
-    get_font_cache,
     mult,
 )
 
@@ -134,10 +133,7 @@ class TextExtractionContext:
     has_visitor: bool = False
     known_ids: set[int] = field(default_factory=set)
     traversal_state: _TraversalState = field(default_factory=_TraversalState)
-    font_cache: FontCache = field(init=False)
-
-    def __post_init__(self) -> None:
-        self.font_cache = get_font_cache(self.pdf)
+    font_cache: FontCache = field(default_factory=FontCache)
 
 
 class _TextContent(NamedTuple):
