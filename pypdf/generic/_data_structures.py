@@ -1919,7 +1919,7 @@ class Field(TreeObject):
             with contextlib.suppress(KeyError):
                 self[NameObject(attr)] = data[attr]
         if isinstance(self.get("/V"), EncodedStreamObject):
-            value = cast(EncodedStreamObject, self[NameObject("/V")]).get_data()
+            value = cast(EncodedStreamObject, self[NameObject("/V")])._get_data_without_caching()
             self[NameObject("/V")] = TextStringObject(value.decode())
 
     # TABLE 8.69 Entries common to all field dictionaries
