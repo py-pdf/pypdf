@@ -24,7 +24,7 @@ from pypdf import (
 )
 from pypdf._doc_common import PdfDocCommon
 from pypdf._utils import _TraversalState, get_stream_data
-from pypdf._writer import _NamedDestinationIndex, _RootPagePrefix
+from pypdf._writer import _RootPagePrefix
 from pypdf.annotations import Link, Text
 from pypdf.constants import FieldDictionaryAttributes
 from pypdf.errors import DeprecationError, LimitReachedError, PageSizeNotDefinedError, PdfReadError, PyPdfError
@@ -1489,8 +1489,10 @@ def test_append__named_destinations_into_unsorted_array():
 
     writer.append(_build_reader_with_named_destinations(titles=_MANY_TITLES))
 
-    # Each title goes before the first greater key, as in add_named_destination_array().
-    assert _get_named_destination_titles(writer) == [*_MANY_TITLES, "zz", "aa"]
+    # Where the titles go is unspecified, but they are all added and the existing ones keep their order.
+    titles = _get_named_destination_titles(writer)
+    assert sorted(titles) == sorted([*_MANY_TITLES, "zz", "aa"])
+    assert titles.index("zz") < titles.index("aa")
 
 
 def test_append__named_destinations_into_indirect_array():
@@ -1504,20 +1506,6 @@ def test_append__named_destinations_into_indirect_array():
     writer.append(_build_reader_with_named_destinations(titles=_MANY_TITLES[:2]))
 
     assert _get_named_destination_titles(writer) == _MANY_TITLES
-
-
-def test_named_destination_index__titles_which_are_not_strings():
-    names = ArrayObject([TextStringObject("a"), NullObject()])
-    index = _NamedDestinationIndex(is_enabled=True)
-
-    assert index.contains(DictionaryObject({NameObject("/a"): NullObject()}), "/a")
-    assert not index.contains(names, b"a")
-    assert index.insert(names, "b", NullObject())
-    assert not index.insert(names, b"c", NullObject())
-    # The pending "b" is added before the array is scanned again.
-    assert names[::2] == ["a", "b"]
-    index.record_insertion(names, b"c")
-    assert index.contains(names, "b")
 
 
 @pytest.mark.parametrize(

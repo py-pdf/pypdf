@@ -34,9 +34,9 @@ import re
 import secrets
 import struct
 import sys
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from io import BytesIO, FileIO, IOBase
-from itertools import pairwise
 from pathlib import Path
 from re import Pattern
 from types import TracebackType
@@ -143,84 +143,6 @@ class ObjectDeletionFlag(enum.IntFlag):
 
 
 _TEXT_SHOWING_OPERATORS = (b"Tj", b"TJ", b"'", b'"')
-
-
-# Building the index reads the whole /Names array, which costs more than it saves
-# when a document adds only a few named destinations.
-_NAMED_DESTINATION_INDEX_MINIMUM = 32
-
-
-class _NamedDestinationIndex:
-    """
-    Look up and insert named destinations in a ``/Names`` array without scanning it.
-
-    ``PdfWriter.merge`` adds the named destinations of a document one by one, and both
-    looking each one up in the growing array and inserting it there take quadratic time.
-    The string entries are kept in a set instead, as only strings compare equal to a title.
-    If the keys are sorted strings, the new destinations are collected and sorted into the
-    array once by ``flush``: inserting each one before the first greater key gives the same
-    order as this stable sort. Other arrays are scanned as before.
-    """
-
-    def __init__(self, *, is_enabled: bool) -> None:
-        self._is_enabled = is_enabled
-        self._names: list[Any] | None = None
-        self._length = 0
-        self._strings: set[str] = set()
-        self._is_sorted = False
-        self._pending: list[tuple[str, Any]] = []
-
-    def _update(self, names: list[Any]) -> None:
-        if names is self._names and len(names) == self._length:
-            return
-        self.flush()
-        self._names = names
-        self._length = len(names)
-        self._strings = {entry for entry in names if isinstance(entry, str)}
-        keys = names[::2]
-        self._is_sorted = (
-            self._length % 2 == 0
-            and all(isinstance(key, str) for key in keys)
-            and all(previous <= key for previous, key in pairwise(keys))
-        )
-
-    def contains(self, container: Any, title: Any) -> bool:
-        if isinstance(container, IndirectObject):
-            container = container.get_object()
-        if not self._is_enabled or not isinstance(container, list) or not isinstance(title, str):
-            return title in container
-        self._update(container)
-        return title in self._strings
-
-    def insert(self, names: list[Any], title: Any, destination: Any) -> bool:
-        """Insert like ``PdfWriter.add_named_destination_array``; return False if the array has to be scanned."""
-        if not self._is_enabled:
-            return False
-        self._update(names)
-        if not self._is_sorted or not isinstance(title, str):
-            self.flush()
-            return False
-        self._pending.append((title, destination))
-        self._strings.add(title)
-        return True
-
-    def record_insertion(self, names: list[Any], title: Any) -> None:
-        """Update the index after ``add_named_destination_array`` inserted ``title`` into ``names``."""
-        if names is self._names and isinstance(title, str):
-            self._strings.add(title)
-            self._length = len(names)
-
-    def flush(self) -> None:
-        if not self._pending:
-            return
-        names = self._names
-        assert names is not None, "mypy"
-        pairs = [(names[i], names[i + 1]) for i in range(0, len(names), 2)]
-        pairs += [(TextStringObject(title), destination) for title, destination in self._pending]
-        pairs.sort(key=lambda pair: pair[0])
-        names[:] = [entry for pair in pairs for entry in pair]
-        self._pending = []
-        self._length = len(names)
 
 
 class _RootPagePrefix:
@@ -2177,15 +2099,8 @@ class PdfWriter(PdfDocCommon):
         self, title: TextStringObject, destination: IndirectObject | ArrayObject
     ) -> None:
         named_dest = self.get_named_dest_root()
-        i = 0
-        while i < len(named_dest):
-            if title < named_dest[i]:
-                named_dest.insert(i, destination)
-                named_dest.insert(i, TextStringObject(title))
-                return
-            i += 2
-        named_dest.extend([TextStringObject(title), destination])
-        return
+        i = 2 * bisect_right(range(len(named_dest) // 2), title, key=lambda j: named_dest[2 * j])
+        named_dest[i:i] = [TextStringObject(title), destination]
 
     def add_named_destination_object(
         self,
@@ -3086,17 +3001,8 @@ class PdfWriter(PdfDocCommon):
 
         arr: Any
 
-        named_destinations = _NamedDestinationIndex(
-            is_enabled=len(reader._named_destinations) >= _NAMED_DESTINATION_INDEX_MINIMUM
-        )
-        # Keep the destinations added before an error, as adding them one by one did.
-        try:
-            for dest in reader._named_destinations.values():
-                self._merge__process_named_dests(
-                    dest=dest, reader=reader, srcpages=srcpages, named_destinations=named_destinations
-                )
-        finally:
-            named_destinations.flush()
+        for dest in reader._named_destinations.values():
+            self._merge__process_named_dests(dest=dest, reader=reader, srcpages=srcpages)
 
         outline_item_typ: TreeObject
         if outline_item is not None:
@@ -3187,13 +3093,15 @@ class PdfWriter(PdfDocCommon):
         dest: Any,
         reader: PdfDocCommon,
         srcpages: dict[tuple[int, int], PageObject],
-        named_destinations: _NamedDestinationIndex,
     ) -> None:
         arr: Any = dest.dest_array
-        if "/Names" in self._root_object and named_destinations.contains(self.get_named_dest_root(), dest["/Title"]):
-            # already exists: should not duplicate it
-            pass
-        elif dest["/Page"] is None or isinstance(dest["/Page"], NullObject):
+        if "/Names" in self._root_object:
+            names = self.get_named_dest_root()
+            i = 2 * bisect_left(range(len(names) // 2), dest["/Title"], key=lambda j: names[2 * j])
+            if i < len(names) and names[i] == dest["/Title"]:
+                # already exists: should not duplicate it
+                return
+        if dest["/Page"] is None or isinstance(dest["/Page"], NullObject):
             pass
         elif isinstance(dest["/Page"], int):
             # the page reference is a page number normally not a PDF Reference
@@ -3211,7 +3119,7 @@ class PdfWriter(PdfDocCommon):
                 arr[NumberObject(0)] = NumberObject(
                     srcpages[source_key].page_number
                 )
-                self._add_named_destination_array_indexed(dest["/Title"], arr, named_destinations)
+                self.add_named_destination_array(dest["/Title"], arr)
             except KeyError:
                 pass
         else:
@@ -3219,15 +3127,7 @@ class PdfWriter(PdfDocCommon):
             source_key = (page_reference.idnum, page_reference.generation)
             if source_key in srcpages:
                 arr[NumberObject(0)] = srcpages[source_key].indirect_reference
-                self._add_named_destination_array_indexed(dest["/Title"], arr, named_destinations)
-
-    def _add_named_destination_array_indexed(
-        self, title: Any, destination: Any, named_destinations: _NamedDestinationIndex
-    ) -> None:
-        names = self.get_named_dest_root()
-        if not named_destinations.insert(names, title, destination):
-            self.add_named_destination_array(title, destination)
-            named_destinations.record_insertion(names, title)
+                self.add_named_destination_array(dest["/Title"], arr)
 
     def _add_articles_thread(
         self,
