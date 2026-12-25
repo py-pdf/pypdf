@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import codecs
+import math
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -17,7 +19,7 @@ from pypdf.generic import (
     TextStringObject,
 )
 
-from .._cmap import get_encoding
+from .._cmap import get_encoding, load_fonttools_table
 from .._codecs import encoding_dict_from_named_encoding
 from .._codecs.adobe_glyphs import adobe_glyphs
 from .._utils import logger_warning
@@ -27,7 +29,6 @@ from ..errors import LimitReachedError, PdfReadError
 if TYPE_CHECKING:
     from fontTools.ttLib.tables._h_e_a_d import table__h_e_a_d
     from fontTools.ttLib.tables._p_o_s_t import table__p_o_s_t
-    from fontTools.ttLib.tables.DefaultTable import DefaultTable
     from fontTools.ttLib.tables.O_S_2f_2 import table_O_S_2f_2
 
     from .._writer import PdfWriter
@@ -149,9 +150,21 @@ class Font:
         pdf_font_dict: DictionaryObject,
         char_map: dict[Any, Any],
         encoding: str | dict[int, str],
-        current_widths: dict[str, float]
+        current_widths: dict[str, float],
+        width_scale: float | None = None,
     ) -> None:
-        """Parses a TrueType or Type1 font's /Widths array from a font dictionary and updates character widths"""
+        """
+        Parses a simple font's /Widths array from a font dictionary and updates character widths.
+
+        Args:
+            pdf_font_dict: The font dictionary.
+            char_map: The character map of the font.
+            encoding: The encoding of the font.
+            current_widths: The character widths to update.
+            width_scale: For a Type3 font, the factor that converts its glyph space widths
+                to thousandths of a text space unit, see _get_type3_width_scale.
+
+        """
         widths_array = pdf_font_dict["/Widths"].get_object()
         if not isinstance(widths_array, ArrayObject):
             logger_warning(
@@ -184,7 +197,9 @@ class Font:
                     limit=MAX_SIMPLE_FONT_CHARACTER_CODE
                 )
                 break
-            current_widths[chr(character_code)] = int(width)
+            current_widths[chr(character_code)] = (
+                int(width) if width_scale is None else float(width) * width_scale
+            )
 
     @staticmethod
     def __check_range_length(start: int, end: int) -> None:
@@ -242,6 +257,7 @@ class Font:
                         for _cidx, _width in zip(
                             range(start_idx, stop_idx, 1),
                             width_list,
+                            strict=True,
                         )
                     }
                 )
@@ -283,6 +299,15 @@ class Font:
         encoding: str | dict[int, str],
         character_map: dict[Any, Any],
     ) -> str:
+        """
+        Find the character code representing a space glyph.
+
+        Returns an empty string when no space glyph can be identified, e.g. for a
+        CID font whose ``/ToUnicode`` map never assigns a CID to U+0020 because
+        the space glyph is never drawn. Callers must not treat the literal ``" "``
+        (chr(32)) as a stand-in for an unresolved CID: for composite fonts, CID
+        32 has no special meaning and may be some unrelated glyph.
+        """
         space_char = " "
         for glyph_id, char_str in character_map.items():
             if char_str == space_char:
@@ -293,7 +318,27 @@ class Font:
                 if char_str == space_char:
                     return chr(char_code)
 
-        return space_char
+        return ""
+
+    @staticmethod
+    def _get_type3_width_scale(pdf_font_dict: DictionaryObject) -> float:
+        """
+        Return the factor from a Type3 font's glyph space to thousandths of a text space unit.
+
+        The /Widths of a Type3 font are in its glyph space, which /FontMatrix maps to text
+        space (ISO 32000-2:2020, 9.6.4), while the widths of the other simple fonts are always
+        in thousandths of a text space unit. A font matrix of [0.001 0 0 0.001 0 0] gives 1.
+        """
+        font_matrix = pdf_font_dict.get("/FontMatrix", ArrayObject()).get_object()
+        if (
+            isinstance(font_matrix, ArrayObject)
+            and len(font_matrix) == 6
+            and isinstance(horizontal_scale := font_matrix[0], (int, float))
+        ):
+            scale = abs(float(horizontal_scale)) * 1000
+            if math.isfinite(scale) and scale > 0:
+                return scale
+        return 1.0
 
     @staticmethod
     def _add_default_width(current_widths: dict[str, float], flags: int, space_char: str) -> None:
@@ -320,8 +365,8 @@ class Font:
         flags: int,
         space_char: str
     ) -> float:
-        space_width = character_widths.get(space_char, 0)
-        if space_width != 0:
+        space_width = character_widths.get(space_char, 0) if space_char else 0
+        if space_width > 0:
             return space_width
 
         if (flags & FontFlags.FIXED_PITCH) == FontFlags.FIXED_PITCH:
@@ -381,10 +426,9 @@ class Font:
             if source_key in font_descriptor_obj:
                 if "font_file" in font_descriptor_kwargs:
                     raise PdfReadError(f"More than one /FontFile found in {font_descriptor_obj}")
-
                 try:
-                    font_file = font_descriptor_obj[source_key].get_object()
-                    font_descriptor_kwargs["font_file"] = font_file
+                    if isinstance(font_file := font_descriptor_obj[source_key].get_object(), StreamObject):
+                        font_descriptor_kwargs["font_file"] = font_file
                 except PdfReadError as exception:
                     logger_warning(
                         "Failed to get %(source_key)r in %(font_descriptor_obj)s: %(error)s",
@@ -409,13 +453,16 @@ class Font:
         name = base_font.removeprefix("/") if isinstance(base_font, str) else "Unknown"
         sub_type_value = pdf_font_dict.get("/Subtype", "Unknown")
         sub_type = sub_type_value.removeprefix("/") if isinstance(sub_type_value, str) else "Unknown"
-        encoding, character_map = get_encoding(pdf_font_dict)
+        encoding: str | dict[int, str] = {}
+        character_map: dict[Any, Any] = {}
         font_descriptor = None
         character_widths: dict[str, float] = {}
         interpretable = True
 
+        font_descriptor_kwargs: dict[str, Any] = {"name": name}
+        font_resource_default_width: float = 0.0
         # Deal with fonts by type; Type1, TrueType and certain Type3
-        if pdf_font_dict.get("/Subtype") in ("/Type1", "/MMType1", "/TrueType", "/Type3"):
+        if sub_type in ("Type1", "MMType1", "TrueType", "Type3"):
             # Type3 fonts that do not specify a "/ToUnicode" mapping cannot be
             # reliably converted into character codes unless all named chars
             # in /CharProcs map to a standard adobe glyph. See §9.10.2 of the
@@ -426,30 +473,32 @@ class Font:
                     for cname in pdf_font_dict.get("/CharProcs") or []
                 )
             if interpretable:  # Save some overhead if font is not interpretable
+                width_scale = cls._get_type3_width_scale(pdf_font_dict) if sub_type == "Type3" else None
+                if "/FontDescriptor" in pdf_font_dict:
+                    font_descriptor_obj = pdf_font_dict.get("/FontDescriptor", DictionaryObject()).get_object()
+                    if isinstance(missing_width := font_descriptor_obj.get("/MissingWidth"), (float, int)):
+                        font_resource_default_width = (
+                            missing_width if width_scale is None else float(missing_width) * width_scale
+                        )
+                    font_descriptor_kwargs = cls._parse_font_descriptor(font_descriptor_obj)
+                elif "/FontBBox" in pdf_font_dict:
+                    # For Type3 without Font Descriptor but with FontBBox, see Table 110 in the PDF specification 2.0
+                    bbox = cls._parse_bbox(pdf_font_dict["/FontBBox"])
+                    if bbox is not None:
+                        font_descriptor_kwargs["bbox"] = bbox
                 if "/Widths" in pdf_font_dict:
+                    font_descriptor = FontDescriptor(**font_descriptor_kwargs)
+                    encoding, character_map = get_encoding(pdf_font_dict, sub_type, font_descriptor)
                     cls._collect_tt_t1_character_widths(
-                        pdf_font_dict, character_map, encoding, character_widths
+                        pdf_font_dict, character_map, encoding, character_widths, width_scale
                     )
-
                 elif name in CORE_FONT_METRICS:
                     font_descriptor = CORE_FONT_METRICS[name].font_descriptor
+                    encoding, character_map = get_encoding(pdf_font_dict, sub_type, font_descriptor)
                     for code, character in cast(dict[int, str], encoding).items():
                         # Look up the width using the glyph name from the encoding
                         if character in CORE_FONT_METRICS[name].character_widths:
                             character_widths[chr(code)] = CORE_FONT_METRICS[name].character_widths[character]
-                if "/FontDescriptor" in pdf_font_dict:
-                    font_descriptor_obj = pdf_font_dict.get("/FontDescriptor", DictionaryObject()).get_object()
-                    if "/MissingWidth" in font_descriptor_obj:
-                        character_widths["default"] = cast(int, font_descriptor_obj["/MissingWidth"].get_object())
-                    font_descriptor = FontDescriptor(**cls._parse_font_descriptor(font_descriptor_obj))
-                elif "/FontBBox" in pdf_font_dict:
-                    # For Type3 without Font Descriptor but with FontBBox, see Table 110 in the PDF specification 2.0
-                    font_descriptor_kwargs: dict[str, Any] = {"name": name}
-                    bbox = cls._parse_bbox(pdf_font_dict["/FontBBox"])
-                    if bbox is not None:
-                        font_descriptor_kwargs["bbox"] = bbox
-                    font_descriptor = FontDescriptor(**font_descriptor_kwargs)
-
         else:
             # Composite font or CID font - CID fonts have a /W array mapping character codes
             # to widths stashed in /DescendantFonts.
@@ -472,10 +521,10 @@ class Font:
                 d_font = descendant_fonts[0].get_object()
                 if isinstance(d_font, DictionaryObject):
                     cls._collect_cid_character_widths(d_font=d_font, current_widths=character_widths)
-                    if "/DW" in d_font:
-                        character_widths["default"] = cast(int, d_font["/DW"].get_object())
+                    if isinstance(default_width := d_font.get("/DW"), (float, int)):
+                        font_resource_default_width = default_width
                     font_descriptor_obj = d_font.get("/FontDescriptor", DictionaryObject()).get_object()
-                    font_descriptor = FontDescriptor(**cls._parse_font_descriptor(font_descriptor_obj))
+                    font_descriptor_kwargs = cls._parse_font_descriptor(font_descriptor_obj)
                 else:
                     logger_warning(
                         "Expected a dictionary for the descendant font, got %(d_font)s. Ignoring it.",
@@ -484,12 +533,18 @@ class Font:
                     )
 
         if not font_descriptor:
-            font_descriptor = FontDescriptor(name=name)
+            font_descriptor = FontDescriptor(**font_descriptor_kwargs)
+
+        if not encoding:
+            encoding, character_map = get_encoding(pdf_font_dict, sub_type, font_descriptor)
 
         space_char = cls._get_space_char(encoding, character_map)
-        if character_widths.get("default", 0) == 0:
-            cls._add_default_width(character_widths, font_descriptor.flags, space_char)
+        # Set a default width
+        cls._add_default_width(character_widths, font_descriptor.flags, space_char)
         space_width = cls._add_space_width(character_widths, font_descriptor.flags, space_char)
+        # If the font resource specified a default width, overwrite it in character_widths
+        if font_resource_default_width > 0:
+            character_widths["default"] = font_resource_default_width
 
         return cls(
             name=name,
@@ -502,44 +557,6 @@ class Font:
             space_char=space_char,
             interpretable=interpretable
         )
-
-    @staticmethod
-    def _load_fonttools_table(table_name: str, is_critical: bool, tt_font_object: TTFont) -> DefaultTable | None:
-        """Once we have a TTFont object, we can try to get the necessary font tables from
-        which we collect the information to instantiate a Font class. However, some of
-        these tables might be missing from the embedded font file, and others might be
-        corrupt in some form and then throw a struct.error on decompilation. We decompile
-        all tables we need using this method to guard against fontTools exceptions.
-
-        This method distinguishes between optional tables and critical tables without which
-        we cannot instantiate a Font. For critical tables, raises PdfReadError if missing
-        OR if binary data is corrupt. For optional tables, it logs warnings instead.
-        """
-        try:
-            # tt_font.get() automatically triggers table.decompile() under the hood
-            table = tt_font_object.get(table_name)
-            if table is None:
-                if is_critical:
-                    raise PdfReadError(f"Font file does not have a {table_name!r} table")
-                logger_warning(
-                    "Optional font table %(table_name)r is missing from font file",
-                    source=__name__,
-                    table_name=table_name
-                )
-                return None
-        except Exception as exception:
-            if is_critical:
-                raise PdfReadError(
-                    f"Font table {table_name!r} is corrupt or truncated: {exception}"
-                ) from exception
-            logger_warning(
-                "Optional font table %(table_name)r is corrupt and will be ignored: %(exception)s",
-                source=__name__,
-                table_name=table_name,
-                exception=exception
-            )
-            return None
-        return table
 
     @staticmethod
     def _get_font_flags_from_truetype_font_tables(
@@ -620,7 +637,7 @@ class Font:
                 os2_table,
                 postscript_table
             ) = (
-                cls._load_fonttools_table(
+                load_fonttools_table(
                     table_name=table_name,
                     is_critical=table_name in {"head", "hmtx", "cmap"},
                     tt_font_object=tt_font_object
@@ -767,7 +784,7 @@ class Font:
             else:
                 with tt_font_object:
                     # Read reverse_cmap and encoding_cmap from the font file if we can get a cmap
-                    tt_font_cmap_table = self._load_fonttools_table(
+                    tt_font_cmap_table = load_fonttools_table(
                         table_name="cmap", is_critical=False, tt_font_object=tt_font_object
                     )
                     if tt_font_cmap_table and (best_cmap := tt_font_cmap_table.getBestCmap()):
@@ -973,6 +990,137 @@ class Font:
         return sum(
             [self.character_widths.get(char, self.character_widths["default"]) for char in text], 0.0
         )
+
+    def decode(self, data: bytes) -> str:
+        """
+        Split the bytes of a shown string into character codes.
+
+        Text extraction calls this in plain and layout mode, and passes the
+        codes to get_unicode_characters() for their text.
+
+        Args:
+            data: The string operand of a text-showing operator.
+
+        Returns:
+            One character per character code. These are the keys of
+            character_widths and of character_map.
+
+        """
+        if isinstance(self.encoding, dict):  # Simple font: one byte per code
+            return "".join(map(chr, data))
+        try:
+            return data.decode(self.encoding, "surrogatepass")
+        except UnicodeDecodeError:
+            # Fallback for odd byte counts or unmapped 16-bit GIDs/CIDs
+            return data.decode(self.encoding, "replace")
+
+    def get_unicode_characters(self, codes: str) -> list[str]:
+        """
+        Return the text of every character code, as decode() returns them.
+
+        The /ToUnicode map gives the text of the codes it maps
+        (ISO 32000-2:2020, 9.10.2). The encoding of a simple font gives the
+        text of the other codes. That text is not looked up in the /ToUnicode
+        map again: the map is keyed by codes, so the "," of code 150 would
+        become the text of code 44.
+
+        Text extraction calls this in plain and layout mode.
+
+        Args:
+            codes: The character codes of a shown string.
+
+        Returns:
+            The text of every code, in the order of the codes. A glyph name
+            that the encoding could not resolve, like "/afii62760", is split
+            into single characters.
+
+        """
+        character_map = self.character_map
+        if not isinstance(self.encoding, dict):
+            return [character_map.get(code, code) for code in codes]
+        encoding = self.encoding
+        characters: list[str] = []
+        for code in codes:
+            if code in character_map:
+                characters.append(character_map[code])
+            else:
+                characters.extend(encoding.get(ord(code), code))
+        return characters
+
+    def get_spacing(self, codes: str, *, character_spacing: float, word_spacing: float) -> float:
+        """
+        Get the character and word spacing that showing the character codes adds.
+
+        Character spacing applies to every character code, and word spacing
+        only to the single-byte code 32 (ISO 32000-2:2020, 9.3.3). A two-byte
+        code gets no word spacing, even if it shows a space.
+
+        Args:
+            codes: The character codes of a shown string, as decode() returns
+                them.
+            character_spacing: The character spacing Tc, in unscaled text
+                space units.
+            word_spacing: The word spacing Tw, in unscaled text space units.
+
+        Returns:
+            The spacing in unscaled text space units.
+
+        """
+        if not isinstance(self.encoding, dict) and codecs.lookup(self.encoding).name == "utf-16-be":
+            # Two bytes per code, so no single-byte code 32. decode() turns two
+            # codes that form a surrogate pair into one character, so count
+            # the bytes.
+            return character_spacing * (len(codes.encode("utf-16-be", "surrogatepass")) // 2)
+        # A simple font has one byte per code. Multi-byte encodings like
+        # Shift-JIS decode one character per code and keep the ASCII range as
+        # single-byte codes.
+        return character_spacing * len(codes) + word_spacing * codes.count(" ")
+
+    def get_advance(
+        self,
+        codes: str,
+        *,
+        font_size: float,
+        character_spacing: float = 0.0,
+        word_spacing: float = 0.0,
+        horizontal_scaling: float = 1.0,
+    ) -> float:
+        """
+        Get how far showing the character codes moves the text position.
+
+        Each code moves it by (w0 * Tfs + Tc + Tw) * Th, where w0 is the width
+        of the glyph, Tc the character spacing, Tw the word spacing for the
+        single-byte code 32 only, and Th the horizontal scaling
+        (ISO 32000-2:2020, 9.4.4). The number of a TJ array is not included.
+
+        Text extraction calls this in plain and layout mode.
+
+        Args:
+            codes: The character codes of a shown string, as decode() returns
+                them.
+            font_size: The font size Tfs.
+            character_spacing: The character spacing Tc, in unscaled text
+                space units.
+            word_spacing: The word spacing Tw, in unscaled text space units.
+            horizontal_scaling: The horizontal scaling Th, the operand of Tz
+                divided by 100.
+
+        Returns:
+            The advance in thousandths of a text space unit, the unit of the
+            glyph widths.
+
+        """
+        character_widths = self.character_widths
+        default_width = character_widths["default"]
+        space_char = self.space_char
+        width = 0.0
+        for code in codes:
+            if code == space_char:
+                width += self.space_width
+            else:
+                width += character_widths.get(code, default_width)
+        spacing = self.get_spacing(codes, character_spacing=character_spacing, word_spacing=word_spacing)
+        return (width * font_size + spacing * 1000) * horizontal_scaling
 
     def can_encode(self, text: str) -> bool:
         """Check whether the font is able to encode a text string."""

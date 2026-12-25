@@ -1,4 +1,5 @@
 """Functions to convert an image XObject to an image"""
+import functools
 from collections.abc import Sequence
 from io import BytesIO
 from typing import IO, Any, Literal, TypeAlias, cast
@@ -9,9 +10,12 @@ from ..constants import ColorSpaces, FilterTypes, ImageAttributes, StreamAttribu
 from ..errors import EmptyImageDataError, LimitReachedError, PdfReadError
 from ..generic import (
     ArrayObject,
+    BooleanObject,
     DecodedStreamObject,
     EncodedStreamObject,
+    FloatObject,
     NullObject,
+    NumberObject,
     TextStringObject,
     is_null_or_none,
 )
@@ -221,6 +225,20 @@ def _expand_low_bit_samples(
     return "P", bits2byte(data, size, bits)
 
 
+def _reduce_16_bit_samples(data: bytes, bits_per_component: Any) -> bytes:
+    """
+    Keep the most significant byte of each big-endian 16-bit sample.
+
+    Pillow has no 16-bit mode for multi-band images, so raw 16-bit samples are
+    reduced to 8 bits the same way pdf.js and MuPDF do. The data has to be raw
+    samples: a TIFF or PNG container keeps its own sample depth and is left to
+    Pillow. Data with 8 bits or fewer per component is returned unchanged.
+    """
+    if bits_per_component != 16:
+        return data
+    return data[::2]
+
+
 # Bytes per pixel Pillow allocates for a single-band image, keyed by mode.
 # Pillow keeps one sample of "1", "L" and "P" in one byte, the 16-bit family in
 # two and "I"/"F" in four. Image.getmodetype() cannot tell them apart: it
@@ -353,15 +371,16 @@ def __handle_flate__indexed(color_space: ArrayObject) -> tuple[Any, Any, Any, An
 def __handle_flate__valid_mode(
         *, img: Image.Image, nb: int, base: Any, lookup: Any, mode: ImageMode, conv: str, hival: int,
         is_hival_limited: bool, obj_as_text: str,
-) -> Image.Image:
-    if img.mode == "1" and nb == 0:
+) -> tuple[Image.Image, ImageMode]:
+    if nb == 0:
         # A two-color lookup needs at least one byte per color, but the
-        # base color space resolves to a 1-bit or palette image.
+        # base color space resolves to a 1-bit or palette image, or is unknown.
         logger_warning(
-            "Cannot apply lookup for base %(base)s to image with mode 1. "
+            "Cannot apply lookup for base %(base)s to image with mode %(mode)s. "
             "Please share PDF with pypdf dev team",
             source=__name__,
             base=base,
+            mode=img.mode,
         )
     elif img.mode == "1":
         # Two values ("high" and "low").
@@ -390,7 +409,7 @@ def __handle_flate__valid_mode(
             source.point(
                 [low_value] * 128 + [high_value] * 128
             )
-            for low_value, high_value in zip(colors_arr[0], colors_arr[1])
+            for low_value, high_value in zip(colors_arr[0], colors_arr[1], strict=True)
         ]
         img = bands[0] if nb == 1 else _merge_image(mode=mode, bands=bands)
     else:
@@ -426,7 +445,11 @@ def __handle_flate__valid_mode(
         if lookup is not None:
             img.putpalette(lookup, rawmode=mode)
 
-    return _convert_image(image=img, mode="L" if base == ColorSpaces.DEVICE_GRAY else "RGB")
+    # The palette handling above may have replaced a gray or CMYK palette with an
+    # RGB one. Return the mode the palette was written in, so the caller picks the
+    # same container as the code inlined in _handle_flate() before #4532. This is
+    # not always the mode of the returned image: a gray base is converted to "L".
+    return _convert_image(image=img, mode="L" if base == ColorSpaces.DEVICE_GRAY else "RGB"), mode
 
 
 def _handle_flate(
@@ -450,7 +473,7 @@ def _handle_flate(
     img = _create_image_from_bytes(mode, size, data)
     if color_space == "/Indexed":
         if isinstance(lookup, (EncodedStreamObject, DecodedStreamObject)):
-            lookup = lookup.get_data()
+            lookup = lookup._get_data_without_caching()
         if isinstance(lookup, TextStringObject):
             lookup = lookup.original_bytes
         if isinstance(lookup, str):
@@ -483,7 +506,7 @@ def _handle_flate(
             cmyk_lookup = bytearray()
             for index in range(0, len(lookup) - colorant_count + 1, colorant_count):
                 cmyk = bytearray(4)
-                for channel, tint in zip(channels, lookup[index : index + colorant_count]):
+                for channel, tint in zip(channels, lookup[index : index + colorant_count], strict=True):
                     cmyk[channel] = tint
                 cmyk_lookup += cmyk
             lookup = bytes(cmyk_lookup)
@@ -505,11 +528,11 @@ def _handle_flate(
             )
             lookup = None
         else:
-            img = __handle_flate__valid_mode(
+            img, mode = __handle_flate__valid_mode(
                 img=img, nb=nb, base=base, lookup=lookup, mode=mode, conv=conv, hival=hival,
                 is_hival_limited=is_hival_limited, obj_as_text=obj_as_text
             )
-    elif not is_null_or_none(color_space) and color_space[0] == "/ICCBased":
+    elif not is_null_or_none(color_space) and color_space[0] == "/ICCBased":  # noqa: SIM102
         # Exclude pure black-and-white images.
         # TODO: The ICC profile itself is never applied; only the number of components
         #       (/N) and the alternate color space are used to pick the image mode.
@@ -640,19 +663,22 @@ def _apply_decode(
 def _get_mode_and_invert_color(
     x_object: dict[str, Any], colors: int, color_space: str | list[Any] | Any
 ) -> tuple[ImageMode, bool]:
-    bits = x_object.get("/BitsPerComponent", 8)
+    bits_per_component = x_object.get(ImageAttributes.BITS_PER_COMPONENT)
+    if bits_per_component is None:
+        # ISO 32000-2, Table 87: /BitsPerComponent defaults to 1
+        # for image masks and 8 for other image XObjects.
+        image_mask_flag = x_object.get(ImageAttributes.IMAGE_MASK, NullObject()).get_object()
+        bits_per_component = 1 if isinstance(image_mask_flag, BooleanObject) and image_mask_flag.value else 8
     if (
         ImageAttributes.COLOR_SPACE in x_object
         and x_object[ImageAttributes.COLOR_SPACE] == ColorSpaces.DEVICE_RGB
-        and bits >= 8
+        and bits_per_component >= 8
     ):
         # Full-width /DeviceRGB samples are RGB. Narrower samples stay on
         # the low-bit path so they can be expanded (#3367).
         return "RGB", False
-    if bits < 8:
-        mode, invert_color = _get_image_mode(
-            f"{bits}bit", 0, ""
-        )
+    if bits_per_component < 8:
+        mode, invert_color = _get_image_mode(f"{bits_per_component}bit", 0, "")
     else:
         mode, invert_color = _get_image_mode(
             color_space,
@@ -668,6 +694,83 @@ def _get_mode_and_invert_color(
             "",
         )
     return mode, invert_color
+
+
+@functools.lru_cache(maxsize=16)
+def _build_matte_lut(matte_component: float) -> bytes:
+    """Build a 65536-byte lookup table indexed by ``(alpha << 8) | color``."""
+    m = matte_component * 255.0
+    rows = [bytes(range(256))]
+    for a in range(1, 256):
+        inv_alpha = 255.0 / a
+        rows.append(
+            bytes(
+                min(255, max(0, round(m + (c - m) * inv_alpha)))
+                for c in range(256)
+            )
+        )
+    return b"".join(rows)
+
+
+def _unpremultiply_matte(
+    img: Image.Image,
+    alpha: Image.Image,
+    s_mask: Any,
+) -> Image.Image:
+    """
+    Undo /Matte preblending on parent image samples using the soft-mask opacity.
+
+    ISO 32000-1:2008, 11.6.5.3 (Table 146): if the soft-mask dictionary has a
+    /Matte array [m_1 ... m_n], each parent color component c' was preblended
+    as c' = m + alpha * (c - m), so for alpha > 0 the straight component is
+    c = m + (c' - m) / alpha, clamped to [0, 1].
+    """
+    matte = s_mask.get_object().get(ImageAttributes.MATTE, NullObject()).get_object()
+    if is_null_or_none(matte):
+        return img
+
+    bands = img.split()
+    color_bands = bands[:-1] if img.mode in ("LA", "RGBA") else bands
+
+    if not isinstance(matte, ArrayObject) or len(matte) != len(color_bands):
+        logger_warning(
+            "Ignoring malformed /Matte array %(matte)s; expected %(count)d numeric values.",
+            source=__name__,
+            matte=matte,
+            count=len(color_bands),
+        )
+        return img
+
+    matte_values: list[float] = []
+    for entry in matte:
+        value = entry.get_object()
+        if not isinstance(value, (NumberObject, FloatObject)):
+            logger_warning(
+                "Ignoring malformed /Matte array %(matte)s; expected %(count)d numeric values.",
+                source=__name__,
+                matte=matte,
+                count=len(color_bands),
+            )
+            return img
+        matte_values.append(float(value))
+
+    _validate_image_size(mode="I", size=img.size)
+    unpremultiplied_bands: list[Image.Image] = []
+    for band, matte_component in zip(color_bands, matte_values, strict=True):
+        lut = _build_matte_lut(matte_component)
+        packed = Image.frombytes(
+            "I",
+            img.size,
+            _merge_image(mode="LA", bands=(band, alpha)).tobytes(),
+            "raw",
+            "I;16",
+        )
+        unpremultiplied_bands.append(packed.point(lut, "L"))
+
+    if len(unpremultiplied_bands) == 1:
+        return unpremultiplied_bands[0]
+    color_mode = "RGB" if len(unpremultiplied_bands) == 3 else img.mode
+    return _merge_image(mode=color_mode, bands=unpremultiplied_bands)
 
 
 def _apply_alpha(
@@ -706,6 +809,7 @@ def _apply_alpha(
         img = _convert_image(image=img, mode="RGB")
     elif img.mode == "1":
         img = _convert_image(image=img, mode="L")
+    img = _unpremultiply_matte(img=img, alpha=alpha, s_mask=s_mask)
     img.putalpha(alpha)
 
     if "JPEG" in image_format:
@@ -788,7 +892,11 @@ def _xobj_to_image(
 
     # Get size and data
     size = (cast(int, x_object[ImageAttributes.WIDTH]), cast(int, x_object[ImageAttributes.HEIGHT]))
-    data = x_object.get_data()  # type: ignore[attr-defined]
+    if size[0] <= 0 or size[1] <= 0:
+        raise PdfReadError(
+            f"Image width and height must be positive, got {size[0]}x{size[1]}."
+        )
+    data = x_object._get_data_without_caching()  # type: ignore[attr-defined]
     if isinstance(data, str):  # pragma: no cover
         data = data.encode()
     if len(data) % (size[0] * size[1]) == 1 and data[-1] == 0x0A:  # i.e. '\n'
@@ -815,11 +923,13 @@ def _xobj_to_image(
     if not isinstance(decode_parms, dict):
         decode_parms = {}
 
+    bits_per_component = x_object.get(ImageAttributes.BITS_PER_COMPONENT, 8)
+
     extension = None
     if last_filter in (FilterTypes.FLATE_DECODE, FilterTypes.RUN_LENGTH_DECODE):
         img, image_format, extension, _ = _handle_flate(
             size,
-            data,
+            _reduce_16_bit_samples(data, bits_per_component),
             mode,
             color_space,
             colors,
@@ -833,7 +943,7 @@ def _xobj_to_image(
         except UnidentifiedImageError:
             # Not a TIFF or PNG container: interpret the data as raw pixel samples.
             fallback_mode, fallback_data = _expand_low_bit_samples(
-                mode, size, data, color_space
+                mode, size, _reduce_16_bit_samples(data, bits_per_component), color_space
             )
             img = _create_image_from_bytes(fallback_mode, size, fallback_data)
             # There is no format information, thus fall back to the usual one
@@ -875,7 +985,7 @@ def _xobj_to_image(
         )
     elif mode == "CMYK":
         img, image_format, extension, invert_color = (
-            _create_image_from_bytes(mode, size, data),
+            _create_image_from_bytes(mode, size, _reduce_16_bit_samples(data, bits_per_component)),
             "TIFF",
             ".tif",
             False,
@@ -885,7 +995,9 @@ def _xobj_to_image(
     else:
         # Images without a filter (for example inline images) reach Pillow
         # directly, so low-bit samples have to be expanded here as well.
-        mode, data = _expand_low_bit_samples(mode, size, data, color_space)
+        mode, data = _expand_low_bit_samples(
+            mode, size, _reduce_16_bit_samples(data, bits_per_component), color_space
+        )
         img, image_format, extension, invert_color = (
             _create_image_from_bytes(mode, size, data),
             "PNG",

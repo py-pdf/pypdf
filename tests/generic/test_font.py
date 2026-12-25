@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Any, cast
 from unittest import mock
 
 import pytest
-from fontTools.ttLib import TTFont
 
 from pypdf import PdfReader, PdfWriter
 from pypdf._cmap import _parse_to_unicode
@@ -30,12 +29,18 @@ from pypdf.generic import (
     TextStringObject,
 )
 from pypdf.generic._appearance_stream import BaseStreamConfig, TextStreamAppearance
-from pypdf.generic._font import Font, FontDescriptor
+from pypdf.generic._font import HAS_FONTTOOLS, Font, FontDescriptor
 
 from .. import RESOURCE_ROOT, get_subprocess_environment
 
+if HAS_FONTTOOLS:
+    from fontTools.ttLib import TTFont
+    from fontTools.ttLib.tables._c_m_a_p import table__c_m_a_p
+
 if TYPE_CHECKING:
     from pathlib import Path
+
+requires_fonttools = pytest.mark.skipif(not HAS_FONTTOOLS, reason="Requires fontTools")
 
 
 def test_font_descriptor() -> None:
@@ -196,6 +201,58 @@ def test_type3_font_malformed_bbox(bbox: ArrayObject) -> None:
     assert font.font_descriptor.bbox == FontDescriptor._DEFAULT_BBOX
 
 
+@pytest.mark.parametrize(
+    ("font_matrix", "width"),
+    [
+        pytest.param([0.001, 0, 0, 0.001, 0, 0], 500, id="thousandths-of-a-text-space-unit"),
+        pytest.param([1, 0, 0, 1, 0, 0], 0.5, id="text-space-units"),
+        pytest.param([1 / 2048, 0, 0, 1 / 2048, 0, 0], 1024, id="2048-units-per-em"),
+        pytest.param(None, 500, id="no-font-matrix"),
+    ],
+)
+def test_type3_font_widths_follow_the_font_matrix(font_matrix: list[float] | None, width: float) -> None:
+    """The /Widths of a Type3 font are in its glyph space, which /FontMatrix maps to text space."""
+    font_res = DictionaryObject({
+        NameObject("/Subtype"): NameObject("/Type3"),
+        NameObject("/ToUnicode"): NumberObject(0),
+        NameObject("/FirstChar"): NumberObject(65),
+        NameObject("/LastChar"): NumberObject(65),
+        NameObject("/Widths"): ArrayObject([FloatObject(width)]),
+    })
+    if font_matrix is not None:
+        font_res[NameObject("/FontMatrix")] = ArrayObject(FloatObject(value) for value in font_matrix)
+
+    font = Font.from_font_resource(font_res)
+
+    # Text extraction uses widths in thousandths of a text space unit, as for the other fonts
+    assert font.character_widths["A"] == pytest.approx(500)
+
+
+@pytest.mark.parametrize(
+    "font_matrix",
+    [
+        pytest.param(ArrayObject(NumberObject(value) for value in [0, 0, 0, 1, 0, 0]), id="zero-scale"),
+        pytest.param(
+            ArrayObject([NameObject("/x"), *(NumberObject(value) for value in [0, 0, 1, 0, 0])]), id="non-numeric"
+        ),
+        pytest.param(ArrayObject([FloatObject(0.001)]), id="too-short"),
+        pytest.param(NumberObject(1), id="not-an-array"),
+    ],
+)
+def test_type3_font_with_an_invalid_font_matrix_keeps_its_widths(font_matrix: PdfObject) -> None:
+    """A /FontMatrix that cannot scale the widths is treated like the usual [0.001 0 0 0.001 0 0]."""
+    font_res = DictionaryObject({
+        NameObject("/Subtype"): NameObject("/Type3"),
+        NameObject("/ToUnicode"): NumberObject(0),
+        NameObject("/FirstChar"): NumberObject(65),
+        NameObject("/LastChar"): NumberObject(65),
+        NameObject("/Widths"): ArrayObject([NumberObject(500)]),
+        NameObject("/FontMatrix"): font_matrix,
+    })
+
+    assert Font.from_font_resource(font_res).character_widths["A"] == pytest.approx(500)
+
+
 def test_font_file() -> None:
     reader = PdfReader(RESOURCE_ROOT / "multilang.pdf")
 
@@ -210,8 +267,10 @@ def test_font_file() -> None:
     assert isinstance(font.font_descriptor.font_file, EncodedStreamObject)
     assert len(font.font_descriptor.font_file.get_data()) == 28464
 
+    font_resource[NameObject("/FontDescriptor")][NameObject("/FontFile2")] = NameObject("xyz")
+    font = Font.from_font_resource(font_resource)
     with pytest.raises(PdfReadError, match=r"^More than one /FontFile found in .+$"):
-        font_resource[NameObject("/FontDescriptor")][NameObject("/FontFile")] = NameObject("xyz")
+        font_resource[NameObject("/FontDescriptor")][NameObject("/FontFile")] = EncodedStreamObject()
         font = Font.from_font_resource(font_resource)
 
     # /FontFile3
@@ -221,6 +280,7 @@ def test_font_file() -> None:
     assert len(font.font_descriptor.font_file.get_data()) == 2168
 
 
+@requires_fonttools
 def test_font_from_font_file_and__get_typographic_maps(caplog: pytest.LogCaptureFixture) -> None:
     reader = PdfReader(RESOURCE_ROOT / "fontsampler.pdf")
     font_resources = cast(ArrayObject, reader.pages)[0]["/Resources"]["/Font"]
@@ -311,11 +371,10 @@ def test_font_from_font_file_and__get_typographic_maps(caplog: pytest.LogCapture
                 assert "Could not open font file: Not a TrueType or OpenType font (bad sfntVersion)" in caplog.text
 
 
+@requires_fonttools
 def test_font_old_fonttools_substitution(caplog: pytest.LogCaptureFixture) -> None:
     import inspect  # noqa: PLC0415
     from unittest import mock  # noqa: PLC0415
-
-    from fontTools.ttLib.tables._c_m_a_p import table__c_m_a_p  # noqa: PLC0415
 
     original_build_reversed_min = table__c_m_a_p.buildReversedMin
 
@@ -332,6 +391,7 @@ def test_font_old_fonttools_substitution(caplog: pytest.LogCaptureFixture) -> No
         test_font_from_font_file_and__get_typographic_maps(caplog)
 
 
+@requires_fonttools
 def test_font_as_font_resource() -> None:
     writer = PdfWriter(RESOURCE_ROOT / "fontsampler.pdf")
     font_resources = cast(ArrayObject, writer.pages)[0]["/Resources"]["/Font"]
@@ -690,3 +750,121 @@ def test_simple_font_space_char_with_tounicode_cmap() -> None:
     })
     font = Font.from_font_resource(font_resource)
     assert font.space_char == "%"
+
+
+@pytest.mark.parametrize(
+    ("encoding", "data", "expected"),
+    [
+        pytest.param({65: "A", 66: "ß"}, b"AB", "AB", id="simple-font-codes-ignore-the-encoding"),
+        pytest.param({}, b"A\x01", "A\x01", id="simple-font-code-without-encoding-entry"),
+        pytest.param("utf-16-be", b"\x4e\x2d\x65\x87", "中文", id="two-byte-codes"),
+        pytest.param(
+            "utf-16-be", b"\xd8\x00\xdc\x00", "\U00010000", id="two-byte-codes-forming-a-surrogate-pair"
+        ),
+        pytest.param("utf-16-be", b"\x4e\x2d\x41", "中�", id="odd-byte-count"),
+        pytest.param("cp932", b"\x82\xa0 A", "あ A", id="mixed-single-and-two-byte-codes"),
+    ],
+)
+def test_font_decode(encoding: str | dict[int, str], data: bytes, expected: str) -> None:
+    """
+    A shown string is split into character codes.
+
+    The codes are the keys of the glyph widths and of the /ToUnicode map.
+    A simple font has one byte per code, whatever its encoding maps the code
+    to. ISO 32000-2:2020, 9.6.5 (simple fonts) and 9.7.5 (CMaps of composite
+    fonts).
+    """
+    font = Font(name="Test", encoding=encoding)
+
+    assert font.decode(data) == expected
+
+
+@pytest.mark.parametrize(
+    ("encoding", "character_map", "codes", "expected"),
+    [
+        pytest.param({65: "A"}, {"A": "Ä"}, "A", ["Ä"], id="code-in-to-unicode-map"),
+        pytest.param(
+            {44: ",", 150: ","},
+            {",": "𝑊"},
+            "\x96",
+            [","],
+            id="code-missing-from-map-whose-text-is-another-mapped-code",
+        ),
+        pytest.param({}, {}, "\x01", ["\x01"], id="code-without-encoding-entry"),
+        pytest.param(
+            {1: "/afii62760"}, {}, "\x01", list("/afii62760"), id="unresolved-glyph-name-split-into-characters"
+        ),
+        pytest.param(
+            "utf-16-be", {"\x01": "fi"}, "\x01\x02", ["fi", "\x02"], id="two-byte-codes-with-and-without-map-entry"
+        ),
+    ],
+)
+def test_font_get_unicode_characters(
+    encoding: str | dict[int, str], character_map: dict[str, str], codes: str, expected: list[str]
+) -> None:
+    """
+    A character code gets its text from /ToUnicode, else from the encoding.
+
+    The /ToUnicode map is keyed by character codes, so the text that the
+    encoding gives a code is not looked up in it again. In arXiv 2201.00069,
+    code 150 of a math font is a comma by its built-in encoding and missing
+    from its map, which maps code 44 to "𝑊". ISO 32000-2:2020, 9.10.2.
+    """
+    font = Font(name="Test", encoding=encoding, character_map=character_map)
+
+    assert font.get_unicode_characters(codes) == expected
+
+
+@pytest.mark.parametrize(
+    ("encoding", "data", "expected"),
+    [
+        # 3 codes * 1 Tc + 1 single-byte code 32 * 10 Tw
+        pytest.param({65: "A", 32: " "}, b"A A", 13, id="simple-font"),
+        # 2 codes * 1 Tc + 1 single-byte code 32 * 10 Tw, although code 32
+        # shows "A" and code 128 the space glyph
+        pytest.param({32: "A", 128: " "}, b" \x80", 12, id="code-32-showing-another-glyph"),
+        pytest.param("utf-16-be", b"\x00\x01\x00\x20", 2, id="two-byte-code-32-gets-no-word-spacing"),
+        pytest.param("utf-16-be", b"\xd8\x00\xdc\x00", 2, id="two-byte-codes-forming-a-surrogate-pair"),
+        pytest.param("utf-16-be", b"\x00A\x00", 2, id="odd-trailing-byte-is-a-code"),
+        pytest.param("cp932", b"\x82\xa0 A", 13, id="mixed-single-and-two-byte-codes"),
+    ],
+)
+def test_font_get_spacing(encoding: str | dict[int, str], data: bytes, expected: float) -> None:
+    """
+    Character spacing applies to every code, word spacing to single-byte 32s.
+
+    Both are applied per code, not per byte or decoded character: a two-byte
+    code 32 gets no word spacing, and two codes that decode to one surrogate
+    pair get character spacing twice. Word spacing follows the code 32, not
+    the glyph it shows. A trailing byte of a two-byte string is one more
+    code, as in Poppler and MuPDF. ISO 32000-2:2020, 9.3.2 and 9.3.3.
+    """
+    font = Font(name="Test", encoding=encoding)
+
+    assert font.get_spacing(font.decode(data), character_spacing=1, word_spacing=10) == expected
+
+
+@pytest.mark.parametrize(
+    ("encoding", "data", "expected"),
+    [
+        # (600 + 250 + 600) * 10 + (3 * 1 + 1 * 2) * 1000, halved
+        pytest.param({65: "A", 32: " "}, b"A A", 9750, id="simple-font"),
+        # (600 + 250 + 600) * 10 + 3 * 1 * 1000, halved: no word spacing
+        pytest.param("utf-16-be", b"\x00A\x00 \x00A", 8750, id="two-byte-codes"),
+    ],
+)
+def test_font_get_advance(encoding: str | dict[int, str], data: bytes, expected: float) -> None:
+    """
+    The advance of a shown string includes the glyph widths, Tc, Tw and Tz.
+
+    Each code moves the text position by (w0 * Tfs + Tc + Tw) * Th, and Tw
+    applies only to the single-byte code 32. ISO 32000-2:2020, 9.3.3 and
+    9.4.4.
+    """
+    font = Font(name="Test", encoding=encoding, character_widths={"A": 600, "default": 500}, space_width=250)
+
+    advance = font.get_advance(
+        font.decode(data), font_size=10, character_spacing=1, word_spacing=2, horizontal_scaling=0.5
+    )
+
+    assert advance == expected

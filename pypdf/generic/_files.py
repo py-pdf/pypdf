@@ -277,7 +277,7 @@ class EmbeddedFile:
 
     def _get_content(self, traversal_state: _TraversalState | None = None) -> bytes:
         """Retrieve the actual file content, but track the overall content budget if requested."""
-        content = self._embedded_file.get_data()
+        content = self._embedded_file._get_data_without_caching()
         if traversal_state is not None:
             traversal_state.entry_count -= len(content)
             if traversal_state.entry_count < 0:
@@ -455,7 +455,7 @@ class EmbeddedFile:
         traversal_state = _TraversalState()
 
         configuration = get_configuration()
-        for node in _iter_name_tree(container):
+        for node, _ in _iter_name_tree(container):
             if not isinstance(node, DictionaryObject):
                 cls._report_malformed(f"Embedded files kid is not a dictionary: {node}", strict=strict)
                 continue

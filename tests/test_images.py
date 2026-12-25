@@ -163,9 +163,11 @@ def test_image_new_property():
     ]
     assert len(reader.pages[0].images.items()) == 36
     assert reader.pages[0].images[0].name == "I0.png"
+    for image in reader.pages[0].images:
+        _ = image.image
 
-    expected_image_url = "https://github.com/user-attachments/assets/3bf25760-2113-4e25-b4c2-fc1d3a84a263"
-    expected_image_name = "pdf_font_garbled_image30.png"
+    expected_image_url = "https://github.com/user-attachments/assets/4292a195-9c28-44cf-bd83-2d5522cfbde6"
+    expected_image_name = "pdf_font_garbled_image30_unpremultiplied.png"
     expected_image_data = BytesIO(get_data_from_url(url=expected_image_url, name=expected_image_name))
     assert image_similarity(
         expected_image_data,
@@ -244,7 +246,7 @@ def test_image_extraction(src, page_index, image_key, expected):
 
 def test_get_inline_image_without_xobject_resources():
     page = PageObject(None, None)
-    inline_image = ImageFile(is_inline=True, is_displayed=True)
+    inline_image = ImageFile(_is_inline=True, _is_displayed=True)
 
     with mock.patch.object(page, "_parse_images_from_content_stream", return_value={"~0~": inline_image}):
         assert page._get_image("~0~") is inline_image
@@ -335,6 +337,7 @@ def test_bi_in_text():
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
     assert reader.pages[0].images.keys() == ["~0~"]
     assert reader.pages[0].images[0].name == "~0~.png"
+    assert reader.pages[0].images[0].image is not None
 
 
 @pytest.mark.enable_socket
@@ -368,7 +371,7 @@ def test_cmyk_dct_with_identity_decode_is_not_inverted():
         ((449, 629), (153, 137, 74, 82)),     # dark suit
     ):
         actual = image.getpixel(xy)
-        assert all(abs(a - e) <= 8 for a, e in zip(actual, expected)), (
+        assert all(abs(a - e) <= 8 for a, e in zip(actual, expected, strict=True)), (
             f"pixel {xy}: got {actual}, expected close to {expected}. "
             f"Without the fix this decodes to roughly "
             f"{tuple(255 - value for value in expected)}."
@@ -388,7 +391,7 @@ def test_separation_1byte_to_rgb_inverted():
     obj = reader.pages[0].images[0].indirect_reference.get_object()
     obj.set_data(obj.get_data() + b"\x00")
     with pytest.raises(ValueError, match=r"^not enough image data$"):
-        reader.pages[0].images[0]
+        reader.pages[0].images[0].image
 
 
 @pytest.mark.enable_socket
@@ -409,7 +412,7 @@ def test_oserror():
     url = "https://github.com/py-pdf/pypdf/files/13127130/Binance.discovery.responses.2.gov.uscourts.dcd.256060.140.1.pdf"
     name = "iss2265.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
-    reader.pages[2].images[1]
+    reader.pages[2].images[1].image
     # Due to errors in translation in pillow we may not get
     # the correct image. Therefore we cannot use `image_similarity`.
 
@@ -474,7 +477,8 @@ def test_large_compressed_image():
         BytesIO(get_data_from_url(url=url, name="file_with_large_compressed_image.pdf"))
     )
     with apply_configuration(image_maximum_buffer_size=80_000_000):
-        list(reader.pages[0].images)
+        for image in reader.pages[0].images:
+            assert image.image is not None
 
 
 @pytest.mark.timeout(timeout=1, method="thread")
@@ -556,6 +560,8 @@ def test_inline_image_extraction():
         "~14~",
         "~15~",
     ]
+    for image in writer.pages[0].images:
+        assert image.image is not None
 
     url = "https://github.com/py-pdf/pypdf/files/15233597/bug1065245.pdf"
     name = "iss2598c.pdf"
@@ -666,6 +672,69 @@ def test_low_bit_devicergb_image_without_filter():
     )
 
 
+@pytest.mark.parametrize(
+    ("color_space", "data", "mode", "expected"),
+    [
+        pytest.param(
+            "/DeviceGray",
+            b"\x00\x00\xff\xff\x80\x00\x40\x00",
+            "L",
+            bytes([0, 255, 128, 64]),
+            id="gray",
+        ),
+        pytest.param(
+            "/DeviceRGB",
+            b"\xff\xff\x00\x00\x80\x00\x00\x00\xff\xff\x00\x00\x12\x34\x56\x78\x9a\xbc\x00\x01\xfe\x01\x7f\xff",
+            "RGB",
+            bytes([255, 0, 128, 0, 255, 0, 0x12, 0x56, 0x9A, 0, 0xFE, 0x7F]),
+            id="rgb",
+        ),
+        pytest.param(
+            "/DeviceCMYK",
+            bytes(range(0, 256, 8)),
+            "CMYK",
+            bytes(range(0, 256, 16)),
+            id="cmyk",
+        ),
+    ],
+)
+@pytest.mark.parametrize("compressed", [False, True], ids=["no-filter", "flate"])
+def test_images__keep_high_byte_of_16_bit_samples(compressed, color_space, data, mode, expected):
+    """
+    Images with 16 bits per component are extracted with their high bytes.
+
+    ISO 32000-2:2020, 8.9.3: samples are packed most significant bit first, so
+    a sample of 16 bits is two bytes, high byte first. Pillow has no mode for
+    16-bit RGB or CMYK, so every sample is reduced to its high byte instead of
+    being read as two samples of 8 bits.
+    """
+    writer = PdfWriter()
+    image = DecodedStreamObject()
+    image.set_data(data)
+    image[NameObject("/Type")] = NameObject("/XObject")
+    image[NameObject("/Subtype")] = NameObject("/Image")
+    image[NameObject("/Width")] = NumberObject(2)
+    image[NameObject("/Height")] = NumberObject(2)
+    image[NameObject("/BitsPerComponent")] = NumberObject(16)
+    image[NameObject("/ColorSpace")] = NameObject(color_space)
+    if compressed:
+        image = image.flate_encode()
+
+    page = writer.add_blank_page(20, 20)
+    page[NameObject("/Resources")] = DictionaryObject()
+    page["/Resources"][NameObject("/XObject")] = DictionaryObject()
+    page["/Resources"]["/XObject"][NameObject("/Im0")] = writer._add_object(image)
+
+    output = BytesIO()
+    writer.write(output)
+    output.seek(0)
+
+    img = PdfReader(output).pages[0].images[0].image
+    assert img.mode == mode
+    assert img.size == (2, 2)
+    assert img.tobytes() == expected
+
+
 @pytest.mark.enable_socket
 def test_no_filter_with_colorspace_as_list():
     """Tests for #2998"""
@@ -674,7 +743,8 @@ def test_no_filter_with_colorspace_as_list():
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
 
     page = reader.pages[0]
-    page.images.items()
+    for image in page.images:
+        assert image.image is not None
 
 
 @pytest.mark.parametrize("tail", [b"", b"\n", b"\nQ\n"])
@@ -766,7 +836,7 @@ AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA^D
 <8b>²: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA5>^D
 é^EAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD<98>AAAAAA<8d><82>
 AAAAAAAA^B
-EI\nQ\n""".encode("latin1")  # noqa: E501
+EI Q\nQ\n""".encode("latin1")  # noqa: E501
     url = "https://github.com/user-attachments/files/18943249/testing.pdf"
     name = "issue3107.pdf"
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
@@ -842,7 +912,8 @@ def test_jbig2decode__memory_limit():
         reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
         page = reader.pages[0]
         with pytest.raises(expected_exception=LimitReachedError, match=rf"({'|'.join(error_messages)})"):
-            _ = next(iter(page.images))
+            image = next(iter(page.images))
+            _ = image.image
 
 
 @pytest.mark.enable_socket
@@ -1079,14 +1150,59 @@ def test_xobj_to_image__lzw_ascii85_image_format(filter_name, container_format, 
         assert saved.tobytes() == samples
 
 
+@pytest.mark.parametrize("filter_name", ["/LZWDecode", "/ASCII85Decode"], ids=["lzw", "ascii85"])
+@pytest.mark.parametrize("container_format", [None, "TIFF", "PNG"], ids=["raw", "tiff", "png"])
+def test_xobj_to_image__lzw_ascii85_16_bit_samples(filter_name, container_format):
+    """
+    Only raw 16-bit samples of LZW and ASCII85 images are reduced to 8 bits.
+
+    The data of these filters can also be a TIFF or PNG file, which Pillow
+    decodes with its own sample depth, so that is kept.
+    """
+    samples = [0, 0x4000, 0x8000, 0xFFFF]
+    if container_format is None:
+        data = b"".join(sample.to_bytes(2, "big") for sample in samples)
+    else:
+        buffer = BytesIO()
+        Image.frombytes("I;16", (2, 2), b"".join(sample.to_bytes(2, "little") for sample in samples)).save(
+            buffer, container_format
+        )
+        data = buffer.getvalue()
+    stream = _create_gray_2x2_image_stream(data, filter_name)
+    stream[NameObject("/BitsPerComponent")] = NumberObject(16)
+
+    _, image_data, img = _xobj_to_image(stream)
+
+    def pixels(image: Image.Image) -> list[int]:
+        return [image.getpixel((x, y)) for y in range(2) for x in range(2)]
+
+    assert img.size == (2, 2)
+    if container_format is None:
+        # Raw samples: the most significant byte of each sample is kept.
+        assert img.mode == "L"
+        assert pixels(img) == [0, 0x40, 0x80, 0xFF]
+    else:
+        # Container: Pillow decodes the 16-bit samples itself.
+        assert img.mode in ("I;16", "I")
+        assert pixels(img) == samples
+    with Image.open(BytesIO(image_data)) as saved:
+        assert pixels(saved) == pixels(img)
+
+
 def test_handle_flate__indexed_cmyk_palette():
+    """An /Indexed image with a CMYK base is converted to RGB and returned as a PNG.
+
+    This test is a regression test for issue #4532.
+    """
     # CMYK: white, cyan, mid-tone, black
     lookup = bytes([0, 0, 0, 0,  255, 0, 0, 0,  128, 64, 32, 16,  0, 0, 0, 255])
     color_space = ArrayObject(
         [NameObject("/Indexed"), NameObject("/DeviceCMYK"), NumberObject(3), ByteStringObject(lookup)]
     )
 
-    img = _handle_flate((4, 1), bytes([0, 1, 2, 3]), "P", color_space, 1, "")[0]
+    img, image_format, extension, _ = _handle_flate(
+        (4, 1), bytes([0, 1, 2, 3]), "P", color_space, 1, ""
+    )
 
     # The palette has to be converted to RGB regardless of the installed Pillow version:
     # Starting with Pillow 12.2.0, `putpalette(..., rawmode="CMYK")` keeps a CMYK palette.
@@ -1097,6 +1213,9 @@ def test_handle_flate__indexed_cmyk_palette():
         (119, 179, 209),
         (0, 0, 0),
     ]
+    # The converted palette is RGB, so the container is a PNG, not an uncompressed TIFF.
+    assert image_format == "PNG"
+    assert extension == ".png"
 
 
 def test_inline_image__perceptual() -> None:
@@ -1131,7 +1250,8 @@ def test_inline_image__custom_color_space_resources__not_a_dictionary():
     stream.seek(0)
 
     with pytest.raises(PdfReadError, match=r"^Cannot find resource entry /CS0 for /CS$"):
-        list(PdfReader(stream).pages[0].images)
+        for image in PdfReader(stream).pages[0].images:
+            assert image.image is not None
 
 
 def test_inline_image__custom_color_space__resolved_from_resources():
@@ -1152,6 +1272,8 @@ def test_inline_image__custom_color_space__resolved_from_resources():
 
     images = list(PdfReader(stream).pages[0].images)
     assert len(images) == 1
+    for image in images:
+        assert image.image is not None
 
 
 def test_images__identifiers_are_listed_once():
@@ -1291,3 +1413,33 @@ def test_images__inline_image_names_are_not_compared_one_by_one():
     assert identifiers == ["/Im0", *(f"~{i}~" for i in range(200))]
     # Comparing each name with all names before it takes 200 * 199 / 2 = 19,900 comparisons.
     assert comparisons_while_listing < 200
+
+
+def test_image_file__stream__error_cases() -> None:
+    image_file = ImageFile(_is_inline=True)
+    with pytest.raises(ValueError, match=r"^Inline image data is missing\.$"):
+        _ = image_file._stream
+
+    image_file = ImageFile(_is_inline=False)
+    with pytest.raises(ValueError, match=r"^Image indirect reference is missing\.$"):
+        _ = image_file._stream
+
+
+@pytest.mark.samples
+@pytest.mark.parametrize(
+    ("directory", "filename"),
+    [
+        pytest.param("008-reportlab-inline-image", "inline-image.pdf", id="inline"),
+        pytest.param("007-imagemagick-images", "imagemagick-lzw.pdf", id="regular"),
+    ]
+)
+def test_image_file__width_height(directory: str, filename: str) -> None:
+    reader = PdfReader(SAMPLE_ROOT / directory / filename)
+    image = reader.pages[0].images[0]
+    assert image.width == 16
+    assert image.height == 16
+    assert image._image_data is None  # Image not loaded yet.
+    assert image.image.size == (16, 16)
+    assert image._image_data is not None  # Image loaded now.
+
+    assert image.is_inline is ("inline" in filename)

@@ -2,6 +2,8 @@
 import re
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
+from unittest import mock
+from xml.dom.minidom import Document
 
 import pytest
 
@@ -9,7 +11,8 @@ import pypdf.generic
 import pypdf.xmp
 from pypdf import PdfReader, PdfWriter
 from pypdf.errors import DeprecationError, LimitReachedError, PdfReadError, XmpDocumentError
-from pypdf.generic import ContentStream, NameObject, StreamObject
+from pypdf.filters import FlateDecode
+from pypdf.generic import ContentStream, EncodedStreamObject, NameObject, StreamObject
 from pypdf.xmp import XmpInformation
 
 from . import RESOURCE_ROOT, SAMPLE_ROOT, get_data_from_url
@@ -118,6 +121,35 @@ def test_converter_date():
 
     date = pypdf.xmp._converter_date("2021-04-28T12:23:01-03:00")
     assert date == datetime(2021, 4, 28, 15, 23, 1)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("2024-01-02T14:35:20", datetime(2024, 1, 2, 14, 35, 20)),
+        ("2024-01-02T14:35:20.123", datetime(2024, 1, 2, 14, 35, 20, 123000)),
+        ("2024-01-02T14:35", datetime(2024, 1, 2, 14, 35, 0)),
+        ("2024-01-02T14:35:20Z\n", datetime(2024, 1, 2, 14, 35, 20)),
+        ("  2024-01-02T14:35:20  ", datetime(2024, 1, 2, 14, 35, 20)),
+    ],
+)
+def test_converter_date_without_timezone(value: str, expected: datetime) -> None:
+    """ISO 8601 timestamps without a timezone suffix keep their time component."""
+    assert pypdf.xmp._converter_date(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "2024-01-02T03:04:05x123Z",
+        "2024-01-02T03:04:05:12Z",
+        "2024-01-02garbage",
+    ],
+)
+def test_converter_date_invalid_formats(value: str) -> None:
+    """Malformed ISO 8601 separators or trailing text raise ValueError."""
+    with pytest.raises(ValueError, match=r"^Invalid date format: "):
+        pypdf.xmp._converter_date(value)
 
 
 @pytest.mark.parametrize(
@@ -346,7 +378,10 @@ def test_xmp_metadata__content_stream_is_dictionary_object():
 
     with pytest.raises(
             PdfReadError,
-            match="XML in XmpInformation was invalid: 'DictionaryObject' object has no attribute 'get_data'"
+            match=(
+                "XML in XmpInformation was invalid: "
+                "'DictionaryObject' object has no attribute '_get_data_without_caching'"
+            ),
     ):
         assert reader.xmp_metadata is not None
 
@@ -1116,6 +1151,51 @@ def test_xmp_information__element_limit():
         XmpInformation(stream)
 
 
+def test_xmp_information__nesting_depth_limit() -> None:
+    stream = ContentStream(pdf=None, stream=None)
+    depth = 150
+    inner = b"<a/>"
+    for index in range(depth):
+        inner = b"<n%d>%s</n%d>" % (index, inner, index)
+    stream.set_data(
+        b'<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>\n'
+        b'<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+        b'<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        b'<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        b"<dc:description>%s</dc:description>"
+        b"</rdf:Description></rdf:RDF></x:xmpmeta>"
+        % inner
+    )
+
+    with pytest.raises(
+        expected_exception=LimitReachedError,
+        match=r"^XMP metadata exceeds nesting depth limit of 100\.$",
+    ):
+        XmpInformation(stream)
+
+
+def test_xmp_information__recursion_during_namespace_walk_is_pdf_read_error() -> None:
+    stream = ContentStream(pdf=None, stream=None)
+    stream.set_data(
+        b'<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+        b'<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        b'<rdf:Description rdf:about=""/>'
+        b"</rdf:RDF></x:xmpmeta>"
+    )
+
+    def raise_recursion_error(*_args: object) -> None:
+        raise RecursionError("maximum recursion depth exceeded")
+
+    with (
+        mock.patch.object(Document, "getElementsByTagNameNS", raise_recursion_error),
+        pytest.raises(
+            expected_exception=PdfReadError,
+            match=r"^XML in XmpInformation was invalid:",
+        ),
+    ):
+        XmpInformation(stream)
+
+
 @pytest.mark.parametrize(
     ("local_name", "expected"),
     [
@@ -1181,3 +1261,50 @@ def test_xmp_missing_properties_cache():
         assert not xmp.dc_title
         assert not xmp.dc_creator
         assert not xmp.pdf_keywords
+
+
+def test_xmp_information__does_not_retain_decoded_cache() -> None:
+    """Reading compressed XMP metadata must not retain decoded_self on the underlying stream."""
+    xml_bytes = (
+        '<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+        f'<rdf:RDF xmlns:rdf="{pypdf.xmp.RDF_NAMESPACE}">'
+        f'<rdf:Description rdf:about="" xmlns:dc="{pypdf.xmp.DC_NAMESPACE}">'
+        '<dc:title><rdf:Alt><rdf:li xml:lang="x-default">Test Title</rdf:li></rdf:Alt></dc:title>'
+        "</rdf:Description></rdf:RDF></x:xmpmeta>"
+        '<?xpacket end="r"?>'
+    ).encode()
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    xmp_stream = EncodedStreamObject()
+    xmp_stream[NameObject("/Type")] = NameObject("/Metadata")
+    xmp_stream[NameObject("/Subtype")] = NameObject("/XML")
+    xmp_stream[NameObject("/Filter")] = NameObject("/FlateDecode")
+    xmp_stream._data = FlateDecode.encode(xml_bytes)
+    writer._root_object[NameObject("/Metadata")] = writer._add_object(xmp_stream)
+
+    buf = BytesIO()
+    writer.write(buf)
+    buf.seek(0)
+
+    reader = PdfReader(buf)
+    xmp = reader.xmp_metadata
+    assert xmp is not None
+    assert xmp.dc_title == {"x-default": "Test Title"}
+
+    resolved_stream = reader.root_object["/Metadata"]
+    assert isinstance(resolved_stream, EncodedStreamObject)
+    assert resolved_stream.decoded_self is None
+
+    # Assigning XmpInformation to another writer must also avoid retaining decoded_self.
+    copy_writer = PdfWriter()
+    copy_writer.xmp_metadata = xmp
+    assert resolved_stream.decoded_self is None
+
+    # Pre-existing cache is preserved if explicitly populated beforehand.
+    assert resolved_stream.get_data() == xml_bytes
+    existing_cache = resolved_stream.decoded_self
+    assert existing_cache is not None
+    assert XmpInformation(resolved_stream).dc_title == {"x-default": "Test Title"}
+    assert resolved_stream.decoded_self is existing_cache

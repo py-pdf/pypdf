@@ -32,6 +32,7 @@ import math
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from copy import deepcopy
 from dataclasses import asdict, dataclass
+from dataclasses import field as dataclass_field
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
@@ -46,8 +47,12 @@ from typing import (
 from ._configuration import get_configuration
 from ._protocols import PdfCommonDocProtocol
 from ._text_extraction import (
+    _create_fonts,
+    _get_font_resources,
+    _get_page_resources,
     _layout_mode,
 )
+from ._text_extraction._interpreter import TextExtractionContext, interpret_content
 from ._text_extraction._text_extractor import TextExtraction
 from ._utils import (
     CompressedTransformationMatrix,
@@ -85,7 +90,6 @@ from .generic import (
     StreamObject,
     is_null_or_none,
 )
-from .generic._font import Font
 
 try:
     from PIL.Image import Image
@@ -96,46 +100,6 @@ except ImportError:
     pil_not_imported = True  # error will be raised only when using images
 
 MERGE_CROP_BOX = "cropbox"  # DEPRECATED: Use pypdf.Configuration.
-
-
-def _get_page_resources(obj: Any, inherit: bool = True) -> DictionaryObject:
-    """
-    Return the /Resources, or an empty dictionary if missing or malformed.
-
-    With ``inherit=False``, only the /Resources set on the page itself are used,
-    not those inherited from its parents.
-    """
-    if inherit:
-        resources = obj.get_inherited(key=PageAttributes.RESOURCES, default=DictionaryObject())
-    else:
-        resources = obj.get(PageAttributes.RESOURCES)
-    if is_null_or_none(resources):
-        return DictionaryObject()
-    resources = resources.get_object()
-    if not isinstance(resources, DictionaryObject):
-        logger_warning(
-            "Page resources are not a dictionary: %(resources)s",
-            source=__name__,
-            resources=resources,
-        )
-        return DictionaryObject()
-    return resources
-
-
-def _get_font_resources(resources: Any) -> DictionaryObject:
-    """Return the /Font resources, or an empty dictionary if missing or malformed."""
-    fonts = resources.get(Resources.FONT)
-    if is_null_or_none(fonts):
-        return DictionaryObject()
-    fonts = fonts.get_object()
-    if not isinstance(fonts, DictionaryObject):
-        logger_warning(
-            "Font resources are not a dictionary: %(fonts)s",
-            source=__name__,
-            fonts=fonts,
-        )
-        return DictionaryObject()
-    return fonts
 
 
 def _get_rectangle(self: Any, name: str, defaults: Iterable[str]) -> RectangleObject:
@@ -390,67 +354,125 @@ class Transformation:
 
 
 @dataclass
+class _ImageData:
+    """Cached image data extracted from a PDF image object."""
+
+    extension: str
+    data: bytes | None
+    image: Image | None
+
+
+@dataclass
 class ImageFile:
     """
-    Image within the PDF file. *This object is not designed to be built.*
+    Image within a PDF file.
 
-    This object should not be modified except using :func:`ImageFile.replace` to replace the image with a new one.
-    """
+    This object is not designed to be instantiated directly.
 
-    name: str = ""
-    """
-    Filename as identified within the PDF file.
-
-    .. warning::
-
-        This value can contain arbitrary characters. Please make sure to sanitize it before
-        using it to write the file content to the disk for example.
+    The object should not be modified except using :meth:`replace`
+    to replace the image with a new one.
     """
 
-    data: bytes = b""
-    """
-    Data as bytes.
-    """
+    _name_stem: str = dataclass_field(default="", init=False, repr=False)
+    _inline_image_data: EncodedStreamObject | None = dataclass_field(
+        default=None, init=False, repr=False
+    )
+    _image_data: _ImageData | None = dataclass_field(
+        default=None, init=False, repr=False
+    )
 
-    image: Image | None = None
-    """
-    Data as PIL image.
-    """
+    _indirect_reference: IndirectObject | None = None
+    _is_inline: bool = False
+    _is_displayed: bool = False
 
-    indirect_reference: IndirectObject | None = None
-    """
-    Reference to the object storing the stream.
-    """
+    @property
+    def indirect_reference(self) -> IndirectObject | None:
+        """Reference to the object storing the stream."""
+        return self._indirect_reference
 
-    is_inline: bool = False
-    """
-    True if this is an inline image (~0~, ~1~, etc.).
-    """
+    @property
+    def is_inline(self) -> bool:
+        """Whether this is an inline image."""
+        return self._is_inline
 
-    is_displayed: bool = False
-    """
-    True if this image is displayed in the page content stream.
-    """
+    @property
+    def is_displayed(self) -> bool:
+        """Whether this image is displayed in the page content stream."""
+        return self._is_displayed
+
+    @property
+    def _stream(self) -> StreamObject:
+        if self.is_inline:
+            if self._inline_image_data is None:
+                raise ValueError("Inline image data is missing.")
+            return self._inline_image_data
+
+        if self.indirect_reference is None:
+            raise ValueError("Image indirect reference is missing.")
+
+        return cast(StreamObject, self.indirect_reference.get_object())
+
+    def _load(self) -> _ImageData:
+        if self._image_data is None:
+            from .generic._image_xobject import _xobj_to_image  # noqa: PLC0415
+
+            extension, data, image = _xobj_to_image(self._stream)
+            self._image_data = _ImageData(
+                extension=extension or "",
+                data=data,
+                image=image,
+            )
+
+        return self._image_data
+
+    @property
+    def name(self) -> str:
+        """
+        Filename as identified within the PDF file.
+
+        .. warning::
+
+            This value can contain arbitrary characters. Please make sure to
+            sanitize it before using it to write the file content to disk.
+        """
+        return f"{self._name_stem}{self._load().extension}"
+
+    @property
+    def data(self) -> bytes | None:
+        """Image data as bytes."""
+        return self._load().data
+
+    @property
+    def image(self) -> Image | None:
+        """Image data as PIL image."""
+        return self._load().image
+
+    @property
+    def width(self) -> int | None:
+        """The image width as declared on the stream."""
+        return self._stream.get(ImageAttributes.WIDTH)
+
+    @property
+    def height(self) -> int | None:
+        """The image height as declared on the stream."""
+        return self._stream.get(ImageAttributes.HEIGHT)
 
     def replace(self, new_image: Image, **kwargs: Any) -> None:
         """
         Replace the image with a new PIL image.
 
         Args:
-            new_image (PIL.Image.Image): The new PIL image to replace the existing image.
-            **kwargs: Additional keyword arguments to pass to `Image.save()`.
+            new_image: The new PIL image.
+            **kwargs: Additional keyword arguments passed to Image.save().
 
         Raises:
-            TypeError: If the image is inline or in a PdfReader.
-            TypeError: If the image does not belong to a PdfWriter.
-            TypeError: If `new_image` is not a PIL Image.
+            ImportError: If Pillow is not installed.
+            TypeError: If the image cannot be replaced in its current state.
+            TypeError: If new_image is not a PIL Image.
 
         Note:
-            This method replaces the existing image with a new image.
-            It is not allowed for inline images or images within a PdfReader.
-            The `kwargs` parameter allows passing additional parameters
-            to `Image.save()`, such as quality.
-
+            Replacement is not supported for inline images or images
+            belonging to a PdfReader.
         """
         if pil_not_imported:
             raise ImportError(
@@ -463,37 +485,68 @@ class ImageFile:
         from .generic._image_xobject import _xobj_to_image  # noqa: PLC0415
 
         if self.indirect_reference is None:
-            raise TypeError("Cannot update an inline image.")
+            raise TypeError("Cannot replace an inline image.")
+
         if not hasattr(self.indirect_reference.pdf, "_id_translated"):
-            raise TypeError("Cannot update an image not belonging to a PdfWriter.")
+            raise TypeError(
+                "Cannot replace an image not belonging to a PdfWriter."
+            )
+
         if not isinstance(new_image, Image):
             raise TypeError("new_image shall be a PIL Image")
+
         b = BytesIO()
         new_image.save(b, "PDF", **kwargs)
+
         reader = PdfReader(b)
         page_image = reader.pages[0].images[0]
+
         assert page_image.indirect_reference is not None
-        self.indirect_reference.pdf._objects[self.indirect_reference.idnum - 1] = (
-            page_image.indirect_reference.get_object()
-        )
+
+        self.indirect_reference.pdf._objects[
+            self.indirect_reference.idnum - 1
+        ] = page_image.indirect_reference.get_object()
+
         cast(
             PdfObject, self.indirect_reference.get_object()
         ).indirect_reference = self.indirect_reference
-        # change the object attributes
+
         extension, byte_stream, img = _xobj_to_image(
             cast(DictionaryObject, self.indirect_reference.get_object()),
             pillow_parameters=kwargs,
         )
+
         assert extension is not None
-        self.name = self.name[: self.name.rfind(".")] + extension
-        self.data = byte_stream
-        self.image = img
+        self._image_data = _ImageData(
+            extension=extension,
+            data=byte_stream,
+            image=img,
+        )
 
     def __str__(self) -> str:
-        return f"{self.__class__.__name__}(name={self.name}, data: {_human_readable_bytes(len(self.data))})"
+        image_data = self._load()
+
+        if image_data.data is None:
+            return f"{self.__class__.__name__}(name={self.name}, data: unavailable)"
+
+        return (
+            f"{self.__class__.__name__}("
+            f"name={self.name}, "
+            f"data: {_human_readable_bytes(len(image_data.data))})"
+        )
 
     def __repr__(self) -> str:
-        return self.__str__()[:-1] + f", hash: {hash(self.data)})"
+        if self._image_data is None:
+            return (
+                f"{self.__class__.__name__}("
+                f"is_inline={self.is_inline}, "
+                f"is_displayed={self.is_displayed}, "
+                "loaded=False)"
+            )
+
+        return self.__str__()[:-1] + (
+            f", hash: {hash(self._image_data.data)})"
+        )
 
 
 class VirtualListImages(Sequence[ImageFile]):
@@ -563,7 +616,7 @@ class PageObject(DictionaryObject):
     """
     PageObject represents a single page within a PDF file.
 
-    Typically these objects will be created by accessing the
+    Typically, these objects will be created by accessing the
     :attr:`pages<pypdf.PdfReader.pages>` property of the
     :class:`PdfReader<pypdf.PdfReader>` class, but it is
     also possible to create an empty page with the
@@ -784,16 +837,14 @@ class PageObject(DictionaryObject):
             # Check if displayed (in content stream)
             is_displayed = self._content_stream_images is not None and image_id in self._content_stream_images
 
-            from .generic._image_xobject import _xobj_to_image  # noqa: PLC0415
-            extension, byte_stream, img = _xobj_to_image(xobj)
-            return ImageFile(
-                name=f"{image_id[1:]}{extension}",
-                data=byte_stream,
-                image=img,
-                indirect_reference=xobj.indirect_reference,
-                is_inline=False,
-                is_displayed=is_displayed,
+            image_file = ImageFile(
+                _indirect_reference=xobj.indirect_reference,
+                _is_inline=False,
+                _is_displayed=is_displayed
             )
+            image_file._name_stem = image_id[1:]
+            return image_file
+
         # in a subobject
         assert xobjs is not None
         ids = image_id[1:]
@@ -946,16 +997,15 @@ class PageObject(DictionaryObject):
                 if k not in init:
                     init[k] = v
             ii["object"] = EncodedStreamObject.initialize_from_dictionary(init)
-            from .generic._image_xobject import _xobj_to_image  # noqa: PLC0415
-            extension, byte_stream, img = _xobj_to_image(ii["object"])
-            files[f"~{num}~"] = ImageFile(
-                name=f"~{num}~{extension}",
-                data=byte_stream,
-                image=img,
-                indirect_reference=None,
-                is_inline=True,
-                is_displayed=True,
+
+            image_file = ImageFile(
+                _indirect_reference=None,
+                _is_inline=True,
+                _is_displayed=True
             )
+            image_file._inline_image_data = ii["object"]
+            image_file._name_stem = f"~{num}~"
+            files[f"~{num}~"] = image_file
 
         return files
 
@@ -968,6 +1018,8 @@ class PageObject(DictionaryObject):
         valid values. This property does not affect ``/Contents``.
         """
         rotate_obj = self.get(PageAttributes.ROTATE, 0)
+        if is_null_or_none(rotate_obj):
+            return 0
         return rotate_obj if isinstance(rotate_obj, int) else rotate_obj.get_object()
 
     @rotation.setter
@@ -1137,14 +1189,19 @@ class PageObject(DictionaryObject):
         ctm: CompressedTransformationMatrix,
     ) -> ContentStream:
         """Add transformation matrix at the beginning of the given contents stream."""
-        content_stream = ContentStream(contents, pdf)
-        content_stream.operations.insert(
-            0,
-            (
-                [FloatObject(x) for x in ctm],
-                b"cm",
-            ),
-        )
+        # A content stream is changed in place, without being serialized and parsed again.
+        content_stream = contents if isinstance(contents, ContentStream) else ContentStream(contents, pdf)
+        operands = [FloatObject(x) for x in ctm]
+        if content_stream._operations or not content_stream._data:
+            content_stream._operations.insert(0, (operands, b"cm"))
+            content_stream._data = b""
+        else:
+            # The content is not parsed: the bytes of the operation are put in front, like in isolate_graphics_state().
+            operation = BytesIO()
+            for operand in operands:
+                operand.write_to_stream(operation)
+                operation.write(b" ")
+            content_stream._data = operation.getvalue() + b"cm\n" + content_stream._data
         return content_stream
 
     def _get_contents_as_bytes(self) -> bytes | None:
@@ -1343,15 +1400,12 @@ class PageObject(DictionaryObject):
             page2_content.operations.insert(
                 0,
                 (
-                    map(
-                        FloatObject,
-                        [
-                            rect.left,
-                            rect.bottom,
-                            rect.width,
-                            rect.height,
-                        ],
-                    ),
+                    [
+                        FloatObject(rect.left),
+                        FloatObject(rect.bottom),
+                        FloatObject(rect.width),
+                        FloatObject(rect.height),
+                    ],
                     b"re",
                 ),
             )
@@ -1506,15 +1560,12 @@ class PageObject(DictionaryObject):
             page2_content.operations.insert(
                 0,
                 (
-                    map(
-                        FloatObject,
-                        [
-                            rect.left,
-                            rect.bottom,
-                            rect.width,
-                            rect.height,
-                        ],
-                    ),
+                    [
+                        FloatObject(rect.left),
+                        FloatObject(rect.bottom),
+                        FloatObject(rect.width),
+                        FloatObject(rect.height),
+                    ],
                     b"re",
                 ),
             )
@@ -1760,25 +1811,23 @@ class PageObject(DictionaryObject):
                             rectangle[3] = FloatObject(float(rectangle[3]) * sy)
 
         if PageAttributes.VP in self:
-            viewport = self[PageAttributes.VP]
-            if isinstance(viewport, ArrayObject):
-                bbox = viewport[0]["/BBox"]
-            else:
-                bbox = viewport["/BBox"]  # type: ignore[index]
-            scaled_bbox = RectangleObject(
-                (
-                    float(bbox[0]) * sx,
-                    float(bbox[1]) * sy,
-                    float(bbox[2]) * sx,
-                    float(bbox[3]) * sy,
-                )
-            )
-            if isinstance(viewport, ArrayObject):
-                self[NameObject(PageAttributes.VP)][NumberObject(0)][  # type: ignore[index]
-                    NameObject("/BBox")
-                ] = scaled_bbox
-            else:
-                self[NameObject(PageAttributes.VP)][NameObject("/BBox")] = scaled_bbox  # type: ignore[index]
+            viewports = self[PageAttributes.VP]
+            if not isinstance(viewports, ArrayObject):
+                # /VP has to be an array, but a single dictionary is scaled as well.
+                viewports = ArrayObject([viewports])
+            for viewport in viewports:
+                viewport_obj = viewport.get_object()
+                bbox = viewport_obj.get("/BBox") if isinstance(viewport_obj, DictionaryObject) else None
+                if isinstance(bbox, IndirectObject):
+                    bbox = bbox.get_object()
+                if not isinstance(bbox, ArrayObject) or len(bbox) != 4:
+                    logger_warning(
+                        "Not scaling the viewport without a valid /BBox: %(viewport)s",
+                        source=__name__,
+                        viewport=viewport_obj,
+                    )
+                    continue
+                viewport_obj[NameObject("/BBox")] = RectangleObject(bbox).scale(sx, sy)
 
     def scale_by(self, factor: float) -> None:
         """
@@ -1891,7 +1940,7 @@ class PageObject(DictionaryObject):
         obj: DictionaryObject,
         pdf: Any,
         orientations: tuple[int, ...] = (0, 90, 180, 270),
-        space_width: float = 200.0,
+        space_width: float | None = None,
         content_key: str | None = PageAttributes.CONTENTS,
         visitor_operand_before: Callable[[Any, Any, Any, Any], None] | None = None,
         visitor_operand_after: Callable[[Any, Any, Any, Any], None] | None = None,
@@ -1909,244 +1958,21 @@ class PageObject(DictionaryObject):
                 default = "/Content"
 
         """
-        if known_ids is None:
-            known_ids = set()
-        if traversal_state is None:
-            traversal_state = _TraversalState()
-
-        resources_dict = _get_page_resources(obj)
-        if not resources_dict:
-            # No resources means no text is possible (no font); we consider the
-            # file as not damaged, no need to check for TJ or Tj
-            return ""
-
-        font_resources: dict[str, DictionaryObject] = {}
-        fonts: dict[str, Font] = {}
-        if font_resources_dict := _get_font_resources(resources_dict):
-            for font_resource in font_resources_dict:
-                try:
-                    font_resource_object = cast(DictionaryObject, font_resources_dict[font_resource].get_object())
-                    font_resources[font_resource] = font_resource_object
-                    fonts[font_resource] = Font.from_font_resource(font_resource_object)
-                    # Override space width, if applicable
-                    if fonts[font_resource].character_widths.get(fonts[font_resource].space_char, 0) == 0:
-                        fonts[font_resource].space_width = space_width
-                except (AttributeError, TypeError):
-                    pass
-
-        from ._text_extraction import _get_content_stream_for_text  # noqa: PLC0415
-
-        content = _get_content_stream_for_text(
-            obj,
+        extractor = TextExtraction()
+        extractor.initialize_extraction(orientations, visitor_text)
+        context = TextExtractionContext(
             pdf,
-            content_key,
+            space_width,
+            visitor_operand_before,
+            visitor_operand_after,
             has_visitor=any(
                 visitor is not None for visitor in (visitor_operand_before, visitor_operand_after, visitor_text)
             ),
+            known_ids=known_ids if known_ids is not None else set(),
+            traversal_state=traversal_state if traversal_state is not None else _TraversalState(),
         )
-        if content is None:
-            return ""
-        # We check all strings are TextStringObjects. ByteStringObjects
-        # are strings where the byte->string encoding was unknown, so adding
-        # them to the text here would be gibberish.
-
-        # Initialize the extractor with the necessary parameters
-        extractor = TextExtraction()
-        extractor.initialize_extraction(orientations, visitor_text, font_resources, fonts)
-
-        for operands, operator in content.operations:
-            if visitor_operand_before is not None:
-                visitor_operand_before(operator, operands, extractor.cm_matrix, extractor.tm_matrix)
-            # Multiple operators are handled here
-            if operator == b"'":
-                extractor.process_operation(b"T*", [])
-                extractor.process_operation(b"Tj", operands)
-            elif operator == b'"' and len(operands) >= 3:
-                extractor.process_operation(b"Tw", [operands[0]])
-                extractor.process_operation(b"Tc", [operands[1]])
-                extractor.process_operation(b"T*", [])
-                extractor.process_operation(b"Tj", operands[2:])
-            elif operator == b"TJ":
-                # The space width may be smaller than the font width, so the width should be 95%.
-                _confirm_space_width = extractor._space_width * 0.95
-                if operands and isinstance(operands[0], ArrayObject):
-                    for op in operands[0]:
-                        # A name is a str too, but not text to show
-                        if isinstance(op, (str, bytes)) and not isinstance(op, NameObject):
-                            extractor.process_operation(b"Tj", [op])
-                        if isinstance(op, (int, float, NumberObject, FloatObject)):
-                            extractor.process_tj_offset(float(op), _confirm_space_width)
-            elif operator == b"TD" and len(operands) >= 2:
-                # a non-numeric ty leaves the leading unchanged, like a non-numeric TL
-                if isinstance(operands[1], (int, float)):
-                    extractor.process_operation(b"TL", [-operands[1]])
-                extractor.process_operation(b"Td", operands)
-            elif operator == b"Do" and operands:
-                extractor.output += extractor.text
-                if visitor_text is not None:
-                    visitor_text(
-                        extractor.text,
-                        extractor.memo_cm,
-                        extractor.memo_tm,
-                        extractor.font_resource,
-                        extractor.font_size,
-                    )
-                try:
-                    if extractor.output[-1] != "\n":
-                        extractor.output += "\n"
-                        if visitor_text is not None:
-                            visitor_text(
-                                "\n",
-                                extractor.memo_cm,
-                                extractor.memo_tm,
-                                extractor.font_resource,
-                                extractor.font_size,
-                            )
-                except IndexError:
-                    pass
-                try:
-                    xform_text = self._extract_text__xform(
-                        resources_dict=resources_dict,
-                        operands=operands,
-                        orientations=orientations,
-                        space_width=space_width,
-                        visitor_operand_before=visitor_operand_before,
-                        visitor_operand_after=visitor_operand_after,
-                        visitor_text=visitor_text,
-                        known_ids=known_ids,
-                        traversal_state=traversal_state
-                    )
-                    if xform_text is not None:
-                        text = xform_text
-                        extractor.output += text
-                        # Nothing else to do: each text piece inside the form has
-                        # already been reported via visitor_text while the form was
-                        # being extracted recursively (issue #4079).
-                except MemoryError:  # pragma: no cover  # TODO: BLE001
-                    raise
-                except Exception as exception:
-                    logger_warning(
-                        "Impossible to decode XFormObject %(operand)s: %(exception)s",
-                        source=__name__,
-                        operand=operands[0],
-                        exception=exception,
-                    )
-                finally:
-                    extractor.text = ""
-                    extractor.memo_cm = extractor.cm_matrix.copy()
-                    extractor.memo_tm = extractor.tm_matrix.copy()
-            else:
-                extractor.process_operation(operator, operands)
-            if visitor_operand_after is not None:
-                visitor_operand_after(operator, operands, extractor.cm_matrix, extractor.tm_matrix)
-        extractor.output += extractor.text  # just in case
-        if extractor.text != "" and visitor_text is not None:
-            visitor_text(
-                extractor.text,
-                extractor.memo_cm,
-                extractor.memo_tm,
-                extractor.font_resource,
-                extractor.font_size,
-            )
-        return extractor.output
-
-    def _extract_text__xform(
-        self,
-        *,
-        resources_dict: DictionaryObject,
-        operands: Any,
-        orientations: tuple[int, ...] = (0, 90, 180, 270),
-        space_width: float = 200.0,
-        visitor_operand_before: Callable[[Any, Any, Any, Any], None] | None = None,
-        visitor_operand_after: Callable[[Any, Any, Any, Any], None] | None = None,
-        visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None = None,
-        known_ids: set[int],
-        traversal_state: _TraversalState
-    ) -> str | None:
-        xobj = cast(DictionaryObject, resources_dict["/XObject"])
-        xform = cast(EncodedStreamObject, xobj[operands[0]])
-        if xform["/Subtype"] == NameObject("/Image"):
-            return None
-
-        xform_id = id(xform)
-        if xform_id in known_ids:
-            logger_warning(
-                "Detected cyclic form XObject reference, skipping %(operand)s.",
-                source=__name__,
-                operand=operands[0]
-            )
-            return ""
-
-        configuration = get_configuration()
-        if traversal_state.entry_count >= configuration.xform_maximum_invocations_per_extraction:
-            if not traversal_state.has_logged:
-                traversal_state.has_logged = True
-                logger_warning(
-                    (
-                        "Exceeded %(limit)d form XObject invocations while extracting text; "
-                        "further form content is skipped."
-                    ),
-                    source=__name__,
-                    limit=configuration.xform_maximum_invocations_per_extraction
-                )
-            return ""
-
-        traversal_state.entry_count += 1
-        known_ids.add(xform_id)
-        try:
-            text = self.extract_xform_text(
-                xform,
-                orientations,
-                space_width,
-                visitor_operand_before,
-                visitor_operand_after,
-                visitor_text,
-                known_ids=known_ids,
-                traversal_state=traversal_state,
-            )
-        finally:
-            known_ids.discard(xform_id)
-        return text
-
-    def _layout_mode_fonts(self) -> dict[str, Font]:
-        """
-        Get fonts formatted for "layout" mode text extraction.
-
-        Returns:
-            Dict[str, Font]: dictionary of Font instances keyed by font name
-
-        """
-        # Font retrieval logic adapted from pypdf.PageObject._extract_text()
-        obj: Any = self
-        fonts: dict[str, Font] = {}
-        visited: set[int] = set()
-        while True:
-            obj_id = id(obj)
-            if obj_id in visited:
-                logger_warning("Detected cycle in /Parent hierarchy when retrieving fonts.", source=__name__)
-                break
-            visited.add(obj_id)
-
-            resources_dict: Any = obj.get(PageAttributes.RESOURCES, DictionaryObject()).get_object()
-            if not isinstance(resources_dict, DictionaryObject):
-                logger_warning(
-                    "Page resources are not a dictionary: %(resources)s",
-                    source=__name__,
-                    resources=resources_dict,
-                )
-                resources_dict = DictionaryObject()
-            if self.pdf is not None and (font_resources := _get_font_resources(resources_dict)):
-                for font_name in font_resources:
-                    font_object = font_resources[font_name]
-                    if isinstance(font_object, DictionaryObject):
-                        fonts[font_name] = Font.from_font_resource(font_object)
-
-            parent = obj.get("/Parent", NullObject()).get_object()
-            if not isinstance(parent, DictionaryObject):
-                break
-            obj = parent
-
-        return fonts
+        interpret_content(obj, extractor, context, content_key)
+        return extractor.finish()
 
     def _layout_mode_text(
         self,
@@ -2169,7 +1995,7 @@ class PageObject(DictionaryObject):
             debug_path (Path | None): if supplied, must target a directory.
                 creates the following files with debug information for layout mode
                 functions if supplied:
-                  - fonts.json: output of self._layout_mode_fonts
+                  - fonts.json: the fonts of the page resources
                   - tjs.json: individual text render ops with corresponding transform matrices
                   - bts.json: text render ops left justified and grouped by BT/ET operators
                   - bt_groups.json: BT/ET operations grouped by rendered y-coord (aka lines)
@@ -2182,7 +2008,7 @@ class PageObject(DictionaryObject):
                 closely adheres to the rendered layout in the source pdf.
 
         """
-        fonts = self._layout_mode_fonts()
+        fonts = _create_fonts(_get_font_resources(_get_page_resources(self)))
         if debug_path:  # pragma: no cover
             import json  # noqa: PLC0415
 
@@ -2216,7 +2042,7 @@ class PageObject(DictionaryObject):
         self,
         *args: Any,
         orientations: int | tuple[int, ...] = (0, 90, 180, 270),
-        space_width: float = 200.0,
+        space_width: float | None = None,
         visitor_operand_before: Callable[[Any, Any, Any, Any], None] | None = None,
         visitor_operand_after: Callable[[Any, Any, Any, Any], None] | None = None,
         visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None = None,
@@ -2247,8 +2073,7 @@ class PageObject(DictionaryObject):
                 note: currently only 0 (up),90 (turned left), 180 (upside down),
                 270 (turned right)
                 Silently ignored in "layout" mode.
-            space_width: force default space width
-                if not extracted from font (default: 200)
+            space_width: override default space width
                 Silently ignored in "layout" mode.
             visitor_operand_before: function to be called before processing an operation.
                 It has four arguments: operator, operand-arguments,
@@ -2281,7 +2106,7 @@ class PageObject(DictionaryObject):
                 creates the following files with debug information for layout mode
                 functions if supplied:
 
-                  - fonts.json: output of self._layout_mode_fonts
+                  - fonts.json: the fonts of the page resources
                   - tjs.json: individual text render ops with corresponding transform matrices
                   - bts.json: text render ops left justified and grouped by BT/ET operators
                   - bt_groups.json: BT/ET operations grouped by rendered y-coord (aka lines)
@@ -2353,7 +2178,7 @@ class PageObject(DictionaryObject):
         self,
         xform: EncodedStreamObject,
         orientations: tuple[int, ...] = (0, 90, 270, 360),
-        space_width: float = 200.0,
+        space_width: float | None = None,
         visitor_operand_before: Callable[[Any, Any, Any, Any], None] | None = None,
         visitor_operand_after: Callable[[Any, Any, Any, Any], None] | None = None,
         visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None = None,
@@ -2367,7 +2192,7 @@ class PageObject(DictionaryObject):
         Args:
             xform:
             orientations:
-            space_width:  force default space width (if not extracted from font (default 200)
+            space_width: override default space width
             visitor_operand_before:
             visitor_operand_after:
             visitor_text:
@@ -2513,6 +2338,24 @@ class PageObject(DictionaryObject):
         return Action._delete(self, trigger)
 
 
+def _get_kid_position(
+    kids: ArrayObject, ind: IndirectObject, index: int, pages: Sequence[PageObject]
+) -> int:
+    """
+    Position in ``kids`` of the reference to the page at document ``index``.
+
+    A page can be referenced more than once, so ``kids.index()`` may find the
+    wrong reference.
+    """
+    if len(kids) == len(pages) and kids[index] == ind:
+        return index  # flat page tree, as PdfWriter keeps it
+    occurrences = kids.count(ind)
+    if occurrences > 1 and sum(ind == page.indirect_reference for page in pages) == occurrences:
+        earlier = sum(ind == page.indirect_reference for page in pages[:index])
+        return [i for i, kid in enumerate(kids) if kid == ind][earlier]
+    return kids.index(ind)
+
+
 class _VirtualList(Sequence[PageObject]):
     def __init__(
         self,
@@ -2570,6 +2413,7 @@ class _VirtualList(Sequence[PageObject]):
             raise IndexError("Index out of range")
         ind = self[index].indirect_reference
         assert ind is not None
+        page_ref = ind  # ind moves up the tree below; page_ref keeps the narrowed type
         parent: PdfObject | None = cast(DictionaryObject, ind.get_object()).get(
             "/Parent", None
         )
@@ -2577,8 +2421,9 @@ class _VirtualList(Sequence[PageObject]):
         while parent is not None:
             parent = cast(DictionaryObject, parent.get_object())
             try:
-                i = cast(ArrayObject, parent["/Kids"]).index(ind)
-                del cast(ArrayObject, parent["/Kids"])[i]
+                kids = cast(ArrayObject, parent["/Kids"])
+                i = _get_kid_position(kids, page_ref, index, self) if first else kids.index(ind)
+                del kids[i]
                 first = False
                 try:
                     assert ind is not None
