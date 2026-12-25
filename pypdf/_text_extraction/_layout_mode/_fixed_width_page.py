@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Literal, TypedDict
 
 from ..._utils import logger_warning
-from ...generic import ArrayObject
+from ...generic import ArrayObject, DictionaryObject
 from ...generic._font import Font
 from .. import LAYOUT_NEW_BT_GROUP_SPACE_WIDTHS
 from ._text_state_manager import TextStateManager
@@ -108,12 +108,21 @@ def bt_group(tj_op: TextStateParams, rendered_text: str, displaced_tx: float) ->
     )
 
 
+def _apply_actual_text(
+    tj: TextStateParams, text_state_mgr: TextStateManager
+) -> TextStateParams:
+    replacement = text_state_mgr.actual_text.consume()
+    if replacement is not None:
+        tj.text = replacement
+    return tj
+
+
 def _show_text_operand(
     operands: list[Any], index: int, text_state_mgr: TextStateManager, tj_ops: list[TextStateParams]
 ) -> None:
     """Show the operand at index like Tj if it is a string. A missing or non-string operand shows no text."""
     if index < len(operands) and isinstance(text := operands[index], (str, bytes)):
-        tj_ops.append(text_state_mgr.text_state_params(text))
+        tj_ops.append(_apply_actual_text(text_state_mgr.text_state_params(text), text_state_mgr))
 
 
 def recurse_to_target_op(
@@ -233,13 +242,13 @@ def recurse_to_target_op(
             # one only resets the text matrix, as in plain mode
             text_state_mgr.reset_tm()
         elif op == b"Tj" and operands and isinstance(operands[0], (str, bytes)):
-            tj_ops.append(text_state_mgr.text_state_params(operands[0]))
+            tj_ops.append(_apply_actual_text(text_state_mgr.text_state_params(operands[0]), text_state_mgr))
         elif op == b"TJ" and operands and isinstance(operands[0], ArrayObject):
             _tj = text_state_mgr.text_state_params()
             # Only strings and numbers are valid TJ array items
             for tj_op in (item for item in operands[0] if isinstance(item, (bytes, int, float))):
                 if isinstance(tj_op, bytes):
-                    _tj = text_state_mgr.text_state_params(tj_op)
+                    _tj = _apply_actual_text(text_state_mgr.text_state_params(tj_op), text_state_mgr)
                     tj_ops.append(_tj)
                 else:
                     text_state_mgr.add_trm(_tj.displacement_matrix(td_offset=tj_op))
@@ -331,6 +340,7 @@ def text_show_operations(
     fonts: dict[str, Font],
     strip_rotated: bool = True,
     debug_path: Path | None = None,
+    properties: DictionaryObject | None = None,
 ) -> list[BTGroup]:
     """
     Extract text from BT/ET operator pairs.
@@ -340,12 +350,14 @@ def text_show_operations(
         fonts (Dict[str, Font]): font dictionary
         strip_rotated: Removes text if rotated w.r.t. to the page. Defaults to True.
         debug_path (Path, optional): Path to a directory for saving debug output.
+        properties (DictionaryObject, optional): Page /Properties resource dictionary
+            for resolving indirect BDC property lists.
 
     Returns:
         List[BTGroup]: list of dicts of text rendered by each BT operator
 
     """
-    state_mgr = TextStateManager()  # transformation stack manager
+    state_mgr = TextStateManager(properties=properties)  # transformation stack manager
     bt_groups: list[BTGroup] = []  # BT operator dict
     tj_ops: list[TextStateParams] = []  # Tj/TJ operator data
     for operands, op in ops:
@@ -357,7 +369,7 @@ def text_show_operations(
             tj_ops.extend(tjs)
         elif op == b"Tf":
             set_font_operation(state_mgr, fonts, operands)
-        else:  # set Tc, Tw, Tz, TL, and Ts if required. ignores all other ops
+        else:  # set Tc, Tw, Tz, TL, Ts, and marked-content ops if required. ignores all other ops
             state_mgr.set_state_param(op, operands)
 
     if any(tj.rotated for tj in tj_ops):

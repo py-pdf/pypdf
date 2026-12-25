@@ -17,7 +17,15 @@ from ..generic import (
     StreamObject,
 )
 from ..generic._font import Font, FontDescriptor
-from . import _create_fonts, _get_content_stream_for_text, _get_font_resources, _get_page_resources, mult
+from . import (
+    _ActualTextTracker,
+    _create_fonts,
+    _get_content_stream_for_text,
+    _get_font_resources,
+    _get_page_resources,
+    _get_properties_resource,
+    mult,
+)
 
 if TYPE_CHECKING:
     from ._text_extractor import TextExtraction
@@ -209,9 +217,13 @@ class TextInterpreter:
     def __init__(self, text_content: _TextContent, extractor: "TextExtraction") -> None:
         self.state = extractor.state
         self.extractor = extractor
+        extractor.actual_text = _ActualTextTracker(_get_properties_resource(text_content.resources))
         self.fonts = text_content.fonts
         self.font_resources = text_content.font_resources
         self._operator_handlers: dict[bytes, Callable[[list[Any]], None]] = {
+            b"BMC": lambda _: extractor.actual_text.begin_bmc(),
+            b"BDC": extractor.actual_text.begin_bdc,
+            b"EMC": lambda _: extractor.actual_text.end_emc(),
             b"BT": self._handle_bt,
             b"ET": self._handle_et,
             b"q": self._handle_save_graphics_state,

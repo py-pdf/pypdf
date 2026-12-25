@@ -7,8 +7,9 @@ from collections.abc import MutableMapping
 from typing import Any, Literal
 
 from ...errors import PdfReadError
+from ...generic import DictionaryObject
 from ...generic._font import Font
-from .. import mult
+from .. import _ActualTextTracker, mult
 from ._text_state_params import TextStateParams
 
 TextStateManagerKeyType = int | Literal["is_text", "is_render"]
@@ -34,7 +35,7 @@ class TextStateManager:
 
     """
 
-    def __init__(self) -> None:
+    def __init__(self, properties: DictionaryObject | None = None) -> None:
         self.transform_stack: TextStateManagerChainMapType = ChainMap(
             self.new_transform()
         )
@@ -48,10 +49,11 @@ class TextStateManager:
         self.font_stack: list[tuple[Font | None, int | float]] = []
         self.font: Font | None = None
         self.font_size: int | float = 0
+        self.actual_text = _ActualTextTracker(properties)
 
     def set_state_param(self, op: bytes, value: float | list[Any]) -> None:
         """
-        Set a text state parameter. Supports Tc, Tz, Tw, TL, and Ts operators.
+        Set a text state parameter. Supports Tc, Tz, Tw, TL, Ts, and BMC/BDC/EMC operators.
 
         Args:
             op: operator read from PDF stream as bytes. No action is taken
@@ -60,6 +62,9 @@ class TextStateManager:
                 value[0] is used.
 
         """
+        if op in (b"BMC", b"BDC", b"EMC"):
+            self.actual_text.process_operation(op, value if isinstance(value, list) else [])
+            return
         if op not in [b"Tc", b"Tz", b"Tw", b"TL", b"Ts"]:
             return
         name = op.decode()

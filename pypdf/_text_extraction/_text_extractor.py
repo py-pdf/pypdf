@@ -33,7 +33,15 @@ from typing import Any, NamedTuple
 
 from ..generic import DictionaryObject, TextStringObject
 from ..generic._font import Font
-from . import OrientationNotFoundError, crlf_space_check, get_display_str, measure_shown_string, mult, orient
+from . import (
+    OrientationNotFoundError,
+    _ActualTextTracker,
+    crlf_space_check,
+    get_display_str,
+    measure_shown_string,
+    mult,
+    orient,
+)
 from ._interpreter import TextState
 
 
@@ -66,6 +74,7 @@ class TextExtraction:
     def __init__(self) -> None:
         # The CTM and the text state, which q saves and Q restores, and the text matrix
         self.state = TextState()
+        self.actual_text = _ActualTextTracker()
 
         # Store the last modified matrices; can be an intermediate position
         self.cm_prev: list[float] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
@@ -264,7 +273,10 @@ class TextExtraction:
             self.state.word_spacing,
             self.state.horizontal_scaling,
         )
-        if is_str_operands:
+        replacement = self.actual_text.consume()
+        if replacement is not None:
+            text += replacement
+        elif is_str_operands:
             text += text_operands
         else:
             text, rtl_dir, completed = get_display_str(
