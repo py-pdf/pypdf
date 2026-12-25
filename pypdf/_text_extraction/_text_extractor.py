@@ -27,11 +27,12 @@
 # ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from itertools import chain
 from typing import Any, NamedTuple
 
-from ..generic import DictionaryObject, TextStringObject
+from ..generic import DictionaryObject, NameObject, TextStringObject
 from ..generic._font import Font
 from . import OrientationNotFoundError, crlf_space_check, get_display_str, measure_shown_string, mult, orient
 from ._interpreter import TextState
@@ -84,6 +85,8 @@ class TextExtraction:
             "str_widths": 0.0,
             "str_height": 0.0,
         }  # will be set to string length calculation result
+        # Width of the last character shown, in the unit of str_widths
+        self._last_width: float = 0.0
         # (axis index, min, max) of baselines kept on the current extracted line.
         self._line_span: tuple[int, float, float] | None = None
         # A Td, Tm or T* that no text has been shown after yet, see move_text_position.
@@ -167,12 +170,44 @@ class TextExtraction:
             # text line matrix (see process_tj_offset).
             self._pending_move.str_widths += str_widths
 
-    def show_text(self, operands: list[Any]) -> None:
-        """Show the string in operands like Tj, after the pending move. Other operands show no text."""
+    def _measure_until_gap(self, elements: Iterable[Any]) -> tuple[float, int]:
+        """Measure how far the strings among TJ elements reach up to the first word gap, and count their characters."""
+        width = end = 0.0
+        length = 0
+        for element in elements:
+            # A name is a str too, but not text to show
+            if isinstance(element, (str, bytes)) and not isinstance(element, NameObject):
+                shown, _, advance = measure_shown_string(
+                    element,
+                    self.state.font,
+                    self.state.font_size,
+                    self.state.character_spacing,
+                    self.state.word_spacing,
+                    self.state.horizontal_scaling,
+                )
+                width += advance
+                length += len(shown)
+                end = width
+            elif isinstance(element, (int, float)):
+                if -element >= self._synthetic_space_threshold:
+                    break
+                width -= float(element) * self.state.font_size * self.state.horizontal_scaling
+        return self.compute_str_widths(end), length
+
+    def show_text(self, operands: list[Any], following: Iterable[Any] = ()) -> None:
+        """
+        Show the string in operands like Tj, after the pending move. Other operands show no text.
+
+        The elements that follow the string in a TJ array tell how far the text reaches.
+        """
         if self._pending_move is not None:
             pending_move = self._pending_move
             self._pending_move = None
-            self._post_process_text_operation(pending_move.str_widths, pending_move.font_state)
+            self._post_process_text_operation(
+                pending_move.str_widths,
+                pending_move.font_state,
+                *self._measure_until_gap(chain(operands[:1], following)),
+            )
         self._handle_tj_operation(operands)
         self._post_process_text_operation(0.0)
 
@@ -211,7 +246,13 @@ class TextExtraction:
             self._actual_str_size["str_height"],
         )
 
-    def _post_process_text_operation(self, str_widths: float, font_state: _FontState | None = None) -> None:
+    def _post_process_text_operation(
+        self,
+        str_widths: float,
+        font_state: _FontState | None = None,
+        shown_width: float = 0.0,
+        shown_length: int = 0,
+    ) -> None:
         """Handle common post-processing for text positioning operations."""
         text_was_empty = self.text == ""
         if font_state is None:
@@ -231,6 +272,9 @@ class TextExtraction:
                 self.compute_str_widths(font_state.synthetic_space_threshold * font_state.font_size),
                 font_state.str_height,
                 self._line_span,
+                shown_width,
+                self.compute_str_widths(self._last_width),
+                shown_length,
             )
             if text_was_empty or self.text == "":
                 self.memo_cm = self.state.cm_matrix.copy()
@@ -279,6 +323,9 @@ class TextExtraction:
                 visitor_text,
             )
             self.output += completed
+        self._last_width = font.get_advance(
+            text_operands[-1:], font_size=font_size, horizontal_scaling=self.state.horizontal_scaling
+        )
         actual_str_size["str_widths"] += advance
         actual_str_size["str_height"] = font_size
         return text, rtl_dir, actual_str_size
