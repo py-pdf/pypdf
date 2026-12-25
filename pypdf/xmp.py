@@ -702,14 +702,28 @@ class XmpInformation(PdfObject):
         if ns_cache and name in ns_cache:
             del ns_cache[name]
 
+    @staticmethod
+    def _remove_direct_child_elements(
+        desc: XmlElement, namespace: str, name: str
+    ) -> None:
+        """Remove existing values stored as direct children of ``desc``.
+
+        ``getElementsByTagNameNS`` also finds same-named elements nested
+        inside structure values (for example a ``dc:title`` inside
+        ``xmpMM:DerivedFrom``). Those are fields of the structure, not the
+        top-level property being set, so they must be left alone; passing
+        them to ``desc.removeChild`` would raise ``NotFoundErr``.
+        """
+        for elem in list(desc.getElementsByTagNameNS(namespace, name)):
+            if elem.parentNode is desc:
+                desc.removeChild(elem)
+
     def _set_single_value(self, namespace: str, name: str, value: str | None) -> None:
         """Set or remove a single metadata value."""
         self._clear_cache_entry(namespace, name)
         desc = self._get_or_create_description()
 
-        existing_elements = list(desc.getElementsByTagNameNS(namespace, name))
-        for elem in existing_elements:
-            desc.removeChild(elem)
+        self._remove_direct_child_elements(desc, namespace, name)
 
         if existing_attr := desc.getAttributeNodeNS(namespace, name):
             desc.removeAttributeNode(existing_attr)
@@ -731,9 +745,7 @@ class XmpInformation(PdfObject):
         self._clear_cache_entry(namespace, name)
         desc = self._get_or_create_description()
 
-        existing_elements = list(desc.getElementsByTagNameNS(namespace, name))
-        for elem in existing_elements:
-            desc.removeChild(elem)
+        self._remove_direct_child_elements(desc, namespace, name)
 
         if values:
             doc = self.rdf_root.ownerDocument
@@ -759,9 +771,7 @@ class XmpInformation(PdfObject):
         self._clear_cache_entry(namespace, name)
         desc = self._get_or_create_description()
 
-        existing_elements = list(desc.getElementsByTagNameNS(namespace, name))
-        for elem in existing_elements:
-            desc.removeChild(elem)
+        self._remove_direct_child_elements(desc, namespace, name)
 
         if values:
             doc = self.rdf_root.ownerDocument
@@ -787,9 +797,7 @@ class XmpInformation(PdfObject):
         self._clear_cache_entry(namespace, name)
         desc = self._get_or_create_description()
 
-        existing_elements = list(desc.getElementsByTagNameNS(namespace, name))
-        for elem in existing_elements:
-            desc.removeChild(elem)
+        self._remove_direct_child_elements(desc, namespace, name)
 
         if values:
             doc = self.rdf_root.ownerDocument
