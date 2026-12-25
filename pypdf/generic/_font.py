@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import codecs
 import math
+import re
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -13,6 +14,7 @@ from pypdf.generic import (
     FloatObject,
     IndirectObject,
     NameObject,
+    NullObject,
     NumberObject,
     PdfObject,
     StreamObject,
@@ -62,6 +64,21 @@ OS2_SFAMILYSCLASS_SYMBOLIC = 12
 
 # Groups of CMap mappings cannot exceed 100 entries (Adobe CMap and CIDFont Files Specification 1.0, p. 49).
 CMAP_MAX_ENTRIES_PER_GROUP = 100
+
+# The predefined CMaps that read Unicode text, and the CID they give the space. The CIDs of the
+# other ASCII characters follow in code order in all four character collections.
+# (ISO 32000-2:2020, Table 116)
+UNICODE_CMAP_PATTERN = re.compile(
+    r"/Uni(?:(?:GB|CNS|JIS|KS)-(?:UCS2|UTF16)|JIS-UCS2-HW|JIS2004-UTF16)-[HV]"
+)
+PROPORTIONAL_SPACE_CID = 1
+HALF_WIDTH_SPACE_CID = 231
+# The ASCII characters that the CMaps for Japanese do not map in code order.
+JAPANESE_CIDS = {
+    "UCS2": {"\\": 97},
+    "UCS2-HW": {"\\": 8719},
+    "UTF16": {"\\": 97, "|": 99, "~": 100},
+}
 
 
 @dataclass(frozen=True)
@@ -293,6 +310,30 @@ class Font:
                     source=__name__,
                     w_entry=w_entry,
                 )
+
+    @staticmethod
+    def _key_cid_widths_by_character(cid_widths: dict[str, float], cmap_name: str) -> dict[str, float]:
+        """
+        Key the /W widths of a font with a predefined Unicode CMap by character instead of by CID.
+
+        The character codes of such a font are Unicode, and only its CMap tells the CIDs. pypdf does
+        not have these CMaps, but the CIDs of the ASCII characters are known. The other characters
+        are left out and get the default width, which is that of the ideographs.
+
+        Args:
+            cid_widths: The widths, keyed by chr(CID).
+            cmap_name: The /Encoding of the font, which matches UNICODE_CMAP_PATTERN.
+
+        Returns:
+            The widths, keyed by character.
+
+        """
+        _, encoding_form, *half_width = cmap_name.split("-")[:-1]
+        first_cid = HALF_WIDTH_SPACE_CID if half_width else PROPORTIONAL_SPACE_CID
+        cids = {chr(code): first_cid + code - 0x20 for code in range(0x20, 0x7F)}
+        if cmap_name.startswith("/UniJIS"):
+            cids.update(JAPANESE_CIDS["-".join([encoding_form, *half_width])])
+        return {character: cid_widths[chr(cid)] for character, cid in cids.items() if chr(cid) in cid_widths}
 
     @staticmethod
     def _get_space_char(
@@ -539,6 +580,12 @@ class Font:
             encoding, character_map = get_encoding(pdf_font_dict, sub_type, font_descriptor)
 
         space_char = cls._get_space_char(encoding, character_map)
+        cmap_name = pdf_font_dict.get("/Encoding", NullObject()).get_object()
+        if sub_type == "Type0" and isinstance(cmap_name, str) and UNICODE_CMAP_PATTERN.fullmatch(cmap_name):
+            character_widths = cls._key_cid_widths_by_character(character_widths, cmap_name)
+            space_char = " "
+            # The default value of /DW (ISO 32000-2:2020, Table 115)
+            font_resource_default_width = font_resource_default_width or 1000
         # Set a default width
         cls._add_default_width(character_widths, font_descriptor.flags, space_char)
         space_width = cls._add_space_width(character_widths, font_descriptor.flags, space_char)
