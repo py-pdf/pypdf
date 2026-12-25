@@ -157,10 +157,14 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
     if orientation in (0, 180):
         moved_height: float = delta_y
         moved_width: float = delta_x
+        advance = m[0]
     elif orientation in (90, 270):
         moved_height = delta_x
         moved_width = delta_y
-    if orientation in (180, 270):  # Text upside down or running down the page moves the other way.
+        advance = m[1]
+    # The matrix advances text in the direction (a, b). The orientation alone does not tell whether
+    # that is to the left or to the right, as text can be mirrored too.
+    if advance < 0:
         moved_width = -moved_width
     # Keep track of the baseline range of the current extracted line. A centered
     # row label can fall between the two baselines of a wrapped cell (#4130), so

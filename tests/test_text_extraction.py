@@ -692,6 +692,40 @@ def test_text_shown_left_of_the_previous_text(content_stream: bytes, expected: s
     assert page.extract_text() == expected
 
 
+@pytest.mark.parametrize(
+    "matrix",
+    [
+        pytest.param(b"1 0 0 1", id="upright"),
+        pytest.param(b"0 1 -1 0", id="upwards"),
+        pytest.param(b"-1 0 0 -1", id="upside-down"),
+        pytest.param(b"0 -1 1 0", id="downwards"),
+        # Mirrored across the baseline: the text still runs to the right, up, to the left and down
+        pytest.param(b"1 0 0 -1", id="upright-mirrored"),
+        pytest.param(b"0 1 1 0", id="upwards-mirrored"),
+        pytest.param(b"-1 0 0 1", id="upside-down-mirrored"),
+        pytest.param(b"0 -1 -1 0", id="downwards-mirrored"),
+        pytest.param(b"2.5 0 0 -2.5", id="scaled-mirrored"),
+        # Italic and slightly turned text
+        pytest.param(b"1 0 .3 -1", id="italic-mirrored"),
+        pytest.param(b".9998 .02 .02 -.9998", id="slightly-turned-mirrored"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("content_stream", "expected"),
+    [
+        # "on" and "ab" are 13.34 wide
+        pytest.param(b"(on) Tj 13.34 0 Td (e) Tj", "one", id="same-word"),
+        pytest.param(b"(ab) Tj 17 0 Td (cd) Tj", "ab cd", id="word-gap"),
+        pytest.param(b"(cd) Tj -17 0 Td (ab) Tj", "cd ab", id="shown-before"),
+    ],
+)
+def test_word_gap_in_turned_and_mirrored_text(matrix: bytes, content_stream: bytes, expected: str) -> None:
+    """A word gap is measured in the direction in which the text runs, mirrored or not."""
+    content = b"BT /F1 12 Tf " + matrix + b" 300 400 Tm " + content_stream + b" ET"
+    page = PdfReader(_page_with_helvetica(content)).pages[0]
+    assert page.extract_text() == expected
+
+
 def test_right_to_left_text_shown_left_of_the_previous_text() -> None:
     """In a right-to-left script, text shown before the previous text continues it."""
     # "ab" is 13.34 wide and "cd" 12.67
