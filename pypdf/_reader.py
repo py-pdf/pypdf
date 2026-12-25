@@ -186,7 +186,7 @@ class PdfReader(PdfDocCommon):
             )
         self._stream_opened = False
         if isinstance(stream, (str, Path)):
-            with open(stream, "rb") as fh:
+            with open(stream, "rb") as fh:  # noqa: PTH123 - PdfReader owns and closes this stream
                 stream = BytesIO(fh.read())
             self._stream_opened = True
         self.read(stream)
