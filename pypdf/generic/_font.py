@@ -14,6 +14,7 @@ from pypdf.generic import (
     FloatObject,
     IndirectObject,
     NameObject,
+    NullObject,
     NumberObject,
     PdfObject,
     StreamObject,
@@ -67,7 +68,9 @@ CMAP_MAX_ENTRIES_PER_GROUP = 100
 # The predefined CMaps that read Unicode text, and the CID they give the space. The CIDs of the
 # other ASCII characters follow in code order in all four character collections.
 # (ISO 32000-2:2020, Table 116)
-UNICODE_CMAP_PATTERN = re.compile(r"/Uni(?:GB|CNS|JIS|JIS2004|KS)-(?:UCS2|UTF16)(-HW)?-[HV]")
+UNICODE_CMAP_PATTERN = re.compile(
+    r"/Uni(?:(?:GB|CNS|JIS|KS)-(?:UCS2|UTF16)|JIS-UCS2-HW|JIS2004-UTF16)-[HV]"
+)
 PROPORTIONAL_SPACE_CID = 1
 HALF_WIDTH_SPACE_CID = 231
 # The ASCII characters that the CMaps for Japanese do not map in code order.
@@ -577,7 +580,7 @@ class Font:
             encoding, character_map = get_encoding(pdf_font_dict, sub_type, font_descriptor)
 
         space_char = cls._get_space_char(encoding, character_map)
-        cmap_name = pdf_font_dict.get("/Encoding")
+        cmap_name = pdf_font_dict.get("/Encoding", NullObject()).get_object()
         if sub_type == "Type0" and isinstance(cmap_name, str) and UNICODE_CMAP_PATTERN.fullmatch(cmap_name):
             character_widths = cls._key_cid_widths_by_character(character_widths, cmap_name)
             space_char = " "

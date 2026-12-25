@@ -925,10 +925,21 @@ def test_font__unicode_cmap_without_default_width() -> None:
     assert font.get_text_width("\u4e2d ") == 1250
 
 
-def test_extract_text__cells_in_a_font_with_a_unicode_cmap() -> None:
+def test_font__half_width_utf16_is_not_a_predefined_cmap() -> None:
+    """Only UniJIS-UCS2 has half-width variants, so the widths stay as they are for other names."""
+    widths = ArrayObject([NumberObject(231), ArrayObject([NumberObject(500)])])
+
+    font = _get_unicode_cmap_font("/UniJIS-UTF16-HW-H", widths)
+
+    assert font.character_widths[chr(231)] == 500
+
+
+@pytest.mark.parametrize("indirect_encoding", [False, True])
+def test_extract_text__cells_in_a_font_with_a_unicode_cmap(indirect_encoding: bool) -> None:
     """Cells of a table row are separated by a space (#4720)."""
     writer = PdfWriter()
     page = writer.add_blank_page(width=300, height=100)
+    encoding = NameObject("/UniJIS-UCS2-H")
     descendant_font = DictionaryObject({
         NameObject("/Type"): NameObject("/Font"),
         NameObject("/Subtype"): NameObject("/CIDFontType0"),
@@ -947,7 +958,7 @@ def test_extract_text__cells_in_a_font_with_a_unicode_cmap() -> None:
                 NameObject("/Type"): NameObject("/Font"),
                 NameObject("/Subtype"): NameObject("/Type0"),
                 NameObject("/BaseFont"): NameObject("/HeiseiMin-W3-UniJIS-UCS2-H"),
-                NameObject("/Encoding"): NameObject("/UniJIS-UCS2-H"),
+                NameObject("/Encoding"): writer._add_object(encoding) if indirect_encoding else encoding,
                 NameObject("/DescendantFonts"): ArrayObject([descendant_font]),
             })
         })
