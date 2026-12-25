@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 from typing import Any
 
+from ..constants import TypFitArguments
 from ._base import is_null_or_none
 
 
@@ -41,7 +42,7 @@ class Fit:
             The created fit object.
 
         """
-        return Fit(fit_type="/XYZ", fit_args=(left, top, zoom))
+        return Fit(fit_type=TypFitArguments.XYZ, fit_args=(left, top, zoom))
 
     @classmethod
     def fit(cls) -> "Fit":
@@ -54,7 +55,7 @@ class Fit:
         different, use the smaller of the two, centering the page within the
         window in the other dimension.
         """
-        return Fit(fit_type="/Fit")
+        return Fit(fit_type=TypFitArguments.FIT)
 
     @classmethod
     def fit_horizontally(cls, top: float | None = None) -> "Fit":
@@ -74,11 +75,11 @@ class Fit:
             The created fit object.
 
         """
-        return Fit(fit_type="/FitH", fit_args=(top,))
+        return Fit(fit_type=TypFitArguments.FIT_H, fit_args=(top,))
 
     @classmethod
     def fit_vertically(cls, left: float | None = None) -> "Fit":
-        return Fit(fit_type="/FitV", fit_args=(left,))
+        return Fit(fit_type=TypFitArguments.FIT_V, fit_args=(left,))
 
     @classmethod
     def fit_rectangle(
@@ -111,7 +112,7 @@ class Fit:
             The created fit object.
 
         """
-        return Fit(fit_type="/FitR", fit_args=(left, bottom, right, top))
+        return Fit(fit_type=TypFitArguments.FIT_R, fit_args=(left, bottom, right, top))
 
     @classmethod
     def fit_box(cls) -> "Fit":
@@ -124,7 +125,7 @@ class Fit:
         different, use the smaller of the two, centering the bounding box
         within the window in the other dimension.
         """
-        return Fit(fit_type="/FitB")
+        return Fit(fit_type=TypFitArguments.FIT_B)
 
     @classmethod
     def fit_box_horizontally(cls, top: float | None = None) -> "Fit":
@@ -144,7 +145,7 @@ class Fit:
             The created fit object.
 
         """
-        return Fit(fit_type="/FitBH", fit_args=(top,))
+        return Fit(fit_type=TypFitArguments.FIT_BH, fit_args=(top,))
 
     @classmethod
     def fit_box_vertically(cls, left: float | None = None) -> "Fit":
@@ -164,7 +165,7 @@ class Fit:
             The created fit object.
 
         """
-        return Fit(fit_type="/FitBV", fit_args=(left,))
+        return Fit(fit_type=TypFitArguments.FIT_BV, fit_args=(left,))
 
     def __str__(self) -> str:
         if not self.fit_args:
