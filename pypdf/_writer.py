@@ -1646,7 +1646,12 @@ class PdfWriter(PdfDocCommon):
             stream = FileIO(stream, "wb")
             my_file = True
 
-        self.write_stream(stream)
+        try:
+            self.write_stream(stream)
+        except BaseException:
+            if my_file:
+                stream.close()
+            raise
 
         if my_file:
             stream.close()

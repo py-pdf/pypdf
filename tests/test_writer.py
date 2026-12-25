@@ -1,11 +1,13 @@
 """Test the pypdf._writer module."""
 
+import gc
 import re
 import shutil
 import subprocess
+import warnings
 import zlib
 from collections.abc import Callable
-from io import BytesIO
+from io import BytesIO, FileIO
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any, cast
@@ -5976,3 +5978,33 @@ def test_clone_from_reader__with_indirect_trailer_size() -> None:
     reader = PdfReader(RESOURCE_ROOT / "toy.pdf")
     reader.trailer[NameObject("/Size")] = IndirectObject(1, 0, reader)
     assert _clone_and_count_pages(reader) == 1
+
+
+def test_write_closes_opened_file_on_write_stream_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """PdfWriter.write closes internally opened FileIO handles when write_stream raises."""
+    output_path = tmp_path / "failed.pdf"
+    opened_streams: list[FileIO] = []
+    real_file_io = FileIO
+
+    def tracking_file_io(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> FileIO:
+        stream = real_file_io(file, mode, *args, **kwargs)
+        opened_streams.append(stream)
+        return stream
+
+    monkeypatch.setattr("pypdf._writer.FileIO", tracking_file_io)
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+
+    def fail_write_stream(_stream: Any) -> None:
+        raise RuntimeError("write failed")
+
+    monkeypatch.setattr(writer, "write_stream", fail_write_stream)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ResourceWarning)
+        with pytest.raises(RuntimeError, match="write failed"):
+            writer.write(output_path)
+        assert len(opened_streams) == 1
+        assert opened_streams[0].closed is True
+        opened_streams.clear()
+        gc.collect()
