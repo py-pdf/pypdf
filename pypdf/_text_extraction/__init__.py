@@ -154,29 +154,27 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
 
     if orientation not in orientations:
         raise OrientationNotFoundError
-    if orientation in (0, 180):
-        moved_height: float = delta_y
-        moved_width: float = delta_x
-        advance = m[0]
-    elif orientation in (90, 270):
-        moved_height = delta_x
-        moved_width = delta_y
-        advance = m[1]
-    # The matrix advances text in the direction (a, b). The orientation alone does not tell whether
-    # that is to the left or to the right, as text can be mirrored too.
-    if advance < 0:
-        moved_width = -moved_width
+    # Measure along and across the direction (a, b) in which the matrix advances the text, so that
+    # turned, slanted and mirrored text is read like upright text.
+    angle = math.atan2(m[1], m[0])
+    along_x, along_y = math.cos(angle), math.sin(angle)
+    moved_width = delta_x * along_x + delta_y * along_y
+    moved_height = delta_y * along_x - delta_x * along_y
     # Keep track of the baseline range of the current extracted line. A centered
     # row label can fall between the two baselines of a wrapped cell (#4130), so
     # comparing only with the immediately preceding fragment can incorrectly
     # insert a line break. Use the established baseline range for that case.
-    axis_index = 5 if orientation in (0, 180) else 4
-    axis = m[axis_index]
+    # Lines at the same angle share a range, as does the same line read in the opposite direction.
+    degrees = round(math.degrees(angle)) % 360
+    axis_index = degrees % 180
+    axis = m[5] * along_x - m[4] * along_y
+    if degrees >= 180:
+        axis = -axis
     if line_span is None or line_span[0] != axis_index:
         distance = abs(moved_height)
     else:
         lower, upper = line_span[1], line_span[2]
-        distance = 0.0 if lower <= axis <= upper else min(abs(axis - lower), abs(axis - upper))
+        distance = 0.0 if lower <= axis <= upper else min(abs(axis - lower), abs(axis - upper), abs(moved_height))
     # The last character of output + text, without copying both strings.
     last = (text or output)[-1:]
     threshold = 0.8 * min(str_height * scale_prev_y, font_size * scale_y)

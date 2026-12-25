@@ -708,6 +708,15 @@ def test_text_shown_left_of_the_previous_text(content_stream: bytes, expected: s
         # Italic and slightly turned text
         pytest.param(b"1 0 .3 -1", id="italic-mirrored"),
         pytest.param(b".9998 .02 .02 -.9998", id="slightly-turned-mirrored"),
+        # Text at an angle, as on drawings and maps
+        pytest.param(b".866 .5 -.5 .866", id="slanted-30"),
+        pytest.param(b".707 .707 -.707 .707", id="slanted-45"),
+        pytest.param(b"-.5 .866 -.866 -.5", id="slanted-120"),
+        pytest.param(b"-.866 -.5 .5 -.866", id="slanted-210"),
+        pytest.param(b".5 -.866 .866 .5", id="slanted-300"),
+        pytest.param(b".866 .5 .5 -.866", id="slanted-30-mirrored"),
+        pytest.param(b"-.707 .707 .707 .707", id="slanted-135-mirrored"),
+        pytest.param(b"0 1 -1 .34", id="italic-upwards"),
     ],
 )
 @pytest.mark.parametrize(
@@ -717,6 +726,7 @@ def test_text_shown_left_of_the_previous_text(content_stream: bytes, expected: s
         pytest.param(b"(on) Tj 13.34 0 Td (e) Tj", "one", id="same-word"),
         pytest.param(b"(ab) Tj 17 0 Td (cd) Tj", "ab cd", id="word-gap"),
         pytest.param(b"(cd) Tj -17 0 Td (ab) Tj", "cd ab", id="shown-before"),
+        pytest.param(b"(ab) Tj 0 -14 Td (cd) Tj", "ab\ncd", id="next-line"),
     ],
 )
 def test_word_gap_in_turned_and_mirrored_text(matrix: bytes, content_stream: bytes, expected: str) -> None:
