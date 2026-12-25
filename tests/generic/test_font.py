@@ -868,3 +868,100 @@ def test_font_get_advance(encoding: str | dict[int, str], data: bytes, expected:
     )
 
     assert advance == expected
+
+
+def _get_unicode_cmap_font(cmap_name: str, widths: ArrayObject, default_width: int | None = 1000) -> Font:
+    """Get a font that is not embedded and has a predefined CMap that reads Unicode text."""
+    descendant_font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/CIDFontType0"),
+        NameObject("/BaseFont"): NameObject("/HeiseiMin-W3"),
+        NameObject("/W"): widths,
+    })
+    if default_width is not None:
+        descendant_font[NameObject("/DW")] = NumberObject(default_width)
+    return Font.from_font_resource(DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type0"),
+        NameObject("/BaseFont"): NameObject("/HeiseiMin-W3"),
+        NameObject("/Encoding"): NameObject(cmap_name),
+        NameObject("/DescendantFonts"): ArrayObject([descendant_font]),
+    }))
+
+
+@pytest.mark.parametrize(
+    ("cmap_name", "cids"),
+    [
+        pytest.param("/UniGB-UCS2-H", {" ": 1, "0": 17, "\\": 61, "~": 95}, id="simplified-chinese"),
+        pytest.param("/UniCNS-UTF16-H", {" ": 1, "0": 17, "\\": 61, "~": 95}, id="traditional-chinese"),
+        pytest.param("/UniKS-UCS2-V", {" ": 1, "0": 17, "\\": 61, "~": 95}, id="korean"),
+        pytest.param("/UniJIS-UCS2-H", {" ": 1, "0": 17, "\\": 97, "~": 95}, id="japanese-ucs2"),
+        pytest.param("/UniJIS-UTF16-H", {" ": 1, "0": 17, "\\": 97, "~": 100}, id="japanese-utf16"),
+        pytest.param("/UniJIS2004-UTF16-H", {" ": 1, "0": 17, "|": 99, "~": 100}, id="japanese-2004"),
+        pytest.param("/UniJIS-UCS2-HW-H", {" ": 231, "0": 247, "\\": 8719, "~": 325}, id="japanese-half-width"),
+    ],
+)
+def test_font__unicode_cmap_widths(cmap_name: str, cids: dict[str, int]) -> None:
+    """The /W widths, which are keyed by CID, apply to the characters that the CMap maps to the CIDs."""
+    widths = ArrayObject()
+    for cid in cids.values():
+        widths.extend([NumberObject(cid), ArrayObject([NumberObject(200 + cid % 100)])])
+
+    font = _get_unicode_cmap_font(cmap_name, widths)
+
+    assert font.character_widths == {
+        "default": 1000, **{character: 200 + cid % 100 for character, cid in cids.items()}
+    }
+    assert font.space_char == " "
+    assert font.space_width == 200 + cids[" "] % 100
+
+
+def test_font__unicode_cmap_without_default_width() -> None:
+    """The default value of /DW is 1000 (ISO 32000-2:2020, Table 115)."""
+    widths = ArrayObject([NumberObject(1), ArrayObject([NumberObject(250)])])
+
+    font = _get_unicode_cmap_font("/UniJIS-UCS2-H", widths, default_width=None)
+
+    assert font.get_text_width("\u4e2d ") == 1250
+
+
+def test_extract_text__cells_in_a_font_with_a_unicode_cmap() -> None:
+    """Cells of a table row are separated by a space (#4720)."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=300, height=100)
+    descendant_font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/CIDFontType0"),
+        NameObject("/BaseFont"): NameObject("/HeiseiMin-W3"),
+        NameObject("/DW"): NumberObject(1000),
+        # The space, the comma and the digits.
+        NameObject("/W"): ArrayObject([
+            NumberObject(1), ArrayObject([NumberObject(250)]),
+            NumberObject(13), ArrayObject([NumberObject(250)]),
+            NumberObject(17), NumberObject(26), NumberObject(500),
+        ]),
+    })
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({
+            NameObject("/F1"): DictionaryObject({
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type0"),
+                NameObject("/BaseFont"): NameObject("/HeiseiMin-W3-UniJIS-UCS2-H"),
+                NameObject("/Encoding"): NameObject("/UniJIS-UCS2-H"),
+                NameObject("/DescendantFonts"): ArrayObject([descendant_font]),
+            })
+        })
+    })
+    content = StreamObject()
+    cells = [("8,800", 100), ("11,000", 136), ("1", 176)]
+    content.set_data(b"".join(
+        b"BT /F1 10 Tf %d 50 Td <%s> Tj ET\n" % (x, text.encode("utf-16-be").hex().encode()) for text, x in cells
+    ))
+    page[NameObject("/Contents")] = content
+    stream = BytesIO()
+    writer.write(stream)
+
+    page = PdfReader(stream).pages[0]
+
+    assert page.extract_text() == "8,800 11,000 1"
+    assert page.extract_text(extraction_mode="layout").split() == ["8,800", "11,000", "1"]
