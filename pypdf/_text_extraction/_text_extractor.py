@@ -29,21 +29,20 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, NamedTuple
+from typing import Any
 
 from ..generic import DictionaryObject, TextStringObject
 from ..generic._font import Font
-from . import OrientationNotFoundError, crlf_space_check, get_display_str, measure_shown_string, mult, orient
+from . import (
+    OrientationNotFoundError,
+    _FontState,
+    crlf_space_check,
+    get_display_str,
+    measure_shown_string,
+    mult,
+    orient,
+)
 from ._interpreter import TextState
-
-
-class _FontState(NamedTuple):
-    """Font values the line and word-gap checks use for the text shown before a move."""
-
-    font_resource: DictionaryObject | None
-    font_size: float
-    synthetic_space_threshold: float
-    str_height: float
 
 
 @dataclass
@@ -172,7 +171,10 @@ class TextExtraction:
         if self._pending_move is not None:
             pending_move = self._pending_move
             self._pending_move = None
-            self._post_process_text_operation(pending_move.str_widths, pending_move.font_state)
+            self._post_process_text_operation(
+                pending_move.str_widths,
+                pending_move.font_state._replace(next_font_size=self.state.font_size),
+            )
         self._handle_tj_operation(operands)
         self._post_process_text_operation(0.0)
 
@@ -222,14 +224,12 @@ class TextExtraction:
                 (self.cm_prev, self.tm_prev),
                 (self.state.cm_matrix, self.state.tm_matrix),
                 (self.memo_cm, self.memo_tm),
-                font_state.font_resource,
+                font_state,
                 self.orientations,
                 self.output,
-                font_state.font_size,
                 self.visitor_text,
                 str_widths,
                 self.compute_str_widths(font_state.synthetic_space_threshold * font_state.font_size),
-                font_state.str_height,
                 self._line_span,
             )
             if text_was_empty or self.text == "":
