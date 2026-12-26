@@ -85,3 +85,93 @@ defines six log levels:
 * INFO
 * DEBUG
 * NOTSET
+
+### Changing the level of log messages temporarily
+
+Setting a logger's level filters messages; it does not change a warning into
+an informational message. The internal `logger_warning` helper is intended for
+pypdf's own implementation and tests. Applications should configure Python's
+logging system rather than patching that helper.
+
+Starting with Python 3.12, a filter on a logging handler can return a replacement
+[`LogRecord`](https://docs.python.org/3/library/logging.html#logrecord-objects).
+For example, the following context manager lets a particular handler treat
+pypdf's warning log records as informational messages, without changing the
+record seen by other handlers. Exceptions and warnings from the `warnings`
+module are unaffected.
+
+```{testcode} log-level
+:skipif: __import__("sys").version_info < (3, 12)
+
+import logging
+from contextlib import contextmanager
+from copy import copy
+
+
+@contextmanager
+def pypdf_warnings_as_info(handler):
+    def lower_level(record):
+        if (
+            (record.name == "pypdf" or record.name.startswith("pypdf."))
+            and record.levelno == logging.WARNING
+        ):
+            record = copy(record)
+            record.levelno = logging.INFO
+            record.levelname = logging.getLevelName(logging.INFO)
+        return record
+
+    handler.addFilter(lower_level)
+    try:
+        yield
+    finally:
+        handler.removeFilter(lower_level)
+```
+
+Use the handler that already receives the application's pypdf log messages.
+Make sure the logger and handler are configured to receive the relevant records.
+Logging configuration is shared between threads, so the filter applies to all
+matching records reaching that handler while the context manager is active.
+
+Here is a self-contained example. We create a PDF in memory with a deliberately
+invalid header to trigger a warning during reading. The same warning is logged
+at its normal level once the context has ended.
+
+```{testcode} log-level
+:skipif: __import__("sys").version_info < (3, 12)
+
+from io import BytesIO, StringIO
+from pypdf import PdfReader, PdfWriter
+
+pdf = BytesIO()
+writer = PdfWriter()
+writer.add_blank_page(width=100, height=100)
+writer.write(pdf)
+data = b"!" + pdf.getvalue()[1:]
+
+output = StringIO()
+handler = logging.StreamHandler(output)
+handler.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+logger = logging.getLogger("pypdf")
+old_level = logger.level
+old_propagate = logger.propagate
+logger.setLevel(logging.INFO)
+logger.propagate = False
+logger.addHandler(handler)
+try:
+    with pypdf_warnings_as_info(handler):
+        PdfReader(BytesIO(data), strict=False)
+    PdfReader(BytesIO(data), strict=False)
+finally:
+    logger.removeHandler(handler)
+    logger.setLevel(old_level)
+    logger.propagate = old_propagate
+
+print(output.getvalue(), end="")
+```
+
+```{testoutput} log-level
+:skipif: __import__("sys").version_info < (3, 12)
+
+INFO: invalid pdf header: b'!PDF-'
+WARNING: invalid pdf header: b'!PDF-'
+```
