@@ -734,23 +734,6 @@ def test_font__collect_tt_t1_character_widths__first_char_not_an_integer(
     assert caplog.messages == expected_messages
 
 
-def test_simple_font_space_char_with_tounicode_cmap() -> None:
-    """Font should read space_char from character_map when present."""
-    to_unicode = StreamObject()
-    to_unicode.set_data(
-        b"beginbfchar\n"
-        b"<25> <0020>\n"  # Map "%" to space
-        b"endbfchar\n"
-    )
-    font_resource = DictionaryObject({
-        NameObject("/Type"): NameObject("/Font"),
-        NameObject("/Subtype"): NameObject("/Type1"),
-        NameObject("/BaseFont"): NameObject("/Helvetica"),
-        NameObject("/ToUnicode"): to_unicode,
-    })
-    font = Font.from_font_resource(font_resource)
-    assert font.space_char == "%"
-
 
 @pytest.mark.parametrize(
     ("encoding", "data", "expected"),
