@@ -315,8 +315,14 @@ class Font:
 
         if isinstance(encoding, dict):
             for char_code, char_str in encoding.items():
-                if char_str == space_char:
-                    return chr(char_code)
+                if char_str != space_char:
+                    continue
+
+                code_char = chr(char_code)
+                # ToUnicode takes precedence over Encoding during text
+                # extraction. Skip codes that map to a non-space character.
+                if code_char not in character_map:
+                    return code_char
 
         return ""
 

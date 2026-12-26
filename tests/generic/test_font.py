@@ -734,13 +734,29 @@ def test_font__collect_tt_t1_character_widths__first_char_not_an_integer(
     assert caplog.messages == expected_messages
 
 
-def test_simple_font_space_char_with_tounicode_cmap() -> None:
-    """Font should read space_char from character_map when present."""
+@pytest.mark.parametrize(
+    ("mapping", "expected"),
+    [
+        pytest.param(
+            b"<25> <0020>\n",
+            "%",
+            id="explicit-tounicode-space",
+        ),
+        pytest.param(
+            b"<20> <0058>\n",
+            "",
+            id="conflicting-tounicode-space",
+        ),
+    ],
+)
+def test_simple_font_space_char_with_tounicode_cmap(
+    mapping: bytes,
+    expected: str,
+) -> None:
+    """Font should respect ToUnicode when selecting the space character."""
     to_unicode = StreamObject()
     to_unicode.set_data(
-        b"beginbfchar\n"
-        b"<25> <0020>\n"  # Map "%" to space
-        b"endbfchar\n"
+        b"beginbfchar\n" + mapping + b"endbfchar\n"
     )
     font_resource = DictionaryObject({
         NameObject("/Type"): NameObject("/Font"),
@@ -749,7 +765,7 @@ def test_simple_font_space_char_with_tounicode_cmap() -> None:
         NameObject("/ToUnicode"): to_unicode,
     })
     font = Font.from_font_resource(font_resource)
-    assert font.space_char == "%"
+    assert font.space_char == expected
 
 
 @pytest.mark.parametrize(
@@ -868,3 +884,53 @@ def test_font_get_advance(encoding: str | dict[int, str], data: bytes, expected:
     )
 
     assert advance == expected
+
+
+@pytest.mark.parametrize(
+    ("encoding", "character_map", "expected"),
+    [
+        pytest.param(
+            {32: " ", 65: "A"},
+            {"%": " "},
+            "%",
+            id="explicit-tounicode-space",
+        ),
+        pytest.param(
+            {32: " ", 65: "A"},
+            {},
+            " ",
+            id="valid-encoding-space",
+        ),
+        pytest.param(
+            {32: " ", 65: "A"},
+            {" ": "X"},
+            "",
+            id="code-20-conflicts-with-tounicode",
+        ),
+        pytest.param(
+            {32: " ", 128: " ", 65: "A"},
+            {" ": "X"},
+            "\x80",
+            id="later-encoding-space-is-valid",
+        ),
+        pytest.param(
+            {65: "A"},
+            {},
+            "",
+            id="no-space-candidate-returns-empty",
+        ),
+        pytest.param(
+            "utf-16-be",
+            {"\x00 ": " "},
+            "\x00 ",
+            id="composite-tounicode-space",
+        ),
+    ],
+)
+def test_font__get_space_char(
+    encoding: str | dict[int, str],
+    character_map: dict[str, str],
+    expected: str,
+) -> None:
+    """The space character is selected from valid font mappings."""
+    assert Font._get_space_char(encoding, character_map) == expected
