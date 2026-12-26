@@ -198,7 +198,14 @@ def crlf_space_check(
         and 0 < font_state.next_font_size < font_state.font_size
         and downward_move_span >= font_state.next_font_size
     ):
-        threshold_font_size = font_state.next_font_size
+        advance = (
+            (delta_x * m_prev[0] + delta_y * m_prev[1]) / scale_prev_x
+            if scale_prev_x > 0
+            else 0.0
+        )
+        # A subscript can drop by its font size but still continue the text.
+        if abs(advance - str_widths * scale_prev_x) > spacewidth * scale_prev_x:
+            threshold_font_size = font_state.next_font_size
     threshold = 0.8 * min(font_state.str_height * scale_prev_y, threshold_font_size * scale_y)
     if distance > threshold:
         if last not in ("", "\n"):

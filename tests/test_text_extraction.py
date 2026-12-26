@@ -1678,6 +1678,26 @@ def _page_with_helvetica(content_stream: bytes) -> BytesIO:
     return buffer
 
 
+@pytest.mark.parametrize(
+    "subscript",
+    [
+        pytest.param(b"1 0 0 1 68 694 Tm /F1 6 Tf (an) Tj ET", id="font-size-6"),
+        pytest.param(b"6 0 0 6 68 694 Tm /F1 1 Tf (an) Tj ET", id="scaled-font-size-1"),
+    ],
+)
+def test_subscript_lowered_by_its_font_size_stays_on_the_line(subscript: bytes) -> None:
+    stream = b"BT /F1 12 Tf 1 0 0 1 60 700 Tm (A) Tj " + subscript
+    assert PdfReader(_page_with_helvetica(stream)).pages[0].extract_text() == "Aan"
+
+
+def test_smaller_text_lowered_by_its_font_size_starts_a_new_line() -> None:
+    stream = (
+        b"BT /F1 8 Tf 1 0 0 1 60 700 Tm (v=o) Tj "
+        b"1 0 0 1 60 694 Tm /F1 6 Tf (V,=0) Tj ET"
+    )
+    assert PdfReader(_page_with_helvetica(stream)).pages[0].extract_text() == "v=o\nV,=0"
+
+
 def _page_with_cid_font(text: str, content_stream: bytes | None = None) -> BytesIO:
     """
     Build a single page showing `text` through a Type0/Identity-H font.
