@@ -125,6 +125,12 @@ def test_boolean_eq():
     assert hash1 != hash(boolobj)
 
 
+def test_boolean_object_bool():
+    assert bool(BooleanObject(True)) is True
+    assert bool(BooleanObject(False)) is False
+    assert bool(BooleanObject(None)) is False
+
+
 def test_boolean_object_exception():
     stream = BytesIO(b"False")
     with pytest.raises(PdfReadError) as exc:

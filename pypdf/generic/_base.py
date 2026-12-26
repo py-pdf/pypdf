@@ -287,6 +287,9 @@ class BooleanObject(PdfObject):
     def __hash__(self) -> int:
         return self.hash_bin()
 
+    def __bool__(self) -> bool:
+        return bool(self.value)
+
     def __repr__(self) -> str:
         return "True" if self.value else "False"
 
