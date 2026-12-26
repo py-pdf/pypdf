@@ -33,7 +33,15 @@ from typing import Any
 
 from ..generic import DictionaryObject, TextStringObject
 from ..generic._font import Font
-from . import OrientationNotFoundError, _FontState, crlf_space_check, get_display_str, measure_shown_string, mult, orient
+from . import (
+    OrientationNotFoundError,
+    _FontState,
+    crlf_space_check,
+    get_display_str,
+    measure_shown_string,
+    mult,
+    orient,
+)
 from ._interpreter import TextState
 
 
