@@ -1871,7 +1871,11 @@ def read_object(  # noqa: PLR0911
         peek = stream.read(20)
         match = IndirectPattern.match(peek)
         if match is not None:
-            assert pdf is not None, "mypy"
+            if pdf is None:
+                raise PdfReadError(
+                    f"Indirect reference {peek[: match.end()]!r} found where a direct object "
+                    f"is required, at {stream.tell() - len(peek)}"
+                )
             # Continue after the "R", the match includes the character following it
             stream.seek(match.end() - 1 - len(peek), 1)
             # The object number includes an optional sign
@@ -1910,7 +1914,7 @@ class Field(TreeObject):
             FieldDictionaryAttributes.attributes()
             + CheckboxRadioButtonAttributes.attributes()
         )
-        self.indirect_reference = data.indirect_reference
+        self.indirect_reference = getattr(data, "indirect_reference", None)
         for attr in field_attributes:
             with contextlib.suppress(KeyError):
                 self[NameObject(attr)] = data[attr]

@@ -62,6 +62,7 @@ from .constants import (
     FilterTypeAbbreviations,
     FilterTypes,
     ImageAttributes,
+    LzwFilterParameters,
     StreamAttributes,
 )
 from .errors import DependencyError, LimitReachedError, PdfReadError, PdfStreamError
@@ -360,12 +361,33 @@ class LZWDecode:
         STOP = 257
         CLEARDICT = 256
 
-        def __init__(self, data: bytes) -> None:
+        def __init__(self, data: bytes, early_change: int = 1) -> None:
             self.data = data
+            self.early_change = early_change
 
         def decode(self) -> bytes:
             configuration = get_configuration()
-            return _LzwCodec(max_output_length=configuration.lzw_maximum_output_length).decode(self.data)
+            return _LzwCodec(
+                max_output_length=configuration.lzw_maximum_output_length,
+                early_change=self.early_change,
+            ).decode(self.data)
+
+    @staticmethod
+    def _get_early_change(decode_parms: DictionaryObject | None) -> int:
+        """§7.4.4.3, optional /EarlyChange parameter for the LZWDecode filter (ISO 32000)."""
+        if not isinstance(decode_parms, dict):
+            # Invalid parameters are already reported by the predictor, which gets the same object.
+            return 1
+        value = decode_parms.get(LzwFilterParameters.EARLY_CHANGE, 1)
+        if isinstance(value, PdfObject):
+            value = value.get_object()
+        if not isinstance(value, int) or value not in {0, 1}:
+            logger_warning(
+                "Ignoring invalid /EarlyChange value: %(value)s",
+                source=__name__, value=value,
+            )
+            return 1
+        return int(value)
 
     @staticmethod
     def decode(
@@ -387,7 +409,9 @@ class LZWDecode:
           PdfReadError: Unsupported parameters have been found.
 
         """
-        return Predictor(decode_parms).decode(LZWDecode.Decoder(data).decode())
+        return Predictor(decode_parms).decode(
+            LZWDecode.Decoder(data, LZWDecode._get_early_change(decode_parms)).decode()
+        )
 
 
 class ASCII85Decode:
@@ -575,13 +599,15 @@ class BrotliDecode:
 
         Args:
           data: text to decode.
-          decode_parms: this filter does not use parameters.
+          decode_parms: a dictionary of parameter values, including the
+            optional /Predictor transform.
 
         Returns:
           decoded data.
 
         Raises:
           DependencyError: If the ``brotli`` package is not installed.
+          PdfReadError: An unsupported /Predictor value has been found.
 
         """
         BrotliDecode._check_brotli_available()
@@ -606,7 +632,8 @@ class BrotliDecode:
             remaining -= len(part)
             if remaining < 0:
                 raise LimitReachedError("Limit reached while decompressing.")
-        return bytes(output)
+
+        return Predictor(decode_parms).decode(bytes(output))
 
     @staticmethod
     def encode(data: bytes, **kwargs: Any) -> bytes:
@@ -743,13 +770,13 @@ class CCITTFaxDecode:
         img_size = len(data)
         # TIFF SHORT and LONG fields are unsigned (TIFF 6.0, §2); pack them with
         # unsigned codes so dimensions with the high bit set do not overflow.
-        tiff_header_struct = "<2sHLH" + "HHLL" * 8 + "H"
+        tiff_header_struct = "<2sHLH" + "HHLL" * 9 + "H"
         tiff_header = struct.pack(
             tiff_header_struct,
             b"II",  # Byte order indication: Little endian
             42,     # Version number (always 42)
             8,      # Offset to the first image file directory (IFD)
-            8,      # Number of tags in IFD
+            9,      # Number of tags in IFD
             256,    # ImageWidth, LONG, 1, width
             4,
             1,
@@ -784,6 +811,14 @@ class CCITTFaxDecode:
             4,
             1,
             img_size,
+            # T4Options for Group 3, T6Options for Group 4, LONG, 1, options.
+            # Bit 0 of T4Options flags the mixed one- and two-dimensional
+            # encoding of /K greater than zero (TIFF 6.0, §11). Readers assume
+            # purely one-dimensional data without it.
+            292 if params.group == 3 else 293,
+            4,
+            1,
+            1 if params.K > 0 else 0,
             0,      # last IFD
         )
 
@@ -974,7 +1009,7 @@ def decode_stream_data(stream: StreamObject) -> bytes:
         elif filter_name == FilterTypes.JPX_DECODE:
             data = JPXDecode.decode(data)
         elif filter_name == FilterTypes.BROTLI_DECODE:
-            data = BrotliDecode.decode(data)
+            data = BrotliDecode.decode(data, params)
         elif filter_name == FilterTypes.JBIG2_DECODE:
             data = JBIG2Decode.decode(data, params)
         elif filter_name == "/Crypt":

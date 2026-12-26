@@ -9,8 +9,9 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any, Literal, NamedTuple
 
-from .._utils import RTL_CHARACTER_RANGES, is_char_neutral, is_char_rtl
-from ..generic import ContentStream, DictionaryObject, TextStringObject
+from .._utils import RTL_CHARACTER_RANGES, is_char_neutral, is_char_rtl, logger_warning
+from ..constants import PageAttributes, Resources
+from ..generic import ContentStream, DictionaryObject, TextStringObject, is_null_or_none
 from ..generic._font import Font
 
 CUSTOM_RTL_MIN: str = ""
@@ -377,3 +378,67 @@ def _get_content_stream_for_text(
     if not has_visitor and not _has_text_operator(content.get_data()):
         return None
     return content
+
+
+def _get_page_resources(obj: Any, inherit: bool = True) -> DictionaryObject:
+    """
+    Return the /Resources, or an empty dictionary if missing or malformed.
+
+    With ``inherit=False``, only the /Resources set on the page itself are used,
+    not those inherited from its parents.
+    """
+    if inherit:
+        resources = obj.get_inherited(key=PageAttributes.RESOURCES, default=DictionaryObject())
+    else:
+        resources = obj.get(PageAttributes.RESOURCES)
+    if is_null_or_none(resources):
+        return DictionaryObject()
+    resources = resources.get_object()
+    if not isinstance(resources, DictionaryObject):
+        logger_warning(
+            "Page resources are not a dictionary: %(resources)s",
+            source=__name__,
+            resources=resources,
+        )
+        return DictionaryObject()
+    return resources
+
+
+def _get_font_resources(resources: Any) -> DictionaryObject:
+    """Return the /Font resources, or an empty dictionary if missing or malformed."""
+    fonts = resources.get(Resources.FONT)
+    if is_null_or_none(fonts):
+        return DictionaryObject()
+    fonts = fonts.get_object()
+    if not isinstance(fonts, DictionaryObject):
+        logger_warning(
+            "Font resources are not a dictionary: %(fonts)s",
+            source=__name__,
+            fonts=fonts,
+        )
+        return DictionaryObject()
+    return fonts
+
+
+def _create_fonts(font_resources: DictionaryObject) -> dict[str, Font]:
+    """
+    Create a Font for every entry of a /Font resource dictionary.
+
+    Both text extraction modes use this, so that they read the same fonts. An
+    entry that is not a font dictionary, or whose Font cannot be created, is
+    skipped.
+
+    Returns:
+        The Font objects, keyed by font name.
+
+    """
+    fonts: dict[str, Font] = {}
+    for font_name in font_resources:
+        font_dictionary = font_resources[font_name]
+        if not isinstance(font_dictionary, DictionaryObject):
+            continue
+        try:
+            fonts[font_name] = Font.from_font_resource(font_dictionary)
+        except (AttributeError, TypeError):
+            continue
+    return fonts
