@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798367022924,
+  "lastUpdate": 1798367118129,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -139595,6 +139595,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0028403307983298964",
             "extra": "mean: 638.3712762000016 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "info@martin-thoma.de",
+            "name": "Martin Thoma",
+            "username": "MartinThoma"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "94bc845ca04d1cf417a27fecad2a6352a4d71d2a",
+          "message": "PI: Create each font once for text extraction (#4715)\n\n* PI: Create each font once for text extraction\n\nText extraction creates a Font for every entry of the /Font resources of\nevery page and form XObject, although most entries refer to the same few\nfont dictionaries. For all pages of a reader this goes from O(p * f) to\nO(d) created fonts, where p is the number of pages and painted form\nXObjects, f the number of fonts in their resources and d the number of\ndifferent font dictionaries.\n\n## The Problem\n\n_create_fonts() calls Font.from_font_resource() for each entry, which\nparses the /ToUnicode, /Encoding and widths of the font again. source2e\nlists its fonts on every one of its 1,617 pages, and a form XObject that is\npainted many times has its fonts created for each Do (see #4562).\n\n## The Solution\n\nFontCache in _text_extraction/__init__.py keeps the Font of each font\ndictionary. A PdfReader has one for all of its pages, as its objects do not\nchange. The objects of a writer can change between two extractions, so its\nfonts are kept for one extraction only.\n\nThe cache of a reader is emptied before the next page once its fonts have\nmore than 1 million characters and widths (about 120 MB). The most that the\n450 test PDFs reach on their first 5 pages is 198,153.\n\nA cached Font is shared, so extract_text(space_width=...) now changes a\ncopy.\n\n## Benchmark\n\nextract_text() for all pages, fastest run (6 runs, 3 for source2e), each in\na new process, Python 3.14:\n\nFonts created:\n\n| Document     | Pages | Before | After |\n| :----------- | ----: | -----: | ----: |\n| source2e     | 1,617 | 13,649 |    53 |\n| GeoTopo-book |   117 |  1,413 |    55 |\n| 1707.09725   |   134 |    971 |    54 |\n| 2201.00214   |    22 |     81 |    14 |\n\nPlain mode:\n\n| Document     | Before (s) | After (s) | Speedup |\n| :----------- | ---------: | --------: | ------: |\n| source2e     |      54.45 |     31.90 |   1.71x |\n| GeoTopo-book |       2.86 |      2.49 |   1.15x |\n| 1707.09725   |       2.02 |      1.68 |   1.20x |\n| 2201.00214   |       7.92 |      8.28 |   0.96x |\n\nLayout mode:\n\n| Document     | Before (s) | After (s) | Speedup |\n| :----------- | ---------: | --------: | ------: |\n| source2e     |      66.30 |     43.60 |   1.52x |\n| GeoTopo-book |       3.65 |      3.29 |   1.11x |\n| 1707.09725   |       2.78 |      2.52 |   1.10x |\n| 2201.00214   |      10.54 |     10.92 |   0.97x |\n\n2201.00214 varies that much between runs: comparing runs made right after\neach other, the median difference is below 1 % in both modes.\n\nCreated via:\n\n    import sys\n    import time\n\n    from pypdf import PdfReader\n\n    path, mode = sys.argv[1:]\n    start = time.perf_counter()\n    for page in PdfReader(path).pages:\n        page.extract_text(extraction_mode=mode)\n    print(time.perf_counter() - start)\n\n## Behavior\n\nWhat stays the same:\n\n* The text of both modes, also with space_width, and every visitor call on\n  the first 5 pages of 450 PDFs.\n* A font dictionary of a writer that changes between two extractions is\n  read again.\n\nWhat changed:\n\n* A warning about a font appears once per reader instead of once per page.\n* A font dictionary of a reader that is changed after an extraction is not\n  read again.\n* A reader keeps its fonts in memory, up to the limit above.\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>\n\n* PI: Drop the least recently used fonts from the font cache first\n\nThe cache of a reader was emptied before the next page once its fonts had more\nthan 1 million characters and widths. That also dropped the fonts which every\npage uses, so they had to be created again.\n\nNow only as many fonts are dropped as needed, starting with the least recently\nused one. This never creates more fonts than before.\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>\n\n* PI: Count encodings in the font cache and clear it on close\n\nThe size of a cached font did not include its encoding. A simple font without\n/Widths and /ToUnicode was counted as 1, although its encoding has 256 entries\nand takes about 10 kB. The limit had nearly no effect on such fonts.\n\nPdfReader.close() now also releases the cached fonts, like the other objects of\nthe reader.\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>\n\n* PI: Remove fonts from the font cache in constant time\n\nFinding the least recently used font of a dict skips all entries that were\nremoved before, so removing many fonts took quadratic time. An OrderedDict\nremoves 64,000 fonts in 0.03 s instead of 1.66 s.\n\nThe idea to create each font once per font dictionary was also proposed in\n#4562.\n\nCo-authored-by: Alex Kholodniak <alexandrkholodniak@gmail.com>\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>\n\n* PI: Count all characters of a mapping in the font cache\n\nThe size of a cached font counted each entry of its /ToUnicode CMap as 1, but\nan entry can map a code to a string of 256 characters. Such fonts could take\nabout 590 MB before the limit was reached, instead of the intended 160 MB.\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>\n\n* PI: Count the overhead of each font in the font cache\n\nA Type0 font without /ToUnicode and /W was counted as 1, although it takes\nabout 830 bytes in the cache and also keeps its name. A million of them would\nhave taken about 830 MB before the limit was reached, instead of the intended\n160 MB.\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>\n\n* PI: Limit the font cache during an extraction\n\nThe limit was only applied before the next page, and never for a writer. A page\nwith many form XObjects that each have a different large font kept all of them:\n60 such forms took 636 MB instead of 309 MB on main.\n\nThe least recently used fonts are now dropped after each /Font dictionary is\nread. The fonts that it uses are kept, as they are in memory anyway and a form\nXObject that is painted again needs them again. At the end of an extraction,\nthe limit applies to all fonts, also after an error.\n\nFurther changes:\n\n* A copied reader starts with an empty cache. The ids of the original font\n  dictionaries could have led to a wrong font.\n* A font that cannot be created is only tried once.\n* The limit takes up to 182 bytes per entry, so less than 200 MB, not 160 MB.\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>\n\n* MAINT: Simplify the font cache and its tests\n\nThe behavior of the font cache stays the same.\n\n- get_font_cache() is a context manager around a single statement, so that\n  the code of the text extraction keeps its indentation.\n- The size of a font is calculated in FontCache.get_font().\n- Similar tests are merged or parametrized.\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>\n\n* PI: Count the subtype of each font in the font cache\n\nA Font keeps a copy of the /Subtype of its font dictionary. The size of\nthe cached fonts did not include it, so fonts with a long /Subtype could\ntake much more memory than the size limit allows.\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>\nCo-authored-by: Alex Kholodniak <alexandrkholodniak@gmail.com>",
+          "timestamp": "2026-12-27T11:20:19+01:00",
+          "tree_id": "217324cc7c74814e0f2a8587c9934d0373e05321",
+          "url": "https://github.com/py-pdf/pypdf/commit/94bc845ca04d1cf417a27fecad2a6352a4d71d2a"
+        },
+        "date": 1798367104437,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 14.953650487403781,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004836951490550212",
+            "extra": "mean: 66.87330299998322 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 41.393172031894686,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0050985388329403926",
+            "extra": "mean: 24.158573767419174 msec\nrounds: 43"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.7064066107624124,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00570728803971076",
+            "extra": "mean: 1.4156152911999471 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 35.34346086066434,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0009048820680711217",
+            "extra": "mean: 28.293777000003825 msec\nrounds: 28"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.22093959852683975,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01243903137118828",
+            "extra": "mean: 4.5261239119999574 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 2.1576380006773577,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004762795215263437",
+            "extra": "mean: 463.46977560001505 msec\nrounds: 5"
           }
         ]
       }
