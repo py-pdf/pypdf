@@ -2836,3 +2836,29 @@ def test_add_transformation__parsed_content():
     assert operator == b"cm"
     assert [float(operand) for operand in operands] == [1, 0, 0, 1, 3, 4]
     assert result.operations[1][1] == b"re"
+
+
+def test_scale_annotation_points():
+    """The points of markup, line, polygon and ink annotations follow the page."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=200, height=200)
+    points = [10, 20, 30, 40, 50, 60, 70, 80]
+    annotation = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Annot"),
+            NameObject("/Subtype"): NameObject("/Highlight"),
+            NameObject("/Rect"): ArrayObject([NumberObject(10), NumberObject(20), NumberObject(70), NumberObject(80)]),
+        }
+    )
+    for key in ("/QuadPoints", "/L", "/Vertices", "/CL"):
+        annotation[NameObject(key)] = ArrayObject([NumberObject(value) for value in points])
+    annotation[NameObject("/InkList")] = ArrayObject([ArrayObject([NumberObject(value) for value in points])])
+    page[NameObject("/Annots")] = ArrayObject([writer._add_object(annotation)])
+
+    page.scale(2, 3)
+
+    expected = [20, 60, 60, 120, 100, 180, 140, 240]
+    assert annotation["/Rect"] == [20, 60, 140, 240]
+    for key in ("/QuadPoints", "/L", "/Vertices", "/CL"):
+        assert annotation[key] == expected
+    assert annotation["/InkList"] == [expected]
