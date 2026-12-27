@@ -1585,7 +1585,9 @@ def test__derive_encoding_from_truetype_font_file__windows_symbol_macintosh_glyp
 def test_get_encoding__resolves_afii_arabic_glyphs(glyph_name: str, expected: str) -> None:
     """Resolve ISO/IEC 10036 Arabic Presentation Forms-B /afii glyph names (#1381)."""
     encoding, _ = get_encoding(
-        _generate_font_with_differences(ArrayObject([NumberObject(65), NameObject(glyph_name)]))
+        _generate_font_with_differences(ArrayObject([NumberObject(65), NameObject(glyph_name)])),
+        "Type1",
+        FontDescriptor(),
     )
 
     assert encoding[65] == expected
