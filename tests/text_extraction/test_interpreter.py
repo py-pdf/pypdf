@@ -126,3 +126,50 @@ def test_interpreter__releases_the_text_of_a_page_without_garbage_collection() -
         assert reference() is None
     finally:
         gc.enable()
+
+
+@pytest.mark.parametrize(
+    "malformed_operator",
+    [
+        pytest.param(b"Tc", id="Tc-without-operand"),
+        pytest.param(b"/X Tc", id="Tc-with-a-name"),
+        pytest.param(b"Tw", id="Tw-without-operand"),
+        pytest.param(b"/X Tw", id="Tw-with-a-name"),
+        pytest.param(b"Tz", id="Tz-without-operand"),
+        pytest.param(b"/X Tz", id="Tz-with-a-name"),
+        pytest.param(b"TL", id="TL-without-operand"),
+        pytest.param(b"/X TL", id="TL-with-a-name"),
+        pytest.param(b"Ts", id="Ts-without-operand"),
+        pytest.param(b"/X Ts", id="Ts-with-a-name"),
+        pytest.param(b'/X /X () "', id="double-quote-with-names"),
+    ],
+)
+def test_malformed_text_state_operator_keeps_the_current_value(malformed_operator: bytes) -> None:
+    """
+    A text state operator without a number leaves the text state as it is.
+
+    Tc, Tw, Tz, TL and Ts take one number (ISO 32000-2:2020, Table 103), and "
+    takes Tw and Tc before its string (Table 107).
+    """
+    page = PdfReader(
+        _page_with_helvetica(b"5 Tc 6 Tw 150 Tz 14 TL 3 Ts " + malformed_operator + b" BT /F1 12 Tf (A) Tj ET")
+    ).pages[0]
+    assembler = LayoutTextAssembler()
+    interpret_content(page, assembler, TextExtractionContext(page.pdf), "/Contents")
+
+    state = assembler.state
+    assert (
+        state.character_spacing, state.word_spacing, state.horizontal_scaling, state.leading, state.rise
+    ) == (5.0, 6.0, 1.5, 14.0, 3.0)
+
+
+@pytest.mark.parametrize("extraction_mode", [pytest.param("plain", id="plain"), pytest.param("layout", id="layout")])
+def test_malformed_leading_operator_does_not_join_lines(extraction_mode: str) -> None:
+    """
+    T* moves to the next line by the last valid leading, also after a TL without a number.
+
+    T* moves by the leading that TL set (ISO 32000-2:2020, 9.4.2).
+    """
+    page = PdfReader(_page_with_helvetica(b"BT /F1 12 Tf 14 TL 72 700 Td (A) Tj TL T* (B) Tj ET")).pages[0]
+
+    assert page.extract_text(extraction_mode=extraction_mode) == "A\nB"

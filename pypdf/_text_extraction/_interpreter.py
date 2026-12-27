@@ -184,9 +184,17 @@ class TextAssembler(Protocol):
 
     The interpreter changes the TextState of the assembler and then calls one
     of its methods, so the state is the one after the operator.
+
+    Attributes:
+        state: The state that the interpreter changes.
+        forms_inherit_text_state: Whether create_form_assembler() passes the
+            text state on to the form XObject. Then a form XObject without
+            resources can show text too, in the font set before its Do.
+
     """
 
     state: TextState
+    forms_inherit_text_state: ClassVar[bool]
 
     def begin_text(self) -> None:
         """Handle BT, after the text matrix was reset."""
@@ -294,6 +302,8 @@ def _read_text_content(
     obj: DictionaryObject,
     context: TextExtractionContext,
     content_key: str | None,
+    *,
+    has_inherited_font: bool = False,
 ) -> _TextContent | None:
     """
     Read the resources, fonts and content stream of a page or form XObject.
@@ -302,7 +312,7 @@ def _read_text_content(
     assembler is created for a form XObject without text.
     """
     resources = _get_page_resources(obj)
-    if not resources:
+    if not resources and not has_inherited_font:
         # No resources means no text is possible (no font); we consider the
         # file as not damaged, no need to check for TJ or Tj
         return None
@@ -374,24 +384,26 @@ class TextInterpreter:
     def _handle_et(self, operands: list[Any]) -> None:
         self.assembler.end_text()
 
-    # Text state, 9.3
+    # Text state, 9.3; an operand that is missing or not a number leaves the
+    # parameter unchanged
 
     def _handle_tz(self, operands: list[Any]) -> None:
-        self.state.horizontal_scaling = _get_number_operand(operands, 0, 100.0) / 100
+        state = self.state
+        state.horizontal_scaling = _get_number_operand(operands, 0, state.horizontal_scaling * 100) / 100
 
     def _handle_tc(self, operands: list[Any]) -> None:
-        self.state.character_spacing = _get_number_operand(operands, 0, 0.0)
+        self.state.character_spacing = _get_number_operand(operands, 0, self.state.character_spacing)
 
     def _handle_tw(self, operands: list[Any]) -> None:
-        self.state.word_spacing = _get_number_operand(operands, 0, 0.0)
+        self.state.word_spacing = _get_number_operand(operands, 0, self.state.word_spacing)
 
     def _handle_tl(self, operands: list[Any]) -> None:
         # The leading is measured in unscaled text space units (9.3.5)
         # and T* applies the text matrix to it, so it must not be scaled here.
-        self.state.leading = _get_number_operand(operands, 0, 0.0)
+        self.state.leading = _get_number_operand(operands, 0, self.state.leading)
 
     def _handle_ts(self, operands: list[Any]) -> None:
-        self.state.rise = _get_number_operand(operands, 0, 0.0)
+        self.state.rise = _get_number_operand(operands, 0, self.state.rise)
 
     def _handle_tf(self, operands: list[Any]) -> None:
         state = self.state
@@ -484,8 +496,8 @@ class TextInterpreter:
     def _handle_move_and_show_with_spacing(self, operands: list[Any]) -> None:
         if len(operands) < 3:
             return
-        self.state.word_spacing = _get_number_operand(operands, 0, 0.0)
-        self.state.character_spacing = _get_number_operand(operands, 1, 0.0)
+        self._handle_tw(operands)
+        self._handle_tc(operands[1:])
         self._handle_t_star([])
         self._handle_tj(operands[2:])
 
@@ -599,7 +611,12 @@ def _interpret_form_xobject(
     traversal_state.entry_count += 1
     context.known_ids.add(xform_id)
     try:
-        text_content = _read_text_content(xform, context, None)
+        text_content = _read_text_content(
+            xform,
+            context,
+            None,
+            has_inherited_font=assembler.forms_inherit_text_state and assembler.state.font_resource is not None,
+        )
         if text_content is not None:
             form_assembler = assembler.create_form_assembler(xform)
             _interpret_operators(text_content, form_assembler, context)

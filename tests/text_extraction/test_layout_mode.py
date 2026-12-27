@@ -241,3 +241,34 @@ def test_layout_mode_form_xobject_does_not_change_the_text_state_of_the_page() -
     ).pages[0]
 
     assert page.extract_text(extraction_mode="layout") == "Above\nBelow\nForm"
+
+
+@pytest.mark.parametrize(
+    "resources",
+    [
+        pytest.param(None, id="missing"),
+        pytest.param(DictionaryObject(), id="empty"),
+    ],
+)
+def test_layout_mode_form_xobject_without_resources_uses_the_font_of_the_page(
+    resources: DictionaryObject | None,
+) -> None:
+    """
+    Layout mode extracts the text of a form XObject that has no resources of its own.
+
+    It needs no /Font resource, as it inherits the font that is set at its Do
+    (ISO 32000-2:2020, 8.10.1).
+    """
+    page = PdfReader(
+        _page_with_form_xobject(
+            page_content=b"BT /F1 12 Tf 72 700 Td (Page) Tj ET /Fx Do",
+            form_matrix=[1, 0, 0, 1, 0, 0],
+            form_content=b"BT 72 688 Td (Form) Tj ET",
+        )
+    ).pages[0]
+    form = page["/Resources"]["/XObject"]["/Fx"]
+    del form["/Resources"]
+    if resources is not None:
+        form[NameObject("/Resources")] = resources
+
+    assert page.extract_text(extraction_mode="layout") == "Page\nForm"

@@ -29,7 +29,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, NamedTuple
+from typing import Any, ClassVar, NamedTuple
 
 from ..generic import DictionaryObject, StreamObject
 from . import OrientationNotFoundError, crlf_space_check, get_display_str, mult, orient
@@ -61,6 +61,8 @@ class PlainTextAssembler:
     another line adds a line break, and a gap wider than a fraction of the
     width of a space adds a space. Right-to-left text is reversed.
     """
+
+    forms_inherit_text_state: ClassVar[bool] = False
 
     def __init__(self) -> None:
         # The CTM and the text state, which q saves and Q restores, and the text matrix
