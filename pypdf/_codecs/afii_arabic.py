@@ -8,12 +8,9 @@ Primary authoritative source: ISO/IEC 10036 (AFII) Glyph Registry:
 - https://10036ra.org/glyph-table.php?page=627 (glyphs 62753-62799)
 - https://10036ra.org/glyph-table.php?page=628 (glyphs 62800-62841)
 
-Cross-checked against:
-- TrueType Arial post/cmap UFM metrics (87 of 89 entries; omits /afii62814 and /afii62826):
-  https://github.com/neuharthr/Fleetco/blob/9bf5b6263b4a619b97db712e6eb5b99eb594fa5f/fleetco/plugins/dompdf/lib/fonts/arial_normal.ufm
-- IBM Universal Glyph List (35 overlapping /afii62xxx entries; maps /afii62814 to a duplicate
-  U+FED8, resolved here to U+FEDB per ISO/IEC 10036 glyph 62814 / AGL kafinitialarabic):
-  https://github.com/robhagemans/monobit/blob/df9b050b296385ac9eab433fe964e1471f702209/monobit/encoding/tables/misc/ibm-ugl.txt
+Entries are mapped manually from the registered glyph shapes to their corresponding
+standard Unicode Arabic Presentation Forms-B code points (U+FE82-U+FEFC), including
+/afii62814 -> U+FEDB (ARABIC LETTER KAF INITIAL FORM, matching AGL kafinitialarabic).
 """
 
 afii_arabic_glyphs: dict[str, str] = {
