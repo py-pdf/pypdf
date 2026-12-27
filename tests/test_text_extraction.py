@@ -17,6 +17,7 @@ import pytest
 from pypdf import PdfReader, PdfWriter, apply_configuration, mult
 from pypdf._page import PageObject
 from pypdf._text_extraction import (
+    FontCache,
     _create_fonts,
     _get_font_resources,
     _get_page_resources,
@@ -1406,7 +1407,7 @@ def test_create_fonts__malformed_hierarchy(
     page = writer.pages[0]
     page[NameObject(key)] = value
 
-    fonts = _create_fonts(_get_font_resources(_get_page_resources(page)))
+    fonts = _create_fonts(_get_font_resources(_get_page_resources(page)), FontCache())
 
     assert list(fonts) == expected_font_names
     assert caplog.messages == expected_messages
@@ -1428,7 +1429,7 @@ def test_create_fonts__malformed_font_resource() -> None:
         })
     })
 
-    fonts = _create_fonts(_get_font_resources(_get_page_resources(page)))
+    fonts = _create_fonts(_get_font_resources(_get_page_resources(page)), FontCache())
     # The non-dictionary entry is skipped; the one with a missing name falls
     # back to "Unknown" so extraction keeps going rather than aborting.
     assert list(fonts) == ["/F1"]
@@ -2127,7 +2128,7 @@ def test_simple_font_character_widths_with_differences_encoding() -> None:
 
     page = PdfReader(BytesIO(build())).pages[0]
     ops = iter(ContentStream(page["/Contents"].get_object(), page.pdf, "bytes").operations)
-    groups = text_show_operations(ops, _create_fonts(_get_font_resources(_get_page_resources(page))))
+    groups = text_show_operations(ops, _create_fonts(_get_font_resources(_get_page_resources(page)), FontCache()))
     advance = sum(g["displaced_tx"] - g["tx"] for g in groups)
     assert f"{advance:.1f}" == "25.2"
 
