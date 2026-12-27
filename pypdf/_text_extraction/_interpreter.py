@@ -1,8 +1,9 @@
 """Interpret content streams for text extraction."""
 
 from collections.abc import Callable
+from copy import copy
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, NamedTuple, cast
+from typing import Any, ClassVar, NamedTuple, Protocol, cast
 
 from .._codecs import encoding_dict_from_named_encoding
 from .._configuration import get_configuration
@@ -15,12 +16,18 @@ from ..generic import (
     NameObject,
     NumberObject,
     StreamObject,
+    TextStringObject,
 )
 from ..generic._font import Font, FontDescriptor
-from . import FontCache, _create_fonts, _get_content_stream_for_text, _get_font_resources, _get_page_resources, mult
-
-if TYPE_CHECKING:
-    from ._text_extractor import TextExtraction
+from . import (
+    FontCache,
+    _create_fonts,
+    _get_content_stream_for_text,
+    _get_font_resources,
+    _get_page_resources,
+    measure_shown_string,
+    mult,
+)
 
 
 def _create_identity_matrix() -> list[float]:
@@ -32,6 +39,39 @@ def _get_number_operand(operands: list[Any], index: int, default: float) -> floa
     if index < len(operands) and isinstance(operands[index], (int, float)):
         return float(operands[index])
     return default
+
+
+@dataclass(slots=True)
+class TextRun:
+    """
+    A string shown by Tj, TJ, ' or ", with the state it was shown in.
+
+    Attributes:
+        codes: The character codes of the string, one character per code; or
+            the string itself if the content stream gave a str, which has
+            no codes.
+        is_text: Whether codes is the string itself rather than codes.
+        advance: How far the string moves the text position, in thousandths
+            of a text space unit, with Tc, Tw and Tz (ISO 32000-2:2020, 9.4.4).
+        font: The font the string is shown in.
+        font_resource: The font dictionary, or None for a font that is not in
+            the resources.
+        font_size: The font size Tfs.
+
+    """
+
+    codes: str
+    is_text: bool
+    advance: float
+    font: Font
+    font_resource: DictionaryObject | None
+    font_size: float
+
+    def get_text(self) -> str:
+        """Get the Unicode text of the string."""
+        if self.is_text:
+            return self.codes
+        return "".join(self.font.get_unicode_characters(self.codes))
 
 
 class TextState:
@@ -61,8 +101,9 @@ class TextState:
         self.character_spacing = 0.0  # Tc
         self.word_spacing = 0.0  # Tw
         self.leading = 0.0  # Tl
+        self.rise = 0.0  # Trise
         self._graphics_state_stack: list[
-            tuple[list[float], DictionaryObject | None, Font, float, float, float, float, float]
+            tuple[list[float], DictionaryObject | None, Font, float, float, float, float, float, float]
         ] = []
 
     def save(self) -> None:
@@ -77,6 +118,7 @@ class TextState:
                 self.character_spacing,
                 self.word_spacing,
                 self.leading,
+                self.rise,
             )
         )
 
@@ -92,9 +134,92 @@ class TextState:
                 self.character_spacing,
                 self.word_spacing,
                 self.leading,
+                self.rise,
             ) = self._graphics_state_stack.pop()
         except IndexError:
             self.cm_matrix = _create_identity_matrix()
+
+    def create_form_state(self) -> "TextState":
+        """
+        Create the state in which the content stream of a form XObject starts.
+
+        A form XObject inherits the graphics state at its Do (ISO
+        32000-2:2020, 8.10.1), so also the text state parameters. The matrices
+        start as identity matrices, as they are relative to form space, and Q
+        in the form cannot restore a state that was saved outside of it.
+        """
+        state = copy(self)
+        state.cm_matrix = _create_identity_matrix()
+        state.tm_matrix = _create_identity_matrix()
+        state._graphics_state_stack = []
+        return state
+
+    def create_text_run(self, operand: str | bytes) -> TextRun:
+        """Measure a string shown in the current state."""
+        if isinstance(operand, TextStringObject):
+            # A content stream that was not parsed as bytes, like one that a
+            # PdfWriter changed, has text strings; their bytes are the codes.
+            operand = operand.original_bytes
+        codes, is_text, advance = measure_shown_string(
+            operand,
+            self.font,
+            self.font_size,
+            self.character_spacing,
+            self.word_spacing,
+            self.horizontal_scaling,
+        )
+        return TextRun(
+            codes,
+            is_text,
+            advance,
+            self.font,
+            self.font_resource,
+            self.font_size,
+        )
+
+
+class TextAssembler(Protocol):
+    """
+    Build text from what a TextInterpreter reports.
+
+    The interpreter changes the TextState of the assembler and then calls one
+    of its methods, so the state is the one after the operator.
+    """
+
+    state: TextState
+
+    def begin_text(self) -> None:
+        """Handle BT, after the text matrix was reset."""
+
+    def end_text(self) -> None:
+        """Handle ET."""
+
+    def concatenate_matrix(self) -> None:
+        """Handle cm, after the current transformation matrix was changed."""
+
+    def set_font(self, previous_font_resource: DictionaryObject | None, previous_font_size: float) -> None:
+        """Handle Tf, after the font was changed from the given one."""
+
+    def move_text_position(self) -> None:
+        """Handle a move of the text position, after the text matrix changed."""
+
+    def show_text(self, run: TextRun | None) -> None:
+        """Handle a shown string; None for an operand that is no string."""
+
+    def adjust_text_position(self, offset: float) -> None:
+        """Handle a number in a TJ array, in 1/1000 of a text space unit."""
+
+    def begin_xobject(self) -> None:
+        """Handle Do, before the XObject is read."""
+
+    def create_form_assembler(self, xform: StreamObject) -> "TextAssembler":
+        """Create the assembler of a form XObject, at the Do that paints it."""
+
+    def add_form_text(self, assembler: "TextAssembler") -> None:
+        """Add the text of a form XObject, built by create_form_assembler()."""
+
+    def end_xobject(self) -> None:
+        """Handle the end of Do, whether the XObject could be read or not."""
 
 
 @dataclass
@@ -107,7 +232,7 @@ class TextExtractionContext:
         space_width: The space width that overrides the one of every font,
             or None to keep the fonts' own.
         visitor_operand_before: Called before each operator. visitor_text
-            is called by the TextExtraction, which builds the text.
+            is called by the assembler, which builds the text.
         visitor_operand_after: Called after each operator.
         has_visitor: Whether any visitor is set. Then a content stream
             without text operators is interpreted too, for the visitors.
@@ -140,7 +265,7 @@ class _TextContent(NamedTuple):
 
 def interpret_content(
     obj: DictionaryObject,
-    extractor: "TextExtraction",
+    assembler: TextAssembler,
     context: TextExtractionContext,
     content_key: str | None,
 ) -> None:
@@ -148,13 +273,13 @@ def interpret_content(
     Interpret the content stream of a page or form XObject for text.
 
     Reads the fonts of obj and passes the operators of its content stream to
-    the TextExtraction, which builds the text of plain mode. The text of each
-    form XObject that the content stream paints is built by a TextExtraction
-    of its own and added to the text of obj.
+    the assembler, which builds the text. The text of each form XObject that
+    the content stream paints is built by an assembler of its own and added to
+    the text of obj.
 
     Args:
         obj: The page or form XObject.
-        extractor: The TextExtraction that builds the text.
+        assembler: The assembler that builds the text.
         context: What stays the same for the page and its form XObjects.
         content_key: The key of the content stream in obj, or None if obj is
             the content stream.
@@ -162,7 +287,7 @@ def interpret_content(
     """
     text_content = _read_text_content(obj, context, content_key)
     if text_content is not None:
-        _interpret_operators(text_content, extractor, context)
+        _interpret_operators(text_content, assembler, context)
 
 
 def _read_text_content(
@@ -174,7 +299,7 @@ def _read_text_content(
     Read the resources, fonts and content stream of a page or form XObject.
 
     Returns None if the content stream cannot hold text, so that no
-    TextExtraction is created for a form XObject without text.
+    assembler is created for a form XObject without text.
     """
     resources = _get_page_resources(obj)
     if not resources:
@@ -204,41 +329,21 @@ class TextInterpreter:
     """
     Interpret the operators that text extraction needs, except Do.
 
-    The handlers change the TextState and then tell the TextExtraction, which
+    The handlers change the TextState and then tell the assembler, which
     builds the text, what happened.
     """
 
-    def __init__(self, text_content: _TextContent, extractor: "TextExtraction") -> None:
-        self.state = extractor.state
-        self.extractor = extractor
+    def __init__(self, text_content: _TextContent, assembler: TextAssembler) -> None:
+        self.state = assembler.state
+        self.assembler = assembler
         self.fonts = text_content.fonts
         self.font_resources = text_content.font_resources
-        self._operator_handlers: dict[bytes, Callable[[list[Any]], None]] = {
-            b"BT": self._handle_bt,
-            b"ET": self._handle_et,
-            b"q": self._handle_save_graphics_state,
-            b"Q": self._handle_restore_graphics_state,
-            b"cm": self._handle_cm,
-            b"Tz": self._handle_tz,
-            b"Tc": self._handle_tc,
-            b"Tw": self._handle_tw,
-            b"TL": self._handle_tl,
-            b"Tf": self._handle_tf,
-            b"Td": self._handle_td,
-            b"TD": self._handle_td_with_leading,
-            b"Tm": self._handle_tm,
-            b"T*": self._handle_t_star,
-            b"Tj": self._handle_tj,
-            b"TJ": self._handle_tj_array,
-            b"'": self._handle_move_and_show,
-            b'"': self._handle_move_and_show_with_spacing,
-        }
 
     def process_operation(self, operator: bytes, operands: list[Any]) -> None:
         """Handle an operator; operators that do not matter for text are ignored."""
-        handler = self._operator_handlers.get(operator)
+        handler = self._OPERATOR_HANDLERS.get(operator)
         if handler is not None:
-            handler(operands)
+            handler(self, operands)
 
     # Graphics state, ISO 32000-2:2020, 8.4.4
 
@@ -251,21 +356,23 @@ class TextInterpreter:
     def _handle_cm(self, operands: list[Any]) -> None:
         state = self.state
         try:
-            state.cm_matrix = mult([float(operand) for operand in operands[:6]], state.cm_matrix)
+            # A matrix operator takes the 6 operands nearest to it; operands left
+            # before them by a malformed content stream are ignored
+            state.cm_matrix = mult([float(operand) for operand in operands[-6:]], state.cm_matrix)
         except MemoryError:  # pragma: no cover  # TODO: BLE001
             raise
         except Exception:
             state.cm_matrix = _create_identity_matrix()
-        self.extractor.flush_text()
+        self.assembler.concatenate_matrix()
 
     # Text objects, 9.4.1
 
     def _handle_bt(self, operands: list[Any]) -> None:
         self.state.tm_matrix = _create_identity_matrix()
-        self.extractor.flush_text()
+        self.assembler.begin_text()
 
     def _handle_et(self, operands: list[Any]) -> None:
-        self.extractor.flush_text()
+        self.assembler.end_text()
 
     # Text state, 9.3
 
@@ -283,6 +390,9 @@ class TextInterpreter:
         # and T* applies the text matrix to it, so it must not be scaled here.
         self.state.leading = _get_number_operand(operands, 0, 0.0)
 
+    def _handle_ts(self, operands: list[Any]) -> None:
+        self.state.rise = _get_number_operand(operands, 0, 0.0)
+
     def _handle_tf(self, operands: list[Any]) -> None:
         state = self.state
         previous_font_resource = state.font_resource
@@ -291,13 +401,20 @@ class TextInterpreter:
             state.font_resource = self.font_resources[operands[0]]
             state.font = self.fonts[operands[0]]
         except (KeyError, IndexError):  # font not found / operand missing
+            logger_warning(
+                "Font %(name)s is not in the page resources.",
+                source=__name__,
+                name=operands[0] if operands else "",
+            )
             state.font_resource = None
+            # Layout mode leaves out the text of an uninterpretable font
             state.font = Font(
                 "Unknown",
                 space_width=250,
                 encoding=dict.fromkeys(range(256), "�"),
                 font_descriptor=FontDescriptor(),
                 character_map={},
+                interpretable=False,
             )
         try:
             state.font_size = float(operands[1])
@@ -305,7 +422,7 @@ class TextInterpreter:
             raise
         except Exception:
             pass  # keep previous size
-        self.extractor.set_font(previous_font_resource, previous_font_size)
+        self.assembler.set_font(previous_font_resource, previous_font_size)
 
     # Text positioning, 9.4.2
 
@@ -315,7 +432,7 @@ class TextInterpreter:
         tm_matrix = self.state.tm_matrix
         tm_matrix[4] += tx * tm_matrix[0] + ty * tm_matrix[2]
         tm_matrix[5] += tx * tm_matrix[1] + ty * tm_matrix[3]
-        self.extractor.move_text_position()
+        self.assembler.move_text_position()
 
     def _handle_td_with_leading(self, operands: list[Any]) -> None:
         if len(operands) < 2:
@@ -327,25 +444,28 @@ class TextInterpreter:
 
     def _handle_tm(self, operands: list[Any]) -> None:
         try:
-            tm_matrix = [float(operand) for operand in operands[:6]]
+            tm_matrix = [float(operand) for operand in operands[-6:]]
         except (TypeError, ValueError):
             tm_matrix = []
         # Fall back to the identity matrix when Tm carries the wrong number of
         # operands, mirroring cm, so the text matrix stays a six-element
         # list and later positioning operators do not read past its end.
         self.state.tm_matrix = tm_matrix if len(tm_matrix) == 6 else _create_identity_matrix()
-        self.extractor.move_text_position()
+        self.assembler.move_text_position()
 
     def _handle_t_star(self, operands: list[Any]) -> None:
         state = self.state
         state.tm_matrix[4] -= state.leading * state.tm_matrix[2]
         state.tm_matrix[5] -= state.leading * state.tm_matrix[3]
-        self.extractor.move_text_position()
+        self.assembler.move_text_position()
 
     # Text showing, 9.4.3
 
     def _handle_tj(self, operands: list[Any]) -> None:
-        self.extractor.show_text(operands)
+        if operands and isinstance(operands[0], (str, bytes)):
+            self.assembler.show_text(self.state.create_text_run(operands[0]))
+        else:
+            self.assembler.show_text(None)
 
     def _handle_tj_array(self, operands: list[Any]) -> None:
         if not operands or not isinstance(operands[0], ArrayObject):
@@ -353,13 +473,13 @@ class TextInterpreter:
         for element in operands[0]:
             # A name is a str too, but not text to show
             if isinstance(element, (str, bytes)) and not isinstance(element, NameObject):
-                self.extractor.show_text([element])
+                self.assembler.show_text(self.state.create_text_run(element))
             if isinstance(element, (int, float, NumberObject, FloatObject)):
-                self.extractor.process_tj_offset(float(element))
+                self.assembler.adjust_text_position(float(element))
 
     def _handle_move_and_show(self, operands: list[Any]) -> None:
         self._handle_t_star([])
-        self.extractor.show_text(operands)
+        self._handle_tj(operands)
 
     def _handle_move_and_show_with_spacing(self, operands: list[Any]) -> None:
         if len(operands) < 3:
@@ -367,41 +487,66 @@ class TextInterpreter:
         self.state.word_spacing = _get_number_operand(operands, 0, 0.0)
         self.state.character_spacing = _get_number_operand(operands, 1, 0.0)
         self._handle_t_star([])
-        self.extractor.show_text(operands[2:])
+        self._handle_tj(operands[2:])
+
+    # The functions, not methods bound to the interpreter: those would be a
+    # reference cycle, which keeps the text of a page until the next garbage
+    # collection.
+    _OPERATOR_HANDLERS: ClassVar[dict[bytes, Callable[["TextInterpreter", list[Any]], None]]] = {
+        b"BT": _handle_bt,
+        b"ET": _handle_et,
+        b"q": _handle_save_graphics_state,
+        b"Q": _handle_restore_graphics_state,
+        b"cm": _handle_cm,
+        b"Tz": _handle_tz,
+        b"Tc": _handle_tc,
+        b"Tw": _handle_tw,
+        b"TL": _handle_tl,
+        b"Ts": _handle_ts,
+        b"Tf": _handle_tf,
+        b"Td": _handle_td,
+        b"TD": _handle_td_with_leading,
+        b"Tm": _handle_tm,
+        b"T*": _handle_t_star,
+        b"Tj": _handle_tj,
+        b"TJ": _handle_tj_array,
+        b"'": _handle_move_and_show,
+        b'"': _handle_move_and_show_with_spacing,
+    }
 
 
 def _interpret_operators(
     text_content: _TextContent,
-    extractor: "TextExtraction",
+    assembler: TextAssembler,
     context: TextExtractionContext,
 ) -> None:
-    """Pass the operators of the content stream to the TextExtraction."""
+    """Pass the operators of the content stream to the TextInterpreter."""
     resources = text_content.resources
-    interpreter = TextInterpreter(text_content, extractor)
+    interpreter = TextInterpreter(text_content, assembler)
 
     visitor_operand_before = context.visitor_operand_before
     visitor_operand_after = context.visitor_operand_after
     for operands, operator in text_content.content.operations:
         if visitor_operand_before is not None:
-            visitor_operand_before(operator, operands, extractor.state.cm_matrix, extractor.state.tm_matrix)
+            visitor_operand_before(operator, operands, assembler.state.cm_matrix, assembler.state.tm_matrix)
         if operator == b"Do" and operands:
-            _handle_do(operands[0], resources, extractor, context)
+            _handle_do(operands[0], resources, assembler, context)
         else:
             interpreter.process_operation(operator, operands)
         if visitor_operand_after is not None:
-            visitor_operand_after(operator, operands, extractor.state.cm_matrix, extractor.state.tm_matrix)
+            visitor_operand_after(operator, operands, assembler.state.cm_matrix, assembler.state.tm_matrix)
 
 
 def _handle_do(
     name: Any,
     resources: DictionaryObject,
-    extractor: "TextExtraction",
+    assembler: TextAssembler,
     context: TextExtractionContext,
 ) -> None:
     """Handle Do (paint an XObject), ISO 32000-2:2020, 8.8."""
-    extractor.begin_xobject()
+    assembler.begin_xobject()
     try:
-        _interpret_form_xobject(name, resources, extractor, context)
+        _interpret_form_xobject(name, resources, assembler, context)
     except MemoryError:  # pragma: no cover  # TODO: BLE001
         raise
     except Exception as exception:
@@ -412,13 +557,13 @@ def _handle_do(
             exception=exception,
         )
     finally:
-        extractor.end_xobject()
+        assembler.end_xobject()
 
 
 def _interpret_form_xobject(
     name: Any,
     resources: DictionaryObject,
-    extractor: "TextExtraction",
+    assembler: TextAssembler,
     context: TextExtractionContext,
 ) -> None:
     """Add the text of the form XObject of the given name (8.10)."""
@@ -456,8 +601,8 @@ def _interpret_form_xobject(
     try:
         text_content = _read_text_content(xform, context, None)
         if text_content is not None:
-            form_extractor = extractor.create_form_extractor()
-            _interpret_operators(text_content, form_extractor, context)
-            extractor.add_form_text(form_extractor)
+            form_assembler = assembler.create_form_assembler(xform)
+            _interpret_operators(text_content, form_assembler, context)
+            assembler.add_form_text(form_assembler)
     finally:
         context.known_ids.discard(xform_id)

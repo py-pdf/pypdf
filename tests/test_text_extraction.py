@@ -25,13 +25,12 @@ from pypdf._text_extraction import (
     measure_shown_string,
     set_custom_rtl,
 )
+from pypdf._text_extraction._interpreter import TextExtractionContext, interpret_content
 from pypdf._text_extraction._layout_mode._fixed_width_page import (
     BTGroup,
+    LayoutTextAssembler,
     fixed_width_page,
-    recurse_to_target_op,
-    text_show_operations,
 )
-from pypdf._text_extraction._layout_mode._text_state_manager import TextStateManager
 from pypdf.errors import LimitReachedError, PdfReadError
 from pypdf.generic import (
     ArrayObject,
@@ -566,18 +565,16 @@ def test_rotated_line_wrap():
     assert expected == reader.pages[0].extract_text()
 
 
-@pytest.mark.parametrize(
-        ("op", "msg"),
-        [
-            (b"BT", "Unbalanced target operations, expected b'ET'."),
-            (b"q", "Unbalanced target operations, expected b'Q'."),
-        ],
-)
-def test_layout_mode_warns_on_malformed_content_stream(op, msg, caplog):
-    """Ensures that imbalanced q/Q or EB/ET is handled gracefully."""
-    text_show_operations(ops=iter([([], op)]), fonts={})
-    assert caplog.records
-    assert caplog.records[-1].getMessage() == msg
+def test_layout_mode_text_object_without_et_keeps_its_text(caplog: pytest.LogCaptureFixture) -> None:
+    """
+    Layout mode extracts the text of a text object that the content stream does not end.
+
+    A text object ends with ET (ISO 32000-2:2020, 9.4.1). Without it, layout
+    mode warns and groups the text anyway, as plain mode does.
+    """
+    page = PdfReader(_page_with_helvetica(b"BT /F1 12 Tf 72 700 Td (Hello) Tj")).pages[0]
+    assert page.extract_text(extraction_mode="layout") == "Hello"
+    assert "Unbalanced target operations, expected b'ET'." in caplog.messages
 
 
 def test_text_operators_with_missing_operands():
@@ -1113,41 +1110,18 @@ def test_iss3978__get_space_char_unresolved_returns_none():
     assert Font._get_space_char("Identity-H", {}) == ""
 
 
-def test_recurse_to_target_op__excessive_intra_group_spacing(caplog):
-    operators = [
-        (["/F1", 12], b"Tf"),
-        ([1, 0, 0, 1, 0, 700], b"Tm"),
-        ([b"A"], b"Tj"),
-        ([1, 0, 0, 1, 1000000, 700], b"Tm"),
-        ([b"B"], b"Tj"),
-        ([], b"ET")
-    ]
-    text_state_manager = TextStateManager()
-    font = DictionaryObject({
-        NameObject("/Type"): NameObject("/Font"),
-        NameObject("/Subtype"): NameObject("/Type1"),
-        NameObject("/BaseFont"): NameObject("/Helvetica"),
-    })
-    fonts = {"/F1": Font.from_font_resource(font)}
+def test_layout_mode_limits_excessive_intra_group_spacing(caplog: pytest.LogCaptureFixture) -> None:
+    """
+    Layout mode limits the spaces it puts between two strings of one line.
 
-    bt_groups, _tj_ops = recurse_to_target_op(
-        ops=iter(operators),
-        text_state_mgr=text_state_manager,
-        end_target=b"ET",
-        fonts=fonts,
-    )
-    assert bt_groups == [
-        {
-            "displaced_tx": 1000008.004,
-            "flip_sort": 1,
-            "font_height": 12.0,
-            "font_size": 12,
-            "text": "A" + 10000 * " " + "B",
-            "tx": 0.0,
-            "ty": 700.0
-        }
-    ]
-    assert caplog.messages == ["Limiting excessive whitespace from 299758 to 10000 characters."]
+    The second string starts a million points to the right of the first, which
+    would need about 300,000 spaces.
+    """
+    page = PdfReader(
+        _page_with_helvetica(b"BT /F1 12 Tf 1 0 0 1 0 700 Tm (A) Tj 1 0 0 1 1000000 700 Tm (B) Tj ET")
+    ).pages[0]
+    assert page.extract_text(extraction_mode="layout") == "A" + 10000 * " " + "B"
+    assert "Limiting excessive whitespace from 299758 to 10000 characters." in caplog.messages
 
 
 def test_fixed_width_page__excessive_blank_lines(caplog):
@@ -1828,8 +1802,6 @@ def test_character_and_word_spacing_count_towards_the_advance(content: bytes, ex
     [
         # (500 + 250 + 500) * 10 + (3 * 1 + 1 * 2) * 1000, halved
         pytest.param(b"A A", 8750, id="bytes"),
-        # A content stream that was not parsed as bytes, like one changed by a PdfWriter
-        pytest.param(TextStringObject("A A"), 8750, id="text-string"),
         # The space added for a gap in a TJ array is no code shown by the content stream
         pytest.param(" ", 1250, id="space-added-for-a-tj-gap"),
     ],
@@ -2127,8 +2099,9 @@ def test_simple_font_character_widths_with_differences_encoding() -> None:
         return bytes(out)
 
     page = PdfReader(BytesIO(build())).pages[0]
-    ops = iter(ContentStream(page["/Contents"].get_object(), page.pdf, "bytes").operations)
-    groups = text_show_operations(ops, _create_fonts(_get_font_resources(_get_page_resources(page)), FontCache()))
+    assembler = LayoutTextAssembler()
+    interpret_content(page, assembler, TextExtractionContext(page.pdf), "/Contents")
+    groups = assembler.finish()
     advance = sum(g["displaced_tx"] - g["tx"] for g in groups)
     assert f"{advance:.1f}" == "25.2"
 

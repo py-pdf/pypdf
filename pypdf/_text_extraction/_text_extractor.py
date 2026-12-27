@@ -31,10 +31,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
-from ..generic import DictionaryObject, TextStringObject
-from ..generic._font import Font
-from . import OrientationNotFoundError, crlf_space_check, get_display_str, measure_shown_string, mult, orient
-from ._interpreter import TextState
+from ..generic import DictionaryObject, StreamObject
+from . import OrientationNotFoundError, crlf_space_check, get_display_str, mult, orient
+from ._interpreter import TextRun, TextState
 
 
 class _FontState(NamedTuple):
@@ -54,13 +53,13 @@ class _PendingMove:
     font_state: _FontState  # Font values at the first of the moves
 
 
-class TextExtraction:
+class PlainTextAssembler:
     """
-    A class to handle PDF text extraction operations.
+    Build the text of plain mode from what a TextInterpreter reports.
 
-    This class encapsulates all the state and operations needed for extracting
-    text from PDF content streams, replacing the nested functions and nonlocal
-    variables in the original implementation.
+    Shown strings are added in the order of the content stream. A move to
+    another line adds a line break, and a gap wider than a fraction of the
+    width of a space adds a space. Right-to-left text is reversed.
     """
 
     def __init__(self) -> None:
@@ -132,23 +131,35 @@ class TextExtraction:
             if self.visitor_text is not None:
                 self.visitor_text("\n", self.memo_cm, self.memo_tm, self.state.font_resource, self.state.font_size)
 
-    def create_form_extractor(self) -> "TextExtraction":
-        """Create the TextExtraction that builds the text of a form XObject."""
-        extractor = TextExtraction()
-        extractor.initialize_extraction(self.orientations, self.visitor_text)
-        return extractor
+    def create_form_assembler(self, xform: StreamObject) -> "PlainTextAssembler":
+        """Create the PlainTextAssembler that builds the text of a form XObject."""
+        assembler = PlainTextAssembler()
+        assembler.initialize_extraction(self.orientations, self.visitor_text)
+        return assembler
 
-    def add_form_text(self, extractor: "TextExtraction") -> None:
-        """Add the text of a form XObject, built by create_form_extractor()."""
+    def add_form_text(self, assembler: Any) -> None:
+        """Add the text of a form XObject, built by create_form_assembler()."""
         # Each text piece inside the form has already been reported via visitor_text
         # while the form was being interpreted (issue #4079).
-        self.output += extractor.finish()
+        self.output += assembler.finish()
 
     def end_xobject(self) -> None:
         """Handle the end of Do, whether the XObject could be read or not."""
         self.text = ""
         self.memo_cm = self.state.cm_matrix.copy()
         self.memo_tm = self.state.tm_matrix.copy()
+
+    def begin_text(self) -> None:
+        """Handle BT."""
+        self._flush_text()
+
+    def end_text(self) -> None:
+        """Handle ET."""
+        self._flush_text()
+
+    def concatenate_matrix(self) -> None:
+        """Handle cm."""
+        self._flush_text()
 
     def move_text_position(self) -> None:
         """Handle a move of the text position, after the text matrix changed."""
@@ -164,19 +175,21 @@ class TextExtraction:
         else:
             # Includes a TJ offset shown since the previous move, which no longer applies:
             # the offset only moved the text matrix, and this move starts again from the
-            # text line matrix (see process_tj_offset).
+            # text line matrix (see adjust_text_position).
             self._pending_move.str_widths += str_widths
 
-    def show_text(self, operands: list[Any]) -> None:
-        """Show the string in operands like Tj, after the pending move. Other operands show no text."""
+    def show_text(self, run: TextRun | None) -> None:
+        """Show a string after the pending move; None for an operand that is no string."""
         if self._pending_move is not None:
             pending_move = self._pending_move
             self._pending_move = None
             self._post_process_text_operation(pending_move.str_widths, pending_move.font_state)
-        self._handle_tj_operation(operands)
+        if run is not None:
+            self._previous_synthetic_space_threshold = None
+            self._add_run(run)
         self._post_process_text_operation(0.0)
 
-    def process_tj_offset(self, offset: float) -> None:
+    def adjust_text_position(self, offset: float) -> None:
         """Add a space for a word gap in a TJ array and count the offset in the text width."""
         if self._pending_move is not None:
             # No glyph has been shown since the last Td, Tm or T*, so the offset only moves where the
@@ -195,7 +208,7 @@ class TextExtraction:
         previous = self.text or self.output
         # A positive offset moves the next glyph back (kerning), so only a negative one can be a gap.
         if -offset >= self._synthetic_space_threshold and previous and previous[-1] not in " \n":
-            self.show_text([" "])
+            self.show_text(self.state.create_text_run(" "))
         self._actual_str_size["str_widths"] = str_widths
 
     def _font_state(self) -> _FontState:
@@ -238,52 +251,31 @@ class TextExtraction:
         except OrientationNotFoundError:
             pass
 
-    def _handle_tj(
-        self,
-        text: str,
-        operands: list[str | TextStringObject],
-        cm_matrix: list[float],
-        tm_matrix: list[float],
-        font_resource: DictionaryObject | None,
-        font: Font,
-        orientations: tuple[int, ...],
-        font_size: float,
-        rtl_dir: bool,
-        visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None,
-        actual_str_size: dict[str, float],
-    ) -> tuple[str, bool, dict[str, float]]:
-        if orient(mult(tm_matrix, cm_matrix)) not in orientations:
-            # A string in an orientation that is not extracted adds no text and no width.
-            actual_str_size["str_height"] = font_size
-            return text, rtl_dir, actual_str_size
-        text_operands, is_str_operands, advance = measure_shown_string(
-            operands[0],
-            font,
-            font_size,
-            self.state.character_spacing,
-            self.state.word_spacing,
-            self.state.horizontal_scaling,
-        )
-        if is_str_operands:
-            text += text_operands
-        else:
-            text, rtl_dir, completed = get_display_str(
-                text,
-                cm_matrix,
-                tm_matrix,  # text matrix
-                font_resource,
-                font,
-                text_operands,
-                font_size,
-                rtl_dir,
-                visitor_text,
-            )
-            self.output += completed
-        actual_str_size["str_widths"] += advance
-        actual_str_size["str_height"] = font_size
-        return text, rtl_dir, actual_str_size
+    def _add_run(self, run: TextRun) -> None:
+        """Add a string shown in an extracted orientation; count its width."""
+        state = self.state
+        advance = 0.0
+        if orient(mult(state.tm_matrix, state.cm_matrix)) in self.orientations:
+            if run.is_text:
+                self.text += run.codes
+            else:
+                self.text, self.rtl_dir, completed = get_display_str(
+                    self.text,
+                    state.cm_matrix,
+                    state.tm_matrix,  # text matrix
+                    run.font_resource,
+                    run.font,
+                    run.codes,
+                    run.font_size,
+                    self.rtl_dir,
+                    self.visitor_text,
+                )
+                self.output += completed
+            advance = run.advance
+        self._actual_str_size["str_widths"] += advance
+        self._actual_str_size["str_height"] = run.font_size
 
-    def flush_text(self) -> None:
+    def _flush_text(self) -> None:
         """Flush accumulated text to output and call visitor if present."""
         self.output += self.text
         if self.visitor_text is not None:
@@ -303,22 +295,3 @@ class TextExtraction:
         self.memo_cm = self.state.cm_matrix.copy()
         self.memo_tm = self.state.tm_matrix.copy()
         self._synthetic_space_threshold = .475 * self.state.font.space_width
-
-    def _handle_tj_operation(self, operands: list[Any]) -> None:
-        """Handle Tj (Show text) operation - Table 5.5 page 406."""
-        if not operands or not isinstance(operands[0], (str, bytes)):
-            return
-        self._previous_synthetic_space_threshold = None
-        self.text, self.rtl_dir, self._actual_str_size = self._handle_tj(
-            self.text,
-            operands,
-            self.state.cm_matrix,
-            self.state.tm_matrix,
-            self.state.font_resource,
-            self.state.font,
-            self.orientations,
-            self.state.font_size,
-            self.rtl_dir,
-            self.visitor_text,
-            self._actual_str_size,
-        )
