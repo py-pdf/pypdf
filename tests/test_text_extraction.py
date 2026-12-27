@@ -47,6 +47,7 @@ from pypdf.generic import (
 from pypdf.generic._font import Font
 
 from . import RESOURCE_ROOT, SAMPLE_ROOT, get_data_from_url
+from .test_encryption import HAS_AES
 
 
 @pytest.mark.samples
@@ -2307,6 +2308,7 @@ def test_no_space_is_added_before_a_space_of_the_pdf(content: bytes, expected: s
 
 
 @pytest.mark.enable_socket
+@pytest.mark.skipif(not HAS_AES, reason="No AES implementation")
 @pytest.mark.parametrize(
     ("name", "page_index", "expected"),
     [
