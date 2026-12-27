@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
+from ..actions import Action
 from ..generic._base import (
     BooleanObject,
     NameObject,
@@ -75,6 +76,29 @@ class Link(AnnotationDictionary):
                 }
             )
             self[NameObject("/Dest")] = dest_deferred
+
+    def add_action(self, action: Action) -> None:
+        """
+        Add an action to be performed when this link annotation is activated.
+
+        If the link already has an ``/A`` action dictionary (for example, when
+        created with ``url=...``), the new action is chained via its ``/Next``
+        entry.
+
+        Per ISO 32000-2:2020 Table 176, a link annotation cannot contain both
+        ``/A`` and ``/Dest`` entries.
+
+        Args:
+            action: The action to be added.
+
+        Raises:
+            ValueError: If this link annotation already defines a ``/Dest`` entry.
+        """
+        if "/Dest" in self:
+            raise ValueError(
+                "Cannot add an action to a link annotation that already has a '/Dest' entry."
+            )
+        Action._add_to_annotation(self, action)
 
 
 class Popup(AnnotationDictionary):
