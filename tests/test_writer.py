@@ -2677,11 +2677,14 @@ def test_update_form_fields_uses_custom_items(stored):
     assert checkbox["/AS"] == "/Yes"
 
 
-def test_update_form_fields_non_string_mapping_name():
+@pytest.mark.parametrize("missing_name", ["/TM", "/T"])
+def test_update_form_fields_non_string_name(missing_name):
     writer = PdfWriter(clone_from=RESOURCE_ROOT / "FormTestFromOo.pdf")
     page = writer.pages[0]
     checkbox = next(a.get_object() for a in page["/Annots"] if a.get_object().get("/T") == "CheckBox1")
-    checkbox[NameObject("/TM")] = NullObject()
+    checkbox[NameObject("/TM")] = TextStringObject("CheckBox1")
+    checkbox[NameObject(missing_name)] = NullObject()
+    assert not isinstance(checkbox[missing_name], str)
     writer.update_page_form_field_values(page, {"CheckBox1": "/Yes"})
     assert checkbox["/V"] == "/Yes"
     assert checkbox["/AS"] == "/Yes"
