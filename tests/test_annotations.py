@@ -48,6 +48,14 @@ def test_annotation_flags_returns_annotation_flag_type() -> None:
     assert annot.flags == AnnotationFlag.PRINT
 
 
+def test_text_annotation_writes_f_key_for_flags() -> None:
+    annot = Text(rect=(0, 0, 100, 100), text="test", flags=AnnotationFlag.PRINT)
+    assert NameObject("/F") in annot
+    assert NameObject("/Flags") not in annot
+    assert annot[NameObject("/F")] == NumberObject(AnnotationFlag.PRINT)
+    assert annot.flags == AnnotationFlag.PRINT
+
+
 def test_ellipse(pdf_file_path: Path) -> None:
     # Arrange
     pdf_path = RESOURCE_ROOT / "crazyones.pdf"

@@ -116,7 +116,7 @@ class Text(MarkupAnnotation):
         self[NameObject("/Rect")] = RectangleObject(rect)
         self[NameObject("/Contents")] = TextStringObject(text)
         self[NameObject("/Open")] = BooleanObject(open)
-        self[NameObject("/Flags")] = NumberObject(flags)
+        self[NameObject("/F")] = NumberObject(flags)
 
 
 class FreeText(MarkupAnnotation):
