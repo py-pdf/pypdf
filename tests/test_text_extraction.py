@@ -5,6 +5,7 @@ The tested code might be in _page.py.
 """
 
 import json
+import math
 import re
 from collections.abc import Callable
 from dataclasses import asdict
@@ -734,6 +735,38 @@ def test_word_gap_in_turned_and_mirrored_text(matrix: bytes, content_stream: byt
     content = b"BT /F1 12 Tf " + matrix + b" 300 400 Tm " + content_stream + b" ET"
     page = PdfReader(_page_with_helvetica(content)).pages[0]
     assert page.extract_text() == expected
+
+
+@pytest.mark.parametrize("mirrored", [pytest.param(False, id="upright"), pytest.param(True, id="mirrored")])
+@pytest.mark.parametrize("tops", [pytest.param(1, id="tops-inside"), pytest.param(-1, id="tops-outside")])
+def test_text_on_a_curve_keeps_words_whole(tops: int, mirrored: bool) -> None:
+    """
+    Letters set one by one around a circle form words, with a space only at a word gap.
+
+    With the tops of the letters inside the circle, the letters touch there and stand apart at the baseline.
+    """
+    widths = {"W": 0.944, "O": 0.778, "F": 0.611, " ": 0.278}  # Of Helvetica
+    font_size, radius = 10, 40
+    narrowest_radius = radius - 0.7 * font_size if tops == 1 else radius
+    operators = []
+    angle = -tops * 1.0
+    for character in "WOF OFF WOW":
+        half_turn = tops * widths[character] * font_size / narrowest_radius / 2
+        angle += half_turn
+        if character != " ":
+            cos, sin = math.cos(angle), math.sin(angle)
+            half_width = widths[character] * font_size / 2
+            x = 300 + tops * radius * sin - half_width * cos
+            y = 400 - tops * radius * cos - half_width * sin
+            sign = 1
+            if mirrored:
+                y, sin, sign = 800 - y, -sin, -1
+            operators.append(
+                f"{cos:.4f} {sin:.4f} {-sign * sin:.4f} {sign * cos:.4f} {x:.3f} {y:.3f} Tm ({character}) Tj"
+            )
+        angle += half_turn
+    content = f"BT /F1 {font_size} Tf {' '.join(operators)} ET".encode()
+    assert PdfReader(_page_with_helvetica(content)).pages[0].extract_text() == "WOF OFF WOW"
 
 
 def test_right_to_left_text_shown_left_of_the_previous_text() -> None:

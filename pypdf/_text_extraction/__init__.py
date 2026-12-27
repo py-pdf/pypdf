@@ -208,8 +208,19 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
             and moved_width + shown_width * scale_x < (str_widths - last_width - gap) * scale_prev_x
             and not is_char_rtl(last, CUSTOM_RTL_MIN, CUSTOM_RTL_MAX)
         )
+        # On a curve, letters that turn towards each other touch at their tops, which opens a gap at
+        # the baseline. Leave out that gap, taking 0.7 of the font size as the height of a letter.
+        # A turn of more than 30 degrees is no curve, but text with another direction.
+        turn = (m_prev[0] * along_y - m_prev[1] * along_x) / scale_prev_x if scale_prev_x else 0.0
+        if m[0] * m[3] < m[1] * m[2]:  # Mirrored, so the tops are on the other side.
+            turn = -turn
+        opened = 0.7 * font_size * scale_y * turn if 0 < turn <= 0.5 else 0.0
         if (
-            (moved_to_other_baseline or shown_before or moved_width >= (spacewidth + str_widths) * scale_prev_x)
+            (
+                moved_to_other_baseline
+                or shown_before
+                or moved_width - opened >= (spacewidth + str_widths) * scale_prev_x
+            )
             and last not in ("", " ", "\n")
         ):
             text += " "
