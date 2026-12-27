@@ -518,6 +518,27 @@ def test_embedded_file__modification_date_setter() -> None:
     assert embedded_file._ensure_params[NameObject("/ModDate")] == NullObject()
 
 
+@pytest.mark.parametrize(
+    ("content", "checksum_hex"),
+    [
+        (b"Hello World!", "ed076287532e86365e841e92bfc50d8c"),  # Detected as PDFDocEncoding.
+        (b"168", "006f52e9102a8d3be2fe5614f42ba989"),  # Detected as UTF-16 without a BOM.
+        (b"abc", "900150983cd24fb0d6963f7d28e17f72"),  # Kept as bytes.
+    ],
+)
+def test_embedded_file__checksum_roundtrip(content: bytes, checksum_hex: str) -> None:
+    writer = PdfWriter()
+    writer.add_blank_page(100, 100)
+    attachment = writer.add_attachment("test.txt", content)
+    checksum = bytes.fromhex(checksum_hex)
+    attachment.checksum = ByteStringObject(checksum)
+
+    stream = BytesIO()
+    writer.write(stream)
+    reader = PdfReader(stream)
+    assert next(reader.attachment_list).checksum == checksum
+
+
 def test_embedded_file__checksum_setter() -> None:
     writer = PdfWriter()
     embedded_file = writer.add_attachment("test.txt", b"content")
