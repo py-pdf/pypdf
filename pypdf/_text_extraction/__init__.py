@@ -19,7 +19,6 @@ from ..generic import (
     DictionaryObject,
     IndirectObject,
     NameObject,
-    TextStringObject,
     create_string_object,
     is_null_or_none,
 )
@@ -247,20 +246,10 @@ def measure_shown_string(
             horizontal_scaling=horizontal_scaling,
         )
         return codes, False, advance
-    # A str operand has no codes to measure: the glyph widths are those of its
-    # characters, and the spacing is that of the codes it was read from.
-    if isinstance(operand, TextStringObject):
-        # A content stream that was not parsed as bytes, like one changed by a
-        # PdfWriter, has text strings.
-        spacing = font.get_spacing(
-            font.decode(operand.get_original_bytes()),
-            character_spacing=character_spacing,
-            word_spacing=word_spacing,
-        )
-    else:
-        # The " " that plain mode adds for a gap in a TJ array: no code was shown.
-        spacing = 0.0
-    return operand, True, (font.get_advance(operand, font_size=font_size) + spacing * 1000) * horizontal_scaling
+    # A str operand, like the " " that plain mode adds for a gap in a TJ
+    # array, has no codes: the glyph widths are those of its characters, and
+    # no spacing applies.
+    return operand, True, font.get_advance(operand, font_size=font_size) * horizontal_scaling
 
 
 def get_display_str(

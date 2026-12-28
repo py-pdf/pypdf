@@ -38,14 +38,24 @@ from . import RESOURCE_ROOT, get_data_from_url
 def test_annotation_flags_returns_annotation_flag_type() -> None:
     annot = Text(rect=(0, 0, 100, 100), text="test")
 
-    # Without /F key, should return AnnotationFlag(0)
+    # Without explicit flags, should return AnnotationFlag(0)
     assert isinstance(annot.flags, AnnotationFlag)
     assert annot.flags == 0
+    assert annot["/F"] == NumberObject(0)
 
     # With /F key set as a NumberObject (as stored in PDFs)
     annot[NameObject("/F")] = NumberObject(4)
     assert isinstance(annot.flags, AnnotationFlag)
     assert annot.flags == AnnotationFlag.PRINT
+
+    # With flags passed to Text()
+    annot_with_flags = Text(
+        rect=(0, 0, 100, 100),
+        text="test",
+        flags=AnnotationFlag.PRINT,
+    )
+    assert annot_with_flags["/F"] == NumberObject(AnnotationFlag.PRINT)
+    assert annot_with_flags.flags == AnnotationFlag.PRINT
 
 
 def test_ellipse(pdf_file_path: Path) -> None:
