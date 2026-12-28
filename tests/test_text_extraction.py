@@ -673,6 +673,8 @@ def test_tj_gap_right_after_a_font_change_is_a_space() -> None:
         pytest.param(b"200 700 Td (RIGHT) Tj -150 0 Td ( LEFT) Tj", "RIGHT LEFT", id="starts-with-a-space"),
         # The empty string is where the text further left starts
         pytest.param(b"200 700 Td (RIGHT) Tj -150 0 Td () Tj (LEFT) Tj", "RIGHT LEFT", id="after-an-empty-string"),
+        # A number shows nothing, but it is where the text further left starts too
+        pytest.param(b"200 700 Td (RIGHT) Tj -150 0 Td 5 Tj (LEFT) Tj", "RIGHT LEFT", id="after-a-number"),
         # The offset belongs to the first move and does not count after the second
         pytest.param(
             b"1 0 0 1 200 700 Tm (RIGHT) Tj 1 0 0 1 50 700 Tm [-12000] TJ 1 0 0 1 50 700 Tm (LEFT) Tj",
@@ -693,6 +695,14 @@ def test_text_shown_left_of_the_previous_text(content_stream: bytes, expected: s
     """Text shown wholly before the previous text on its line is a new word, text drawn over it is not."""
     page = PdfReader(_page_with_helvetica(b"BT /F1 12 Tf " + content_stream + b" ET")).pages[0]
     assert page.extract_text() == expected
+
+
+def test_text_shown_left_of_a_form_xobject() -> None:
+    """The text of a form drawn first is the previous text, although the page has shown none itself."""
+    page_content = b"/Fx Do BT /F1 12 Tf -50 0 Td (LEFT) Tj ET"
+    form_content = b"BT /F1 12 Tf 100 0 Td (RIGHT) Tj ET"
+    page = PdfReader(_page_with_form_xobject(page_content, [1, 0, 0, 1, 0, 0], form_content)).pages[0]
+    assert page.extract_text() == "RIGHT LEFT"
 
 
 @pytest.mark.parametrize(
