@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798367118129,
+  "lastUpdate": 1798446262206,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -139661,6 +139661,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.004762795215263437",
             "extra": "mean: 463.46977560001505 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "princenzmw@gmail.com",
+            "name": "Prince Nzamuwe",
+            "username": "princenzmw"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "8c5feb3277e7b885758e0f6cc8f16d16a3ca6128",
+          "message": "BUG: Write /F instead of /Flags in Text annotation (#4726)\n\n* BUG: Write /F instead of /Flags in Text annotation\n\n* Use AnnotationDictionaryAttributes in Text and fold flag check into existing test\n\n---------\n\nCo-authored-by: Martin Thoma <info@martin-thoma.de>",
+          "timestamp": "2026-12-28T09:22:18+01:00",
+          "tree_id": "debc30115ce39fac2f98678a06b369faa8a239c8",
+          "url": "https://github.com/py-pdf/pypdf/commit/8c5feb3277e7b885758e0f6cc8f16d16a3ca6128"
+        },
+        "date": 1798446244366,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 10.753919712663182,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007089077117803538",
+            "extra": "mean: 92.9893496249985 msec\nrounds: 8"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 28.40401348994685,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0088057131580356",
+            "extra": "mean: 35.206292249999606 msec\nrounds: 32"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.523022480974879,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0096782247691786",
+            "extra": "mean: 1.9119637040000015 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 26.367490634848927,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0012403560682406566",
+            "extra": "mean: 37.92548990909046 msec\nrounds: 22"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.165177916879515,
+            "unit": "iter/sec",
+            "range": "stddev: 0.03941522548110276",
+            "extra": "mean: 6.054078044400001 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.7740651825816105,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0032826378673363192",
+            "extra": "mean: 563.6771465999942 msec\nrounds: 5"
           }
         ]
       }
