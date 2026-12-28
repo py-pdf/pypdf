@@ -93,6 +93,9 @@ class PlainTextAssembler:
         # A Td, Tm or T* that no text has been shown after yet, see move_text_position.
         self._pending_move: _PendingMove | None = None
 
+        # Whether the last character of self.text is a space added for a gap, with no text shown since.
+        self._has_added_space: bool = False
+
         # Text extraction variables
         self.text: str = ""
         self.output: str = ""
@@ -115,6 +118,7 @@ class PlainTextAssembler:
         self.rtl_dir = False
         self._line_span = None
         self._pending_move = None
+        self._has_added_space = False
 
     def compute_str_widths(self, str_widths: float) -> float:
         return str_widths / 1000
@@ -251,6 +255,8 @@ class PlainTextAssembler:
         # A positive offset moves the next glyph back (kerning), so only a negative one can be a gap.
         if -offset >= self._synthetic_space_threshold and previous and previous[-1] not in " \n":
             self.show_text(run=self.state.create_text_run(operand=" "))
+            # No space is added in an orientation that is not extracted.
+            self._has_added_space = self.text.endswith(" ")
         self._actual_str_size["str_widths"] = str_widths
 
     def _font_state(self) -> _FontState:
@@ -274,6 +280,7 @@ class PlainTextAssembler:
     ) -> None:
         """Handle common post-processing for text positioning operations."""
         text_was_empty = self.text == ""
+        text_length = len(self.text)
         if font_state is None:
             font_state = self._font_state()
         try:
@@ -293,6 +300,9 @@ class PlainTextAssembler:
                 self._line_span,
                 measure_widths,
             )
+            # The check either adds a space to the text or moves the text to the output.
+            if len(self.text) > text_length:
+                self._has_added_space = True
             if text_was_empty or self.text == "":
                 self.memo_cm = self.state.cm_matrix.copy()
                 self.memo_tm = self.state.tm_matrix.copy()
@@ -304,6 +314,8 @@ class PlainTextAssembler:
         state = self.state
         advance = 0.0
         if orient(mult(state.tm_matrix, state.cm_matrix)) in self.orientations:
+            if self._has_added_space:
+                self._remove_added_space(run=run)
             if run.is_text:
                 self.text += run.codes
             else:
@@ -324,6 +336,17 @@ class PlainTextAssembler:
                 self._last_run = run, state.horizontal_scaling
         self._actual_str_size["str_widths"] += advance
         self._actual_str_size["str_height"] = run.font_size
+
+    def _remove_added_space(self, *, run: TextRun) -> None:
+        """Remove the space added for a gap if the run, the next text after it, starts with a space."""
+        shown = run.codes if run.is_text else "".join(run.font.get_unicode_characters(run.codes))
+        if not shown:
+            return
+        self._has_added_space = False
+        if shown[0] == " ":
+            # The PDF has its own space at this gap, so the added one would double it. The text is
+            # empty if a Tf has already moved the added space to the output.
+            self.text = self.text[:-1]
 
     def _flush_text(self) -> None:
         """Flush accumulated text to output and call visitor if present."""
