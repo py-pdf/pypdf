@@ -25,7 +25,7 @@ from pypdf import (
 from pypdf._doc_common import PdfDocCommon
 from pypdf._utils import _TraversalState, get_stream_data
 from pypdf._writer import _NamedDestinationIndex, _RootPagePrefix
-from pypdf.annotations import Link, Text
+from pypdf.annotations import Link, Popup, Text
 from pypdf.constants import FieldDictionaryAttributes
 from pypdf.errors import DeprecationError, LimitReachedError, PageSizeNotDefinedError, PdfReadError, PyPdfError
 from pypdf.generic import (
@@ -6007,3 +6007,69 @@ def test_clone_from_reader__with_indirect_trailer_size() -> None:
     reader = PdfReader(RESOURCE_ROOT / "toy.pdf")
     reader.trailer[NameObject("/Size")] = IndirectObject(1, 0, reader)
     assert _clone_and_count_pages(reader) == 1
+
+
+def _reload(writer: PdfWriter) -> PdfReader:
+    output = BytesIO()
+    writer.write(output)
+    return PdfReader(output)
+
+
+@pytest.mark.parametrize("position", [None, 0])
+def test_merge__repeated_page_keeps_annotations(position: int | None) -> None:
+    """Every copy of a page listed multiple times gets its own annotations."""
+    source = PdfWriter()
+    for _ in range(3):
+        source.add_blank_page(width=200, height=200)
+    text = source.add_annotation(0, Text(text="note", rect=(10, 10, 30, 30)))
+    source.add_annotation(0, Popup(rect=(30, 30, 90, 90), parent=text))
+    source.add_annotation(0, Link(rect=(40, 40, 60, 60), url="https://example.com"))
+    source.add_annotation(0, Link(rect=(70, 70, 90, 90), target_page_index=1))
+
+    writer = PdfWriter()
+    writer.merge(position, _reload(source), pages=[0, 1, 0, 2, 0])
+    reader = _reload(writer)
+
+    assert [len(page.get("/Annots", ())) for page in reader.pages] == [4, 0, 4, 0, 4]
+    references = set()
+    for index in (0, 2, 4):
+        page = reader.pages[index]
+        annotations = page["/Annots"]
+        references.update(annotations)
+        assert all(
+            annotation.get_object().raw_get("/P") == page.indirect_reference for annotation in annotations
+        )
+        text, popup, _, link = annotations
+        assert popup.get_object().raw_get("/Parent") == text
+        assert link.get_object()["/Dest"][0] == reader.pages[1].indirect_reference
+    assert len(references) == 12
+
+
+def test_append__repeated_page_keeps_form_fields() -> None:
+    """Form fields without a parent field are registered for every copy of a repeated page."""
+    writer = PdfWriter()
+    writer.append(RESOURCE_ROOT / "form.pdf", pages=[0, 0])
+    reader = _reload(writer)
+
+    widgets = [page["/Annots"][0] for page in reader.pages]
+    assert widgets[0] != widgets[1]
+    fields = reader.root_object["/AcroForm"]["/Fields"]
+    assert len(fields) == 2
+    assert set(fields) == set(widgets)
+
+
+def test_append__repeated_page_keeps_kids_of_parent_fields() -> None:
+    """Parent fields know the widgets of every copy of a repeated page, even after another merge."""
+    source = PdfReader(RESOURCE_ROOT / "libreoffice-form.pdf")
+    writer = PdfWriter()
+    writer.append(source, pages=[0, 0])
+    writer.append(source, pages=[0])
+    reader = _reload(writer)
+
+    assert [len(page["/Annots"]) for page in reader.pages] == [9, 9, 9]
+    assert set(reader.pages[0]["/Annots"]).isdisjoint(reader.pages[1]["/Annots"])
+    for page in reader.pages[:2]:
+        children = [annotation for annotation in page["/Annots"] if "/Parent" in annotation.get_object()]
+        assert len(children) == 2
+        for child in children:
+            assert child in child.get_object()["/Parent"]["/Kids"]
