@@ -84,7 +84,10 @@ class Predictor:
             return bytes(data_mut)
         # PNG prediction:
         if 10 <= predictor <= 15:
-            return self._decode_png_prediction(data, columns, row_length)
+            # The PNG filters use the byte at the same place in the pixel to the left, or
+            # the previous byte if a pixel is smaller than a byte (ISO/IEC 15948:2004, 9.2).
+            bpp = math.ceil(colors * bits_per_component / 8)
+            return self._decode_png_prediction(data, bpp, row_length)
         raise PdfReadError(f"Unsupported predictor {predictor!r}")
 
     @staticmethod
@@ -150,7 +153,7 @@ class Predictor:
         return bytes(output)
 
     @staticmethod
-    def _decode_png_prediction(data: bytes, columns: int, row_length: int) -> bytes:
+    def _decode_png_prediction(data: bytes, bpp: int, row_length: int) -> bytes:
         # PNG prediction can vary from row to row
         if (remainder := len(data) % row_length) != 0:
             logger_warning("Image data is not rectangular. Adding padding.", source=__name__)
@@ -158,7 +161,6 @@ class Predictor:
             assert len(data) % row_length == 0
         output = bytearray()
         previous_row_data = bytearray(row_length)
-        bpp = (row_length - 1) // columns  # recomputed locally to not change params
         # Masks to add all bytes of two rows at once, without carrying over into the next byte.
         low_mask = int.from_bytes(b"\x7f" * row_length, "big")
         high_mask = int.from_bytes(b"\x80" * row_length, "big")
