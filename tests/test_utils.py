@@ -642,6 +642,27 @@ def test_parse_datetime_err():
     assert parse_iso8824_date("D:20210408054711").tzinfo is None
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        # 30 February and month 13 do not exist. These used to be read as
+        # 3 February and 30 January at 01:00 because strptime() also
+        # accepts single-digit fields.
+        "D:20240230",
+        "D:20241301",
+        # Truncated fields are not a valid PDF date either.
+        "D:20241",
+        "D:2024011",
+        "D:2024010112000",
+        "D:20240101120000+24'00'",
+        "D:20240101120000+05'60'",
+    ],
+)
+def test_parse_datetime_rejects_malformed_fields(text):
+    with pytest.raises(ValueError, match=r"^Can not convert date: "):
+        parse_iso8824_date(text)
+
+
 def test_format_iso8824_date():
     """Test format_iso8824_date function with timezone handling."""
     dt_naive = datetime(2021, 3, 18, 12, 7, 56)
@@ -659,6 +680,11 @@ def test_format_iso8824_date():
     dt_negative = datetime(2021, 3, 18, 12, 7, 56, tzinfo=timezone(timedelta(hours=-5, minutes=-30)))
     result = format_iso8824_date(dt_negative)
     assert result == "D:20210318120756-05'30'"
+
+    # The year is always four digits, so it can be read back.
+    dt_old = datetime(999, 1, 2, 3, 4, 5)
+    assert format_iso8824_date(dt_old) == "D:09990102030405"
+    assert parse_iso8824_date(format_iso8824_date(dt_old)) == dt_old
 
 
 def test_format_iso8824_date_roundtrip():
