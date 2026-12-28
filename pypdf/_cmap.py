@@ -224,8 +224,9 @@ def _parse_to_unicode(
     if isinstance(to_unicode_dictionary, StreamObject):
         cmap_bytes = to_unicode_dictionary._get_data_without_caching()
     else:
-        # Non-stream values such as /Identity have no CMap data to parse. A
-        # minimal two-byte range is sufficient to infer the source-code width.
+        # /Encoding is a name. That means that we have no CMap stream data to parse and
+        # we don't support parsing predefined CMaps yet. Fall back to processing the full
+        # codespace range of 0000-FFFF, assuming 2-byte encoding length.
         cmap_bytes = b"beginbfrange\n<0000> <0001> <0000>\nendbfrange"
     if isinstance(cmap_bytes, str):
         cmap_bytes = cmap_bytes.encode()
