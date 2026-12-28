@@ -74,6 +74,8 @@ class Predictor:
         # TIFF prediction:
         if predictor == 2:
             row_length -= 1  # remove the predictor byte
+            if bits_per_component == 16:
+                return self._decode_tiff_prediction_16_bit(data, columns, colors)
             bpp = row_length // columns
             data_mut = bytearray(data)
             for i in range(len(data_mut)):
@@ -82,7 +84,10 @@ class Predictor:
             return bytes(data_mut)
         # PNG prediction:
         if 10 <= predictor <= 15:
-            return self._decode_png_prediction(data, columns, row_length)
+            # The PNG filters use the byte at the same place in the pixel to the left, or
+            # the previous byte if a pixel is smaller than a byte (ISO/IEC 15948:2004, 9.2).
+            bpp = math.ceil(colors * bits_per_component / 8)
+            return self._decode_png_prediction(data, bpp, row_length)
         raise PdfReadError(f"Unsupported predictor {predictor!r}")
 
     @staticmethod
@@ -115,7 +120,40 @@ class Predictor:
         return columns, colors, bits_per_component
 
     @staticmethod
-    def _decode_png_prediction(data: bytes, columns: int, row_length: int) -> bytes:
+    def _decode_tiff_prediction_16_bit(data: bytes, columns: int, colors: int) -> bytes:
+        # Each sample is the sum of itself and the sample of the previous pixel of the
+        # row, modulo 65536. The samples are big-endian 16-bit values, so adding the
+        # data byte by byte would drop the carry from the low into the high byte.
+        row_length = columns * colors * 2  # number of bytes
+        # Masks to add all samples of a row at once, without carrying over into the next sample.
+        low_mask = int.from_bytes(b"\x7f\xff" * (columns * colors), "big")
+        high_mask = int.from_bytes(b"\x80\x00" * (columns * colors), "big")
+        stride = colors * 2 * 8  # bits of one pixel
+        output = bytearray()
+        for row in range(0, len(data), row_length):
+            row_data = data[row : row + row_length]
+            length = len(row_data) // 2 * 2  # a truncated sample is kept as it is
+            shift = (row_length - length) * 8
+            row_low_mask = low_mask >> shift
+            row_high_mask = high_mask >> shift
+            current = int.from_bytes(row_data[:length], "big")
+            # The running sums are built up in ceil(log2(columns)) steps: adding the
+            # samples of neighboring pixels gives the sums of two, adding those of
+            # pixels two apart the sums of four, and so on.
+            distance = stride
+            while distance < length * 8:
+                previous = current >> distance
+                # The low 15 bits of each sample are added without carrying into the next
+                # sample, the high bit of each sample is added with XOR, dropping its carry.
+                low_sum = (current & row_low_mask) + (previous & row_low_mask)
+                high_bits = (current ^ previous) & row_high_mask
+                current = low_sum ^ high_bits
+                distance *= 2
+            output += current.to_bytes(length, "big") + row_data[length:]
+        return bytes(output)
+
+    @staticmethod
+    def _decode_png_prediction(data: bytes, bpp: int, row_length: int) -> bytes:
         # PNG prediction can vary from row to row
         if (remainder := len(data) % row_length) != 0:
             logger_warning("Image data is not rectangular. Adding padding.", source=__name__)
@@ -123,7 +161,6 @@ class Predictor:
             assert len(data) % row_length == 0
         output = bytearray()
         previous_row_data = bytearray(row_length)
-        bpp = (row_length - 1) // columns  # recomputed locally to not change params
         # Masks to add all bytes of two rows at once, without carrying over into the next byte.
         low_mask = int.from_bytes(b"\x7f" * row_length, "big")
         high_mask = int.from_bytes(b"\x80" * row_length, "big")

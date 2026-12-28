@@ -2,6 +2,15 @@
 
 We strive to provide a library with secure defaults.
 
+## Dependencies
+
+pypdf relies on third-party dependencies for some functionality, which are
+installed via optional extras (see [installation](installation.md)). Our
+dependency declarations only use lower bounds. They mark the minimum version
+of the dependency which is required at the moment as far as we know. Users
+are expected to keep their dependencies up to date, especially when
+processing PDF documents from untrusted sources.
+
 ## Configuration
 
 ### Global

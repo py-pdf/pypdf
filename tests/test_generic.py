@@ -860,11 +860,16 @@ def test_rectangleobject():
 
 def test_rectangleobject__accepts_an_array_object():
     """A /MediaBox read from a PDF arrives as an ArrayObject, not a tuple."""
-    ro = RectangleObject(ArrayObject([
+    coordinates = ArrayObject([
         NumberObject(0), NumberObject(0), NumberObject(612), NumberObject(792)
-    ]))
+    ])
+    ro = RectangleObject(coordinates)
 
     assert list(ro) == [0, 0, 612, 792]
+    assert ro.left is coordinates[0]
+    assert ro.bottom is coordinates[1]
+    assert ro.right is coordinates[2]
+    assert ro.top is coordinates[3]
 
 
 @pytest.mark.parametrize(
@@ -2041,3 +2046,19 @@ def test_decode_pdfdocencoding_performance():
         f"Executed {instruction_count:,} bytecode instructions, "
         f"expected fewer than {max_allowed_instructions:,}"
     )
+
+
+def test_content_stream__indirect_reference_operand():
+    """An indirect reference is not a valid content stream operand (ISO 32000-1, 7.8.2).
+
+    Reading the operations raises PdfReadError naming the reference and the
+    position it was found at, because there is no document to resolve it in.
+    """
+    stream = DecodedStreamObject()
+    stream.set_data(b"12 0 R\nQ\n")
+    content_stream = ContentStream(stream=stream, pdf=None)
+    with pytest.raises(
+        PdfReadError,
+        match=r"^Indirect reference b'12 0 R\\n' found where a direct object is required, at 0$",
+    ):
+        content_stream.operations
