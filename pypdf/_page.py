@@ -2020,11 +2020,11 @@ class PageObject(DictionaryObject):
                 "utf-8"
             )
 
-        assembler = _layout_mode.LayoutTextAssembler(strip_rotated)
+        assembler = _layout_mode.LayoutTextAssembler(strip_rotated=strip_rotated)
         context = TextExtractionContext(self.pdf)
         with get_font_cache(self.pdf) as context.font_cache:
             interpret_content(self, assembler, context, PageAttributes.CONTENTS)
-        bt_groups = assembler.finish(debug_path)
+        bt_groups = assembler.finish(debug_path=debug_path)
 
         if not bt_groups:
             return ""

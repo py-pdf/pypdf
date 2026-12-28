@@ -154,7 +154,7 @@ class TextState:
         state._graphics_state_stack = []
         return state
 
-    def create_text_run(self, operand: str | bytes) -> TextRun:
+    def create_text_run(self, *, operand: str | bytes) -> TextRun:
         """Measure a string shown in the current state."""
         if isinstance(operand, TextStringObject):
             # A content stream that was not parsed as bytes, like one that a
@@ -205,25 +205,25 @@ class TextAssembler(Protocol):
     def concatenate_matrix(self) -> None:
         """Handle cm, after the current transformation matrix was changed."""
 
-    def set_font(self, previous_font_resource: DictionaryObject | None, previous_font_size: float) -> None:
+    def set_font(self, *, previous_font_resource: DictionaryObject | None, previous_font_size: float) -> None:
         """Handle Tf, after the font was changed from the given one."""
 
     def move_text_position(self) -> None:
         """Handle a move of the text position, after the text matrix changed."""
 
-    def show_text(self, run: TextRun | None) -> None:
+    def show_text(self, *, run: TextRun | None) -> None:
         """Handle a shown string; None for an operand that is no string."""
 
-    def adjust_text_position(self, offset: float) -> None:
+    def adjust_text_position(self, *, offset: float) -> None:
         """Handle a number in a TJ array, in 1/1000 of a text space unit."""
 
     def begin_xobject(self) -> None:
         """Handle Do, before the XObject is read."""
 
-    def create_form_assembler(self, xform: StreamObject) -> "TextAssembler":
+    def create_form_assembler(self, *, xform: StreamObject) -> "TextAssembler":
         """Create the assembler of a form XObject, at the Do that paints it."""
 
-    def add_form_text(self, assembler: "TextAssembler") -> None:
+    def add_form_text(self, *, assembler: "TextAssembler") -> None:
         """Add the text of a form XObject, built by create_form_assembler()."""
 
     def end_xobject(self) -> None:
@@ -434,7 +434,9 @@ class TextInterpreter:
             raise
         except Exception:
             pass  # keep previous size
-        self.assembler.set_font(previous_font_resource, previous_font_size)
+        self.assembler.set_font(
+            previous_font_resource=previous_font_resource, previous_font_size=previous_font_size
+        )
 
     # Text positioning, 9.4.2
 
@@ -475,9 +477,9 @@ class TextInterpreter:
 
     def _handle_tj(self, operands: list[Any]) -> None:
         if operands and isinstance(operands[0], (str, bytes)):
-            self.assembler.show_text(self.state.create_text_run(operands[0]))
+            self.assembler.show_text(run=self.state.create_text_run(operand=operands[0]))
         else:
-            self.assembler.show_text(None)
+            self.assembler.show_text(run=None)
 
     def _handle_tj_array(self, operands: list[Any]) -> None:
         if not operands or not isinstance(operands[0], ArrayObject):
@@ -485,9 +487,9 @@ class TextInterpreter:
         for element in operands[0]:
             # A name is a str too, but not text to show
             if isinstance(element, (str, bytes)) and not isinstance(element, NameObject):
-                self.assembler.show_text(self.state.create_text_run(element))
+                self.assembler.show_text(run=self.state.create_text_run(operand=element))
             if isinstance(element, (int, float, NumberObject, FloatObject)):
-                self.assembler.adjust_text_position(float(element))
+                self.assembler.adjust_text_position(offset=float(element))
 
     def _handle_move_and_show(self, operands: list[Any]) -> None:
         self._handle_t_star([])
@@ -618,8 +620,8 @@ def _interpret_form_xobject(
             has_inherited_font=assembler.forms_inherit_text_state and assembler.state.font_resource is not None,
         )
         if text_content is not None:
-            form_assembler = assembler.create_form_assembler(xform)
+            form_assembler = assembler.create_form_assembler(xform=xform)
             _interpret_operators(text_content, form_assembler, context)
-            assembler.add_form_text(form_assembler)
+            assembler.add_form_text(assembler=form_assembler)
     finally:
         context.known_ids.discard(xform_id)

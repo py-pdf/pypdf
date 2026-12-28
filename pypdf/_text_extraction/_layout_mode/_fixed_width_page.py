@@ -81,33 +81,41 @@ class LayoutTextAssembler:
 
     def __init__(
         self,
-        strip_rotated: bool = True,
         *,
+        strip_rotated: bool = True,
         state: TextState | None = None,
         form_matrix: list[float] | None = None,
         tj_ops: list[TextStateParams] | None = None,
         bt_groups: list[BTGroup] | None = None,
     ) -> None:
         self.state = TextState() if state is None else state
-        # From the space of a form XObject to the space of the page; None for a page
+
         self._form_matrix = form_matrix
+        """From form space to the space of the page; None for a page."""
+
         self.strip_rotated = strip_rotated
-        # 1 entry per string shown in a text object, of the page and its forms
+        """Whether to leave out text that is rotated with respect to the page."""
+
         self.tj_ops: list[TextStateParams] = [] if tj_ops is None else tj_ops
-        # 1 entry per line of text rendered within each BT/ET operation
+        """One entry per string shown in a text object, of the page and its forms."""
+
         self.bt_groups: list[BTGroup] = [] if bt_groups is None else bt_groups
-        # The strings of the current text object; None outside of one
+        """One entry per line of text rendered within each BT/ET operation."""
+
         self._text_object: list[TextStateParams] | None = None
-        # How far the text position has moved from the text line matrix
+        """The strings of the current text object; None outside of one."""
+
         self._displacement: float | None = None
-        # The advance of the last string, until a TJ number or a string adds it
+        """How far the text position has moved from the text line matrix."""
+
         self._pending_advance: float | None = None
+        """The advance of the last string, until a TJ number or a string adds it."""
 
     def _reset_text_position(self) -> None:
         self._displacement = None
         self._pending_advance = None
 
-    def _add_displacement(self, displacement: float) -> None:
+    def _add_displacement(self, *, displacement: float) -> None:
         self._displacement = displacement if self._displacement is None else self._displacement + displacement
 
     def begin_text(self) -> None:
@@ -119,49 +127,51 @@ class LayoutTextAssembler:
 
     def end_text(self) -> None:
         if self._text_object is not None:
-            self._group_text_object(self._text_object)
+            self._group_text_object(tj_ops=self._text_object)
             self._text_object = None
         self._reset_text_position()
 
     def concatenate_matrix(self) -> None:
         pass
 
-    def set_font(self, previous_font_resource: DictionaryObject | None, previous_font_size: float) -> None:
+    def set_font(self, *, previous_font_resource: DictionaryObject | None, previous_font_size: float) -> None:
         pass
 
     def move_text_position(self) -> None:
         self._reset_text_position()
 
-    def show_text(self, run: TextRun | None) -> None:
+    def show_text(self, *, run: TextRun | None) -> None:
         if run is None or self._text_object is None:
             return
         if self._pending_advance is not None:
             # The string before this one was not followed by a TJ number
-            self._add_displacement(self._pending_advance / 1000.0)
-        tj_op = self._create_text_state_params(run)
+            self._add_displacement(displacement=self._pending_advance / 1000.0)
+        tj_op = self._create_text_state_params(run=run)
         self._text_object.append(tj_op)
         self.tj_ops.append(tj_op)
         self._pending_advance = run.advance
 
-    def adjust_text_position(self, offset: float) -> None:
+    def adjust_text_position(self, *, offset: float) -> None:
         state = self.state
         advance = 0.0 if self._pending_advance is None else self._pending_advance
-        self._add_displacement((advance - offset * state.font_size * state.horizontal_scaling) / 1000.0)
+        self._add_displacement(
+            displacement=(advance - offset * state.font_size * state.horizontal_scaling) / 1000.0
+        )
         self._pending_advance = None
 
     def begin_xobject(self) -> None:
         pass
 
-    def create_form_assembler(self, xform: StreamObject) -> "LayoutTextAssembler":
+    def create_form_assembler(self, *, xform: StreamObject) -> "LayoutTextAssembler":
         return LayoutTextAssembler(
-            self.strip_rotated,
+            strip_rotated=self.strip_rotated,
             state=self.state.create_form_state(),
-            form_matrix=self._get_form_matrix(xform),
+            form_matrix=self._get_form_matrix(xform=xform),
             tj_ops=self.tj_ops,
             bt_groups=self.bt_groups,
         )
 
-    def _get_form_matrix(self, xform: StreamObject) -> list[float]:
+    def _get_form_matrix(self, *, xform: StreamObject) -> list[float]:
         """Get the transformation from form space to the space of the page (8.10.1)."""
         matrix = self.state.cm_matrix
         try:
@@ -172,7 +182,7 @@ class LayoutTextAssembler:
             pass  # a missing or malformed /Matrix is the identity matrix
         return matrix if self._form_matrix is None else mult(matrix, self._form_matrix)
 
-    def add_form_text(self, assembler: TextAssembler) -> None:
+    def add_form_text(self, *, assembler: TextAssembler) -> None:
         # The form shares the lists of this assembler; only a text object it
         # left open is still to be grouped.
         cast(LayoutTextAssembler, assembler)._end_open_text_object()
@@ -180,7 +190,7 @@ class LayoutTextAssembler:
     def end_xobject(self) -> None:
         pass
 
-    def _create_text_state_params(self, run: TextRun) -> TextStateParams:
+    def _create_text_state_params(self, *, run: TextRun) -> TextStateParams:
         """Place a string on the page."""
         state = self.state
         transform = state.tm_matrix
@@ -207,7 +217,7 @@ class LayoutTextAssembler:
             logger_warning("Unbalanced target operations, expected b'ET'.", source=__name__)
             self.end_text()
 
-    def _group_text_object(self, tj_ops: list[TextStateParams]) -> None:
+    def _group_text_object(self, *, tj_ops: list[TextStateParams]) -> None:
         """Group the strings of a text object into lines."""
         if not tj_ops:
             return
@@ -267,15 +277,15 @@ class LayoutTextAssembler:
         if _text:
             bt_groups.append(bt_group(tj_ops[bt_idx], _text, last_displaced_tx))
 
-    def finish(self, debug_path: Path | None = None) -> list[BTGroup]:
+    def finish(self, *, debug_path: Path | None = None) -> list[BTGroup]:
         """
         Get the lines of all text objects, left aligned and sorted from the top.
 
         Args:
-            debug_path (Path, optional): Path to a directory for saving debug output.
+            debug_path: Path to a directory for saving debug output.
 
         Returns:
-            List[BTGroup]: list of dicts of text rendered by each BT operator
+            One group per line of text within each text object.
 
         """
         self._end_open_text_object()

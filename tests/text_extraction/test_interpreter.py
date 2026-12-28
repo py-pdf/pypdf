@@ -33,8 +33,8 @@ def test_text_run__text_string_is_shown_as_its_bytes(codes: bytes) -> None:
     state.font = Font(name="Test", encoding={65: "A", 32: " "}, character_map={}, character_widths={"default": 500})
     state.word_spacing = 2.0
 
-    text_string_run = state.create_text_run(TextStringObject(codes))
-    bytes_run = state.create_text_run(codes)
+    text_string_run = state.create_text_run(operand=TextStringObject(codes))
+    bytes_run = state.create_text_run(operand=codes)
 
     assert text_string_run == bytes_run
     assert not text_string_run.is_text
@@ -50,8 +50,8 @@ def test_text_run__python_string_is_text_and_not_codes() -> None:
     state = TextState()
     state.font = Font(name="Test", encoding={}, character_map={" ": "X"}, character_widths={"default": 500})
 
-    assert state.create_text_run(b" ").get_text() == "X"
-    assert state.create_text_run(" ").get_text() == " "
+    assert state.create_text_run(operand=b" ").get_text() == "X"
+    assert state.create_text_run(operand=" ").get_text() == " "
 
 
 @pytest.mark.parametrize(

@@ -133,13 +133,13 @@ class PlainTextAssembler:
             if self.visitor_text is not None:
                 self.visitor_text("\n", self.memo_cm, self.memo_tm, self.state.font_resource, self.state.font_size)
 
-    def create_form_assembler(self, xform: StreamObject) -> "PlainTextAssembler":
+    def create_form_assembler(self, *, xform: StreamObject) -> "PlainTextAssembler":
         """Create the PlainTextAssembler that builds the text of a form XObject."""
         assembler = PlainTextAssembler()
         assembler.initialize_extraction(self.orientations, self.visitor_text)
         return assembler
 
-    def add_form_text(self, assembler: Any) -> None:
+    def add_form_text(self, *, assembler: Any) -> None:
         """Add the text of a form XObject, built by create_form_assembler()."""
         # Each text piece inside the form has already been reported via visitor_text
         # while the form was being interpreted (issue #4079).
@@ -180,7 +180,7 @@ class PlainTextAssembler:
             # text line matrix (see adjust_text_position).
             self._pending_move.str_widths += str_widths
 
-    def show_text(self, run: TextRun | None) -> None:
+    def show_text(self, *, run: TextRun | None) -> None:
         """Show a string after the pending move; None for an operand that is no string."""
         if self._pending_move is not None:
             pending_move = self._pending_move
@@ -188,10 +188,10 @@ class PlainTextAssembler:
             self._post_process_text_operation(pending_move.str_widths, pending_move.font_state)
         if run is not None:
             self._previous_synthetic_space_threshold = None
-            self._add_run(run)
+            self._add_run(run=run)
         self._post_process_text_operation(0.0)
 
-    def adjust_text_position(self, offset: float) -> None:
+    def adjust_text_position(self, *, offset: float) -> None:
         """Add a space for a word gap in a TJ array and count the offset in the text width."""
         if self._pending_move is not None:
             # No glyph has been shown since the last Td, Tm or T*, so the offset only moves where the
@@ -210,7 +210,7 @@ class PlainTextAssembler:
         previous = self.text or self.output
         # A positive offset moves the next glyph back (kerning), so only a negative one can be a gap.
         if -offset >= self._synthetic_space_threshold and previous and previous[-1] not in " \n":
-            self.show_text(self.state.create_text_run(" "))
+            self.show_text(run=self.state.create_text_run(operand=" "))
         self._actual_str_size["str_widths"] = str_widths
 
     def _font_state(self) -> _FontState:
@@ -253,7 +253,7 @@ class PlainTextAssembler:
         except OrientationNotFoundError:
             pass
 
-    def _add_run(self, run: TextRun) -> None:
+    def _add_run(self, *, run: TextRun) -> None:
         """Add a string shown in an extracted orientation; count its width."""
         state = self.state
         advance = 0.0
@@ -286,7 +286,7 @@ class PlainTextAssembler:
         self.memo_cm = self.state.cm_matrix.copy()
         self.memo_tm = self.state.tm_matrix.copy()
 
-    def set_font(self, previous_font_resource: DictionaryObject | None, previous_font_size: float) -> None:
+    def set_font(self, *, previous_font_resource: DictionaryObject | None, previous_font_size: float) -> None:
         """Handle Tf, after the font was changed from the given one."""
         if self.text != "":
             self._previous_synthetic_space_threshold = self._synthetic_space_threshold
