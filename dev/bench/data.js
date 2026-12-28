@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798462717071,
+  "lastUpdate": 1798462874437,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -194773,6 +194773,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.023168344196189718",
             "extra": "mean: 653.9192373999981 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "info@martin-thoma.de",
+            "name": "Martin Thoma",
+            "username": "MartinThoma"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a5b47f55b25efb41eefabfbf7f5125058d8b520f",
+          "message": "ENH: Extract layout mode text with the shared content stream interpreter (#4727)\n\n* ENH: Extract layout mode text with the shared content stream interpreter\n\nLayout mode had an interpreter of its own, which disagreed with plain\nmode's. It is now a second assembler of the TextInterpreter, so that both\nmodes read content streams the same way (see the ideas collected in\n#3792).\n\n## The Problem\n\nrecurse_to_target_op() and text_show_operations() walked the operators of\nthe page with TextStateManager:\n\n* Do was ignored, so the text of form XObjects was missing (#4660).\n* A cm of the page outside q and Q was ignored.\n* A string shown by Tj did not move the text position, so in\n  \"(Something) Tj ([cited]) Tj\" both strings started at the same x.\n* q saved only the font and its size, so Tc, Tw, Tz, TL and Ts set\n  between q and Q stayed after Q (ISO 32000-2:2020, 8.4.2 and 9.3.1).\n* Text shown before the first Tf raised PdfReadError, and the text of a\n  text object without ET was dropped.\n\n## The Solution\n\nThe TextInterpreter now talks to a TextAssembler, a protocol with one class\nper mode:\n\n* PlainTextAssembler is TextExtraction under a new name.\n* LayoutTextAssembler in _fixed_width_page.py groups the strings of a text\n  object into lines with the code of recurse_to_target_op(). It places the\n  text of a form XObject with the form's matrix. The form starts with the\n  text state at its Do, such as the font and Ts (8.10.1). Plain mode still\n  starts it with the defaults, as on main.\n\nThe interpreter measures each shown string once, as a TextRun with its\ncodes, advance and font, instead of leaving that to each mode. TextState\nalso holds the text rise. TextStateManager is removed.\n\nThe table of operator handlers belongs to the class now. Handlers bound to\nthe interpreter were a reference cycle, which kept the strings of a page in\nmemory until the next garbage collection.\n\nThe interpreter changes in three places, for both modes:\n\n* A text string operand, as in a content stream that a PdfWriter changed,\n  is shown as its original bytes.\n* cm and Tm take the 6 operands nearest to them, as layout mode has done\n  since #4283; plain mode took the first 6.\n* Tf with a name that is not in the resources logs a warning, as layout\n  mode did.\n\n## Architecture\n\nBefore, each mode had its own interpreter for the content stream (red:\nremoved by this commit):\n\n```mermaid\nflowchart LR\n    plain[\"Plain mode\"] --> interpreter[\"TextInterpreter<br/>operators, TextState, form XObjects\"]\n    interpreter --> extraction[\"TextExtraction<br/>spaces, line breaks, visitor_text\"]\n\n    layout[\"Layout mode\"] --> recurse[\"recurse_to_target_op()<br/>the same operators again, no form XObjects\"]\n    recurse <--> manager[\"TextStateManager<br/>its own matrices and text state\"]\n    recurse --> grid[\"y_coordinate_groups()<br/>fixed_width_page()\"]\n\n    classDef removed fill:#fdeceb,stroke:#b3261e,color:#7a1a14,stroke-dasharray:6 4\n    class recurse,manager removed\n```\n\nAfter, one interpreter reads the content stream for both modes. It passes\neach shown string as a `TextRun` to a `TextAssembler`, a protocol with one\nclass per mode (green: new):\n\n```mermaid\nflowchart LR\n    plain[\"Plain mode\"] --> interpreter[\"TextInterpreter<br/>operators, TextState, form XObjects\"]\n    layout[\"Layout mode\"] --> interpreter\n    interpreter -- \"TextRun\" --> plainAssembler[\"PlainTextAssembler<br/>TextExtraction, renamed\"]\n    interpreter -- \"TextRun\" --> layoutAssembler[\"LayoutTextAssembler<br/>places strings, groups them into lines\"]\n    layoutAssembler --> grid[\"y_coordinate_groups()<br/>fixed_width_page()\"]\n\n    classDef added fill:#dcf5e3,stroke:#1a7f37,color:#0b4a1e\n    class layoutAssembler added\n```\n\n## Behavior\n\nThe plain text and every visitor call are the same as on main for the first\npages (2 to 5) of 436 PDFs; one of them logs the new font warning.\n\nA cm outside of q and Q now counts for the orientation of text in layout\nmode. In resources/test Orient.pdf, the upside-down text is therefore left\nout by default. With layout_mode_strip_rotated=False, its lines are up to\n2,671 columns wide instead of 51; main gives the same if the content is\nwrapped in q and Q.\n\n## Whitespace benchmark\n\nWhitespace benchmark of py-pdf/benchmarks (text-extraction-corpus, d3e5e8b):\n651 PDFs with up to 10 pages each, main at 94bc845c against this commit.\nWhitespace errors, compared with the reference text:\n\n|                 | Plain main | Plain this | Layout main | Layout this |\n| :-------------- | ---------: | ---------: | ----------: | ----------: |\n| Split words     |      1,479 |      1,479 |       1,759 |       1,098 |\n| Merged words    |      4,365 |      4,365 |       3,319 |       3,122 |\n| Split lines     |        414 |        414 |         187 |         194 |\n| Merged lines    |        780 |        780 |         688 |         711 |\n| PDFs that raise |         13 |         13 |          15 |          13 |\n\nIn plain mode, none of the 2,857 pages changed. In layout mode, the text of\n824 of 2,855 pages changed. 86 of them gain text, mostly of form XObjects,\nand none loses text. The changed pages by measure:\n\n|                   | Better | Same | Worse |\n| :---------------- | -----: | ---: | ----: |\n| Whitespace errors |    177 |  288 |    21 |\n| Similarity        |    155 |  319 |    12 |\n| Column deviation  |    263 |  113 |    88 |\n\n* The largest improvement is page 1 of safedocs-7697968, with 1 whitespace\n  error instead of 81.\n* On 7 of the 21 pages with more whitespace errors, main left out text, so\n  the errors are in text that is new. Page 1 of tika-908104 has the most,\n  with 30 merged words; main returns no text for it.\n* The largest regression in text that main has too is in safedocs-6281473,\n  with 20 split words on 3 pages instead of 0, such as \"Anti -Doping\". The\n  file sets Tc between q and Q. Main kept it after Q, which made every\n  character wider and hid small gaps.\n* The other 11 pages have 1 to 3 more errors each.\n\n## Speed\n\nStandard benchmark of py-pdf/benchmarks (d3e5e8b): the text of all pages of\nits 15 documents, main at 94bc845c against this commit, CPU seconds, Python\n3.14, best of 6 for plain and of 3 for layout mode. The benchmark itself\nonly uses plain mode; layout mode was measured in the same way.\n\n| Document     | Pages | Plain main | Plain this | Layout main | Layout this | Layout speedup |\n| :----------- | ----: | ---------: | ---------: | ----------: | ----------: | -------------: |\n| 2201.00214   |    22 |       7.10 |       7.57 |        9.16 |        7.09 |          1.29x |\n| GeoTopo-book |   117 |       2.27 |       2.45 |        3.01 |        2.06 |          1.46x |\n| 2201.00151   |    12 |       2.04 |       2.21 |        3.19 |        2.06 |          1.55x |\n| 1707.09725   |   134 |       1.68 |       1.73 |        2.34 |        1.40 |          1.66x |\n| 2201.00021   |    10 |       0.30 |       0.31 |        0.42 |        0.24 |          1.78x |\n| 2201.00037   |    33 |       0.75 |       0.78 |        1.00 |        0.62 |          1.61x |\n| 2201.00069   |    15 |       0.38 |       0.34 |        0.48 |        0.33 |          1.45x |\n| 2201.00178   |    16 |       0.35 |       0.38 |        0.50 |        0.29 |          1.71x |\n| 2201.00201   |     9 |       0.30 |       0.31 |        0.37 |        0.23 |          1.64x |\n| 1602.06541   |    16 |       0.41 |       0.45 |        0.54 |        0.35 |          1.56x |\n| 2201.00200   |     7 |       0.23 |       0.21 |        0.31 |        0.18 |          1.76x |\n| 2201.00022   |    14 |       0.37 |       0.37 |        0.50 |        0.33 |          1.52x |\n| 2201.00029   |    12 |       0.25 |       0.24 |        0.00 |        0.24 |              - |\n| 1601.03642   |     8 |       0.16 |       0.17 |        0.22 |        0.15 |          1.52x |\n| source2e     | 1,617 |      27.91 |      28.12 |       34.00 |       24.30 |          1.40x |\n| Total        | 2,042 |      44.48 |      45.65 |       56.04 |       39.86 |          1.41x |\n\n* Plain mode: the text of all 15 documents is the same, so the quality stays\n  at 97.0 % on average. It takes 2.6 % longer in total. With main and this\n  commit alternating on one core, the median difference on five documents is\n  between -1.3 % and +2.1 % (8 or 9 pairs each), so plain mode is at most\n  slightly slower.\n* Layout mode: 1.41x faster in total. All the text of 2201.00029 is in form\n  XObjects, so main returned almost nothing for it (11 characters); now it\n  is 22,462.\n\n### Where the speedup comes from\n\nThe gain is in layout mode, between reading the operators and placing the\nstrings. Parsing the content stream costs the same as before; in the\nprofiles of 2201.00151 and GeoTopo-book it is now about half of the time,\nwhich limits the overall speedup.\n\n* **A `TJ` array takes linear instead of quadratic time.**\n  `TextStateManager` pushed one more matrix onto a stack for every number in\n  the array, and multiplied the whole stack again for every string. The\n  array of n strings needed O(n²) matrix multiplications.\n  `LayoutTextAssembler` adds the numbers up in one displacement, which is\n  O(n). On 3 pages of 2201.00151, `mult()` is called 42,483 instead of\n  283,484 times.\n* **Each string is measured less often.** Its width was added up once to get\n  its end, and again when the next `TJ` number moved the text position. The\n  `TextRun` now carries the advance: `Font.get_advance()` is called 21,448\n  instead of 32,670 times on the same pages.\n* **Fewer and simpler objects.** Every `TJ` operator created an extra\n  `TextStateParams` without text, and every matrix was a dict in a\n  `ChainMap`. Matrices are now lists of six numbers, and there is one\n  `TextStateParams` per string: 9,795 instead of 15,173 on 25 pages of\n  GeoTopo-book.\n\nOne `TJ` array with n strings, layout mode, CPU time, best of 3:\n\n|     n | main (ms) | This (ms) | Speedup |\n| ----: | --------: | --------: | ------: |\n|   500 |       150 |        18 |      8x |\n| 1,000 |       603 |        35 |     17x |\n| 2,000 |     2,454 |        69 |     36x |\n\nDocuments with long `TJ` arrays gain the most: 2201.00151 has 23 numbers per\narray on average, GeoTopo-book 0.8.\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>\n\n* BUG: Keep the text state on malformed operators, read forms without resources\n\nTwo cases from the review of #4727:\n\n* Tc, Tw, Tz, TL, Ts and \" without a number reset their parameter to its\n  default. Layout mode kept the current value before it moved to the shared\n  interpreter, so after \"20 TL\", a bare TL put the text after T* on the same\n  line. Now both modes keep the value, as the comment on TD and the tests\n  already said. For plain mode, this is a change. Readers differ here:\n  Poppler keeps the value for a name, MuPDF and PDFium mostly reset it.\n* In layout mode, the text of a form XObject without /Resources, or with\n  empty ones, was missing, although the form can use the font that is set at\n  its Do (ISO 32000-2:2020, 8.10.1). Plain mode does not pass the font on to\n  a form yet, so it still leaves this text out.\n\nThe text of the whitespace benchmark does not change: 1 of its operators is\nmalformed like this (iss2975.pdf), and none of the 400 form XObjects without\nresources that its pages draw shows text.\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>\n\n* MAINT: Make arguments of the new text extraction functions keyword-only\n\nApply the review comments on the layout mode refactoring:\n\n* The new functions of the TextAssembler protocol, its two classes and\n  TextState take keyword-only arguments.\n* The attributes of LayoutTextAssembler have docstrings instead of\n  comments, so that editors can show them where the attributes are used.\n* The docstring of LayoutTextAssembler.finish() no longer repeats the\n  types of the type hints.\n\nThe extracted text does not change.\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>\n\n---------\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-28T13:56:12+01:00",
+          "tree_id": "71ad568fe9e2da7a804dc762476d24dbb3ea267c",
+          "url": "https://github.com/py-pdf/pypdf/commit/a5b47f55b25efb41eefabfbf7f5125058d8b520f"
+        },
+        "date": 1798462856556,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 34.86738396227703,
+            "unit": "iter/sec",
+            "range": "stddev: 0.012168683252832388",
+            "extra": "mean: 28.680098314284155 msec\nrounds: 35"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 25.470363365243884,
+            "unit": "iter/sec",
+            "range": "stddev: 0.012931901501676786",
+            "extra": "mean: 39.26131660000465 msec\nrounds: 20"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.5144699366762133,
+            "unit": "iter/sec",
+            "range": "stddev: 0.018700579938150972",
+            "extra": "mean: 660.2970291999895 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 34.61499017091196,
+            "unit": "iter/sec",
+            "range": "stddev: 0.017556876200397056",
+            "extra": "mean: 28.889218083335777 msec\nrounds: 48"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.23158640960616833,
+            "unit": "iter/sec",
+            "range": "stddev: 0.05723707854975756",
+            "extra": "mean: 4.318042676599987 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.1256299704913828,
+            "unit": "iter/sec",
+            "range": "stddev: 0.03912145181158481",
+            "extra": "mean: 888.3914130000107 msec\nrounds: 5"
           }
         ]
       }
