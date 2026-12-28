@@ -5676,6 +5676,31 @@ def test_add_outline_item__before_nested_sibling():
     assert flatten(PdfReader(output).outline) == ["parent", "c1b", "c1", "c2"]
 
 
+def test_add_outline_item_destination__page_object_forwards_args() -> None:
+    """add_outline_item_destination() forwards parent, before, and is_open for a PageObject."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=72, height=72)
+    parent = writer.add_outline_item(title="parent", page_number=0)
+    second = writer.add_outline_item(title="second", page_number=0, parent=parent)
+
+    dest_ref = writer.add_outline_item_destination(
+        page,
+        parent=parent,
+        before=second,
+        is_open=False,
+    )
+    writer.add_outline_item(title="child", page_number=0, parent=dest_ref)
+
+    dest_obj = dest_ref.get_object()
+    parent_obj = parent.get_object()
+    assert dest_obj.raw_get("/Parent") == parent
+    assert parent_obj.raw_get("/First") == dest_ref
+    assert dest_obj.raw_get("/Next") == second
+    assert dest_obj["/%is_open%"] == False  # noqa: E712
+    assert dest_obj["/Count"] == -1
+    assert parent_obj["/Count"] == 2
+
+
 
 def test_add_outline_item__positional_arguments() -> None:
     """

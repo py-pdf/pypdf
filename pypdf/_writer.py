@@ -2040,7 +2040,10 @@ class PdfWriter(PdfDocCommon):
                     f"page #{page_destination.page_number}",
                     cast(IndirectObject, page_destination.indirect_reference),
                     Fit.fit(),
-                )
+                ),
+                parent=parent,
+                before=before,
+                is_open=is_open,
             )
 
         if parent is None:
