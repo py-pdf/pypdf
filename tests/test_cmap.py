@@ -1381,7 +1381,7 @@ def test_derive_encoding_from_truetype_font_file(caplog: pytest.LogCaptureFixtur
     assert text == "“décembre, crème, l'eau\nÀ côté : Être, ça, où, Noël”"
 
     with mock.patch("pypdf.generic._font.HAS_FONTTOOLS", False):
-        text = reader.pages[0].extract_text()
+        text = PdfReader(pdf_path).pages[0].extract_text()
     assert (
         "fontTools is required to fully parse the encoding of a CFF Type1 font or TrueType font in font dictionary"
         in caplog.text
