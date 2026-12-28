@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798462874437,
+  "lastUpdate": 1798463475058,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -139793,6 +139793,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.002780165532926256",
             "extra": "mean: 632.9103023999892 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "t852d6g6sz@privaterelay.appleid.com",
+            "name": "NaierGG",
+            "username": "NaierGG"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ddd260d3e69b786ca80c6d3d367c993cb676e729",
+          "message": "SEC: Avoid retaining decoded data for form field /V streams (#4682)\n\n* SEC: Avoid retaining decoded data for form field /V streams\n\nFollow-up to #4635, #4637 and #4676 (reported in GHSA-j823-mpmg-7wqg, opened as a public PR on request).\n\n`Field.__init__` still called `get_data()` when a form field's `/V` value is an `EncodedStreamObject`. That stores the decoded bytes in `decoded_self` on the stream object held in `reader.resolved_objects`, so after `get_fields()` or `get_form_text_fields()` returns and the result is discarded, the decoded value of every field stays in memory for the lifetime of the `PdfReader`.\n\nThis switches the call to `_get_data_without_caching()`, like the other read-only paths, preserving a cache that already exists.\n\nLocally, with 40 fields x 200 KB, the memory retained after `get_fields()` and dropping the result goes from 8,146,140 bytes to 128,180 bytes (about 64x less). The `/V` value is still decoded to the same `TextStringObject`.\n\nTests:\n- `tests/generic/test_data_structures.py`: `Field` no longer populates `decoded_self` for a stream `/V`, and keeps an existing cache.\n- `tests/test_doc_common.py`: `get_fields()` and `get_form_text_fields()` return the decoded value while `decoded_self` stays `None`, and keep an existing cache.\n\n`pytest` (the new tests fail without the change), `ruff check .` and `mypy .` pass.\n\nAI use: Pickle (model: Gemini) wrote the change and the tests, and ran the test suite.\n\nCo-authored-by: Pickle (Gemini) <noreply@pickle.ai>\n\n* Fix function names\n\n* fix typo\n\n---------\n\nCo-authored-by: 김동현 <245376888+NaierGG@users.noreply.github.com>\nCo-authored-by: Pickle (Gemini) <noreply@pickle.ai>\nCo-authored-by: Stefan <96178532+stefan6419846@users.noreply.github.com>",
+          "timestamp": "2026-12-28T14:09:11+01:00",
+          "tree_id": "0986b97fe93e01558c34a697a819f6f76a1e539e",
+          "url": "https://github.com/py-pdf/pypdf/commit/ddd260d3e69b786ca80c6d3d367c993cb676e729"
+        },
+        "date": 1798463460479,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 11.458995585691143,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005081952374001436",
+            "extra": "mean: 87.26768350000071 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 24.7126406819244,
+            "unit": "iter/sec",
+            "range": "stddev: 0.02308089356888478",
+            "extra": "mean: 40.46512118518485 msec\nrounds: 27"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.5675863623615875,
+            "unit": "iter/sec",
+            "range": "stddev: 0.019104104765912948",
+            "extra": "mean: 1.7618464190000012 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 27.983888341987203,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0025949102581570085",
+            "extra": "mean: 35.73484813043631 msec\nrounds: 23"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.17427940445854664,
+            "unit": "iter/sec",
+            "range": "stddev: 0.02748820381827419",
+            "extra": "mean: 5.737912653000004 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 2.1946051568187634,
+            "unit": "iter/sec",
+            "range": "stddev: 0.008638565453328412",
+            "extra": "mean: 455.6628316000001 msec\nrounds: 5"
           }
         ]
       }
