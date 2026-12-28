@@ -670,6 +670,7 @@ def test_tj_gap_right_after_a_font_change_is_a_space() -> None:
         pytest.param(b"0 -1 1 0 300 700 Tm (RIGHT) Tj -90 0 Td (LEFT) Tj", "RIGHT LEFT", id="downwards-before"),
         # The empty string starts the new line, and the number is further left
         pytest.param(b"100 700 Td (Title) Tj 0 -20 Td () Tj -20 0 Td (1) Tj", "Title\n1", id="after-a-line-break"),
+        pytest.param(b"200 700 Td (RIGHT) Tj -150 0 Td ( LEFT) Tj", "RIGHT LEFT", id="starts-with-a-space"),
         # The empty string is where the text further left starts
         pytest.param(b"200 700 Td (RIGHT) Tj -150 0 Td () Tj (LEFT) Tj", "RIGHT LEFT", id="after-an-empty-string"),
         # The offset belongs to the first move and does not count after the second
