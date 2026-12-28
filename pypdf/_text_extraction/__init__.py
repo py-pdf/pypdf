@@ -127,7 +127,7 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
     spacewidth: float,
     str_height: float,
     line_span: tuple[int, float, float] | None,
-    measure_widths: Callable[[], tuple[float, int, float]],
+    measure_widths: Callable[[], tuple[float, int, float]] | None = None,
 ) -> tuple[str, str, list[float], list[float], tuple[int, float, float] | None]:
     cm_prev = cmtm_prev[0]
     tm_prev = cmtm_prev[1]
@@ -215,8 +215,13 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
                     turn = -turn
                 opened = 0.7 * font_size * scale_y * turn if 0 < turn <= 0.5 else 0.0
                 starts_word = moved_width - opened >= word_gap
-            # In right-to-left scripts, the text further left is always the next one.
-            elif moved_width < -spacewidth * scale_prev_x and not is_char_rtl(last, CUSTOM_RTL_MIN, CUSTOM_RTL_MAX):
+            elif (
+                moved_width < -spacewidth * scale_prev_x
+                # Without it, the moved text has already been added, so a space would come after it.
+                and measure_widths is not None
+                # In right-to-left scripts, the text further left is always the next one.
+                and not is_char_rtl(last, CUSTOM_RTL_MIN, CUSTOM_RTL_MAX)
+            ):
                 # Text continues a word where the previous fragment ends, or is drawn over it, like
                 # an accent or the limits of a sum. Text that starts and ends before it is a new word.
                 # A letter that only touches the last character does not tell, as some files draw a word

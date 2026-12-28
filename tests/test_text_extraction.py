@@ -669,6 +669,8 @@ def test_tj_gap_right_after_a_font_change_is_a_space() -> None:
         pytest.param(b"0 -1 1 0 300 700 Tm (RIGHT) Tj -90 0 Td (LEFT) Tj", "RIGHT LEFT", id="downwards-before"),
         # The empty string starts the new line, and the number is further left
         pytest.param(b"100 700 Td (Title) Tj 0 -20 Td () Tj -20 0 Td (1) Tj", "Title\n1", id="after-a-line-break"),
+        # The empty string is where the text further left starts
+        pytest.param(b"200 700 Td (RIGHT) Tj -150 0 Td () Tj (LEFT) Tj", "RIGHT LEFT", id="after-an-empty-string"),
         # The offset belongs to the first move and does not count after the second
         pytest.param(
             b"1 0 0 1 200 700 Tm (RIGHT) Tj 1 0 0 1 50 700 Tm [-12000] TJ 1 0 0 1 50 700 Tm (LEFT) Tj",
@@ -765,6 +767,19 @@ def test_text_on_a_curve_keeps_words_whole(tops: int, mirrored: bool) -> None:
         angle += half_turn
     content = f"BT /F1 {font_size} Tf {' '.join(operators)} ET".encode()
     assert PdfReader(_page_with_helvetica(content)).pages[0].extract_text() == "WOF OFF WOW"
+
+
+@pytest.mark.parametrize(
+    ("operators", "expected"),
+    [
+        pytest.param(b"(LE) Tj ET 1 0 0 1 14 0 cm BT /F1 12 Tf (FT) Tj", "RIGHTLEFT ", id="two-text-objects"),
+        pytest.param(b"[(L) 10 (EFT)] TJ", "RIGHTLEFT", id="kerned"),
+    ],
+)
+def test_text_moved_left_by_cm_keeps_words_whole(operators: bytes, expected: str) -> None:
+    """A move by cm alone is checked after the text was added, which is too late to put a space before it."""
+    content = b"BT /F1 12 Tf (RIGHT) Tj ET 1 0 0 1 -90 0 cm BT /F1 12 Tf " + operators + b" ET"
+    assert PdfReader(_page_with_helvetica(content)).pages[0].extract_text() == expected
 
 
 def test_right_to_left_text_shown_left_of_the_previous_text() -> None:

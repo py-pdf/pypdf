@@ -183,7 +183,7 @@ class PlainTextAssembler:
             # text line matrix (see adjust_text_position).
             self._pending_move.str_widths += str_widths
 
-    def _measure_widths(self, run: TextRun | None = None, following: Iterable[Any] = ()) -> tuple[float, int, float]:
+    def _measure_widths(self, run: TextRun | None, following: Iterable[Any]) -> tuple[float, int, float]:
         """
         Measure how far a string and the TJ elements after it reach up to the first word gap.
 
@@ -291,7 +291,7 @@ class PlainTextAssembler:
                 self.compute_str_widths(font_state.synthetic_space_threshold * font_state.font_size),
                 font_state.str_height,
                 self._line_span,
-                measure_widths or self._measure_widths,
+                measure_widths,
             )
             if text_was_empty or self.text == "":
                 self.memo_cm = self.state.cm_matrix.copy()
