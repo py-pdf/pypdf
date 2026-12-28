@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798463608399,
+  "lastUpdate": 1798484514531,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -139859,6 +139859,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.008638565453328412",
             "extra": "mean: 455.6628316000001 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "leocarbo33@gmail.com",
+            "name": "leocarboo",
+            "username": "leocarboo"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "13a9af879722cdddb374ed54e57e50facf468f61",
+          "message": "BUG: Do not add a space before a space of the PDF (#4712)\n\n* BUG: Do not add a space before a space of the PDF\n\nPlain text extraction added a space for a word gap even if the next\nstring starts with a space character, so the text had two spaces.\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>\n\n* TST: Skip the test on encrypted files without an AES implementation\n\nCo-Authored-By: Claude Code <noreply@anthropic.com>\n\n---------\n\nCo-authored-by: leocarboo <179757216+leocarboo@users.noreply.github.com>\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-28T19:58:54+01:00",
+          "tree_id": "93a3b32c77ebbce9032107e72f15a90a141017ad",
+          "url": "https://github.com/py-pdf/pypdf/commit/13a9af879722cdddb374ed54e57e50facf468f61"
+        },
+        "date": 1798484501212,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 14.86888077645568,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004782065166538193",
+            "extra": "mean: 67.25455769229536 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 41.45723028298263,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00499388645922681",
+            "extra": "mean: 24.12124479069409 msec\nrounds: 43"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.6861653917336052,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00732663666683024",
+            "extra": "mean: 1.4573745806000034 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 37.863427127535694,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0011537577585419873",
+            "extra": "mean: 26.4107101724229 msec\nrounds: 29"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.21961665371782457,
+            "unit": "iter/sec",
+            "range": "stddev: 0.015610409587138878",
+            "extra": "mean: 4.5533887483999935 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 2.051148745547282,
+            "unit": "iter/sec",
+            "range": "stddev: 0.057841869877400566",
+            "extra": "mean: 487.53168299999743 msec\nrounds: 5"
           }
         ]
       }
