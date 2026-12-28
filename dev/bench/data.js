@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798484598809,
+  "lastUpdate": 1798485937007,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -139925,6 +139925,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.057841869877400566",
             "extra": "mean: 487.53168299999743 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "sreejajnvkoppula@gmail.com",
+            "name": "Sreeja-Reddy-0612",
+            "username": "Sreeja-Reddy-0612"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "8311a131588cd07432ca95de651a44f196ff9fea",
+          "message": "BUG: Respect ToUnicode when selecting Font.space_char in simple fonts (#4716)\n\n* FIX: Handle whitespace with conflicting font mappings\n\nRefs #4618\n\nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>\n\n* MAINT: Limit whitespace fix to font and text extraction\n\n* TST: Simplify space character regression coverage\n\n* TST: Restore font resource regression coverage\n\n---------\n\nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>",
+          "timestamp": "2026-12-28T20:23:12+01:00",
+          "tree_id": "39507d8e725e8ce57011540fa22bc5f29edeaaa1",
+          "url": "https://github.com/py-pdf/pypdf/commit/8311a131588cd07432ca95de651a44f196ff9fea"
+        },
+        "date": 1798485918691,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 8.862028710057723,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006762895760816554",
+            "extra": "mean: 112.84097949999605 msec\nrounds: 8"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 22.572955726663412,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0020333877743983196",
+            "extra": "mean: 44.300800130431725 msec\nrounds: 23"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.4318295670223811,
+            "unit": "iter/sec",
+            "range": "stddev: 0.033436356635538976",
+            "extra": "mean: 2.3157284178000053 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 22.026145663872217,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0019752095149640084",
+            "extra": "mean: 45.40058961111034 msec\nrounds: 18"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.13581445521385468,
+            "unit": "iter/sec",
+            "range": "stddev: 0.04015652276061219",
+            "extra": "mean: 7.362986498199996 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.734589594767996,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002995595997023234",
+            "extra": "mean: 576.5052453999942 msec\nrounds: 5"
           }
         ]
       }
