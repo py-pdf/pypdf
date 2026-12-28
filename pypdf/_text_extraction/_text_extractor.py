@@ -29,6 +29,7 @@
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, ClassVar, NamedTuple
 
 from ..generic import DictionaryObject, NameObject, StreamObject
@@ -85,8 +86,8 @@ class PlainTextAssembler:
             "str_widths": 0.0,
             "str_height": 0.0,
         }  # will be set to string length calculation result
-        # Width of the last character shown, in the unit of str_widths
-        self._last_width: float = 0.0
+        # The last string shown, and its horizontal scaling
+        self._last_run: tuple[TextRun, float] | None = None
         # (axis index, min, max) of baselines kept on the current extracted line.
         self._line_span: tuple[int, float, float] | None = None
         # A Td, Tm or T* that no text has been shown after yet, see move_text_position.
@@ -182,16 +183,25 @@ class PlainTextAssembler:
             # text line matrix (see adjust_text_position).
             self._pending_move.str_widths += str_widths
 
-    def _measure_until_gap(self, run: TextRun | None, following: Iterable[Any]) -> tuple[float, int]:
+    def _measure_widths(self, run: TextRun | None = None, following: Iterable[Any] = ()) -> tuple[float, int, float]:
         """
         Measure how far a string and the TJ elements after it reach up to the first word gap.
 
         Returns:
-            The width, and the number of character codes shown.
+            The width, the number of character codes shown, and the width of the
+            last character shown before.
 
         """
+        last_width = 0.0
+        if self._last_run is not None:
+            last_run, horizontal_scaling = self._last_run
+            last_width = self.compute_str_widths(
+                last_run.font.get_advance(
+                    last_run.codes[-1:], font_size=last_run.font_size, horizontal_scaling=horizontal_scaling
+                )
+            )
         if run is None:
-            return 0.0, 0
+            return 0.0, 0, last_width
         state = self.state
         width = end = run.advance
         length = len(run.codes)
@@ -206,7 +216,7 @@ class PlainTextAssembler:
                 if -element >= self._synthetic_space_threshold:
                     break
                 width -= float(element) * state.font_size * state.horizontal_scaling
-        return self.compute_str_widths(end), length
+        return self.compute_str_widths(end), length, last_width
 
     def show_text(self, *, run: TextRun | None, following: Iterable[Any] = ()) -> None:
         """Show a string after the pending move; None for an operand that is no string."""
@@ -214,7 +224,7 @@ class PlainTextAssembler:
             pending_move = self._pending_move
             self._pending_move = None
             self._post_process_text_operation(
-                pending_move.str_widths, pending_move.font_state, *self._measure_until_gap(run, following)
+                pending_move.str_widths, pending_move.font_state, partial(self._measure_widths, run, following)
             )
         if run is not None:
             self._previous_synthetic_space_threshold = None
@@ -260,8 +270,7 @@ class PlainTextAssembler:
         self,
         str_widths: float,
         font_state: _FontState | None = None,
-        shown_width: float = 0.0,
-        shown_length: int = 0,
+        measure_widths: Callable[[], tuple[float, int, float]] | None = None,
     ) -> None:
         """Handle common post-processing for text positioning operations."""
         text_was_empty = self.text == ""
@@ -282,9 +291,7 @@ class PlainTextAssembler:
                 self.compute_str_widths(font_state.synthetic_space_threshold * font_state.font_size),
                 font_state.str_height,
                 self._line_span,
-                shown_width,
-                self.compute_str_widths(self._last_width),
-                shown_length,
+                measure_widths or self._measure_widths,
             )
             if text_was_empty or self.text == "":
                 self.memo_cm = self.state.cm_matrix.copy()
@@ -313,9 +320,8 @@ class PlainTextAssembler:
                 )
                 self.output += completed
             advance = run.advance
-            self._last_width = run.font.get_advance(
-                run.codes[-1:], font_size=run.font_size, horizontal_scaling=state.horizontal_scaling
-            )
+            if run.codes:
+                self._last_run = run, state.horizontal_scaling
         self._actual_str_size["str_widths"] += advance
         self._actual_str_size["str_height"] = run.font_size
 
