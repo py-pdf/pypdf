@@ -68,6 +68,7 @@ class TextRun:
     font: Font
     font_resource: DictionaryObject | None
     font_size: float
+    is_actual_text: bool = False
 
     def get_text(self) -> str:
         """Get the Unicode text of the string."""
@@ -488,6 +489,7 @@ class TextInterpreter:
         if replacement is not None:
             run.codes = replacement
             run.is_text = True
+            run.is_actual_text = True
         self.assembler.show_text(run=run)
 
     def _handle_tj(self, operands: list[Any]) -> None:

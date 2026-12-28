@@ -261,7 +261,9 @@ def get_display_str(
     codes: str,
     font_size: float,
     rtl_dir: bool,
-    visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None
+    visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None,
+    *,
+    is_actual_text: bool = False,
 ) -> tuple[str, bool, str]:
     """
     Add the text of the character ``codes`` to ``text`` in display order.
@@ -272,7 +274,8 @@ def get_display_str(
 
     """
     # "\u0590 - \u08FF \uFB50 - \uFDFF"
-    characters = font.get_unicode_characters(codes)
+    # Replacement text is already in logical order. Treat it as one unit.
+    characters = [codes] if is_actual_text else font.get_unicode_characters(codes)
     if not rtl_dir and not (CUSTOM_RTL_MIN and CUSTOM_RTL_MAX):
         # Without a right-to-left character, all characters are appended in order.
         appended_text = "".join(characters)
@@ -294,14 +297,18 @@ def get_display_str(
     def get_run_text() -> str:
         return "".join(reversed(run_parts)) if rtl_dir else "".join(run_parts)
 
-    for x in characters:
+    for part in characters:
+        x = part
+        if is_actual_text:
+            # The first directional character determines where to put the whole span.
+            x = next((c for c in part if not is_char_neutral(c, CUSTOM_RTL_SPECIAL_CHARS)), "")
         # Test whether x is a sequence of bytes; ex: habibi.pdf
         if len(x) == 1:
             if x not in neutral_cache:
                 neutral_cache[x] = is_char_neutral(x, CUSTOM_RTL_SPECIAL_CHARS)
             if neutral_cache[x]:
                 # Cases where the current inserting order is kept
-                run_parts.append(x)
+                run_parts.append(part)
             else:
                 if x not in rtl_cache:
                     rtl_cache[x] = is_char_rtl(x, CUSTOM_RTL_MIN, CUSTOM_RTL_MAX)
@@ -314,10 +321,10 @@ def get_display_str(
                         clear_character_caches()
                     completed_text.append(text)
                     run_parts = []
-                run_parts.append(x)
+                run_parts.append(part)
         else:
             # Treat a sequence of bytes as a neutral character.
-            run_parts.append(x)
+            run_parts.append(part)
     return get_run_text(), rtl_dir, "".join(completed_text)
 
 
@@ -513,7 +520,11 @@ def _extract_actual_text(
         raw = raw.get_object()
     if isinstance(raw, bytes):
         raw = create_string_object(raw)
-    return str(raw) if isinstance(raw, str) else None
+    # Some producers replace a visible space with a line feed. Keep the
+    # original glyphs for control-only values, but honor an empty replacement.
+    if not isinstance(raw, str) or (raw and all(ord(char) < 32 for char in raw)):
+        return None
+    return str(raw)
 
 
 class _ActualTextTracker:

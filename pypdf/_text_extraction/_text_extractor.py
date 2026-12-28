@@ -270,7 +270,7 @@ class PlainTextAssembler:
         if orient(mult(state.tm_matrix, state.cm_matrix)) in self.orientations:
             if self._has_added_space:
                 self._remove_added_space(run=run)
-            if run.is_text:
+            if run.is_text and not run.is_actual_text:
                 self.text += run.codes
             else:
                 self.text, self.rtl_dir, completed = get_display_str(
@@ -283,6 +283,7 @@ class PlainTextAssembler:
                     run.font_size,
                     self.rtl_dir,
                     self.visitor_text,
+                    is_actual_text=run.is_actual_text,
                 )
                 self.output += completed
             advance = run.advance

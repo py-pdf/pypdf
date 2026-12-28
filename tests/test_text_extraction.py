@@ -2323,6 +2323,12 @@ def test_no_space_is_added_before_a_space_of_the_pdf__real_files(name: str, page
             id="inline-ligature",
         ),
         pytest.param(
+            b"BT /F1 12 Tf 72 700 Td (A) Tj /Span << /ActualText <FEFF000A> >> BDC "
+            b"( ) Tj EMC (B) Tj ET",
+            "A B",
+            id="control-only-actual-text",
+        ),
+        pytest.param(
             b"BT /F1 12 Tf 72 700 Td "
             b"/Span << /ActualText <FEFF00660069> >> BDC (X) Tj EMC ET",
             "fi",
@@ -2408,3 +2414,24 @@ def test_extract_text__actual_text_from_properties_resource(extraction_mode: str
     writer.write(buffer)
     extracted = PdfReader(buffer).pages[0].extract_text(extraction_mode=extraction_mode)
     assert extracted.strip() == "Office"
+
+
+def test_actual_text_inside_right_to_left_run() -> None:
+    """Keep the replacement in logical order between Hebrew glyphs in visual order."""
+    content = (
+        b"BT /F1 12 Tf 72 700 Td <0001> Tj "
+        b"/Span << /ActualText <FEFF05DC05D5> >> BDC <0002> Tj EMC <0003> Tj ET"
+    )
+    page = PdfReader(_page_with_cid_font("\u05ddX\u05e9", content)).pages[0]
+    assert page.extract_text() == "\u05e9\u05dc\u05d5\u05dd"
+
+
+def test_actual_text_adjacent_right_to_left_spans() -> None:
+    """Order the spans from right to left without reversing the letters inside each span."""
+    content = (
+        b"BT /F1 12 Tf 72 700 Td "
+        b"/Span << /ActualText <FEFF05D505DD> >> BDC (X) Tj EMC "
+        b"/Span << /ActualText <FEFF05E905DC> >> BDC (Y) Tj EMC ET"
+    )
+    page = PdfReader(_page_with_helvetica(content)).pages[0]
+    assert page.extract_text() == "\u05e9\u05dc\u05d5\u05dd"
