@@ -312,7 +312,7 @@ def test_get_fields__stream_value_does_not_retain_decoded_cache() -> None:
 
     assert fields is not None
     assert fields["field0"]["/V"] == TextStringObject("field value")
-    assert _get_esolved_field_value_stream(reader).decoded_self is None
+    assert _get_resolved_field_value_stream(reader).decoded_self is None
 
     assert reader.get_form_text_fields() == {"field0": "field value"}
     assert _get_resolved_field_value_stream(reader).decoded_self is None
