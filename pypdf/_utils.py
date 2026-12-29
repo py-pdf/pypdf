@@ -79,7 +79,7 @@ StrByteType = str | StreamType
 _ISO8824_DATE_RE = re.compile(
     r"D:(?P<year>\d{4})(?:(?P<month>\d{2})(?:(?P<day>\d{2})"
     r"(?:(?P<hour>\d{2})(?:(?P<minute>\d{2})(?:(?P<second>\d{2})"
-    r"(?P<offset>[Zz](?:\d{2}|\d{4})?|[+-]\d{2}(?:'?\d{2}'?|')?)?"
+    r"(?P<offset>[Zz](?:\d{2}(?:'?\d{2}'?|')?)?|[+-]\d{2}(?:'?\d{2}'?|')?)?"
     r")?)?)?)?)?"
 )
 
@@ -102,7 +102,7 @@ def parse_iso8824_date(text: str | None) -> datetime | None:
     offset = parts.pop("offset")
     if offset is not None:
         if offset[0] in "Zz":
-            sign, digits = 1, offset[1:].ljust(4, "0")
+            sign, digits = 1, offset[1:].replace("'", "").ljust(4, "0")
         else:
             sign, digits = (1 if offset[0] == "+" else -1), offset[1:].replace(
                 "'", ""

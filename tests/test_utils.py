@@ -640,6 +640,10 @@ def test_parse_datetime_err():
         parse_iso8824_date("D:20210408T054711Z")
     assert ex.value.args[0] == "Can not convert date: D:20210408T054711Z"
     assert parse_iso8824_date("D:20210408054711").tzinfo is None
+    # Some producers write the UTC offset with apostrophes after Z.
+    assert parse_iso8824_date("D:20230705005151Z00'00'") == datetime(
+        2023, 7, 5, 0, 51, 51, tzinfo=timezone.utc
+    )
 
 
 @pytest.mark.parametrize(
