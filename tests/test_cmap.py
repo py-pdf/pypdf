@@ -297,6 +297,16 @@ def test_missing_entries_in_cmap():
     p.extract_text()
 
 
+def test_missing_to_unicode_indirect_object_extracts_text() -> None:
+    """A dangling /ToUnicode indirect reference must not break text extraction."""
+    reader = PdfReader(RESOURCE_ROOT / "crazyones.pdf")
+    page = reader.pages[0]
+    for font in page["/Resources"]["/Font"].values():
+        font.get_object()[NameObject("/ToUnicode")] = IndirectObject(9999, 0, reader)
+
+    assert page.extract_text().startswith("The Crazy Ones")
+
+
 def test_null_missing_width():
     """For coverage of #2792"""
     writer = PdfWriter(RESOURCE_ROOT / "crazyones.pdf")

@@ -216,7 +216,7 @@ def _parse_to_unicode(
     map_dict: dict[Any, Any] = {}
     int_entry: list[int] = []
 
-    if "/ToUnicode" not in font_dictionary:
+    if is_null_or_none(font_dictionary.get("/ToUnicode")):
         return map_dict, int_entry
 
     to_unicode_dictionary = font_dictionary["/ToUnicode"].get_object()
