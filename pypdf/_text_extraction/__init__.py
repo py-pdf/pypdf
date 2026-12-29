@@ -9,11 +9,11 @@ import re
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal
 
 from .._utils import RTL_CHARACTER_RANGES, is_char_neutral, is_char_rtl, logger_warning
 from ..constants import PageAttributes, Resources
-from ..generic import ContentStream, DictionaryObject, TextStringObject, is_null_or_none
+from ..generic import ContentStream, DictionaryObject, is_null_or_none
 from ..generic._font import Font
 
 CUSTOM_RTL_MIN: str = ""
@@ -36,16 +36,6 @@ _TEXT_OPERATOR_START = re.compile(rb"[TD'\"]")
 
 class OrientationNotFoundError(Exception):
     pass
-
-
-class _FontState(NamedTuple):
-    """Font metrics before a deferred move and the size of the text following it."""
-
-    font_resource: DictionaryObject | None
-    font_size: float
-    synthetic_space_threshold: float
-    str_height: float
-    next_font_size: float | None = None
 
 
 def set_custom_rtl(
@@ -123,17 +113,20 @@ def orient(m: list[float]) -> int:
     return 270
 
 
-def crlf_space_check(
+def crlf_space_check(  # noqa: PLR0913, PLR0917
     text: str,
     cmtm_prev: tuple[list[float], list[float]],
     cmtm_matrix: tuple[list[float], list[float]],
     memo_cmtm: tuple[list[float], list[float]],
-    font_state: _FontState,
+    font_resource: DictionaryObject | None,
     orientations: tuple[int, ...],
     output: str,
+    font_size: float,
     visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None,
     str_widths: float,
     spacewidth: float,
+    str_height: float,
+    next_font_size: float | None,
     line_span: tuple[int, float, float] | None,
 ) -> tuple[str, str, list[float], list[float], tuple[int, float, float] | None]:
     cm_prev = cmtm_prev[0]
@@ -192,13 +185,13 @@ def crlf_space_check(
     )
     # The last character of output + text, without copying both strings.
     last = (text or output)[-1:]
-    threshold_font_size = font_state.font_size
+    threshold_font_size = font_size
     # A smaller following font lowers the threshold only for a downward move at
     # least one such font high; upward moves and ordinary subscripts stay on-line.
     if (
-        font_state.next_font_size is not None
-        and 0 < font_state.next_font_size < font_state.font_size
-        and downward_move_span >= font_state.next_font_size
+        next_font_size is not None
+        and 0 < next_font_size < font_size
+        and downward_move_span >= next_font_size
     ):
         advance = (
             (delta_x * m_prev[0] + delta_y * m_prev[1]) / scale_prev_x
@@ -207,8 +200,8 @@ def crlf_space_check(
         )
         # A subscript can drop by its font size but still continue the text.
         if abs(advance - str_widths * scale_prev_x) > spacewidth * scale_prev_x:
-            threshold_font_size = font_state.next_font_size
-    threshold = 0.8 * min(font_state.str_height * scale_prev_y, threshold_font_size * scale_y)
+            threshold_font_size = next_font_size
+    threshold = 0.8 * min(str_height * scale_prev_y, threshold_font_size * scale_y)
     if distance > threshold:
         if last not in ("", "\n"):
             output += text + "\n"
@@ -217,8 +210,8 @@ def crlf_space_check(
                     text + "\n",
                     memo_cm,
                     memo_tm,
-                    font_state.font_resource,
-                    font_state.font_size,
+                    font_resource,
+                    font_size,
                 )
             text = ""
         line_span = (axis_index, axis, axis)
@@ -275,20 +268,10 @@ def measure_shown_string(
             horizontal_scaling=horizontal_scaling,
         )
         return codes, False, advance
-    # A str operand has no codes to measure: the glyph widths are those of its
-    # characters, and the spacing is that of the codes it was read from.
-    if isinstance(operand, TextStringObject):
-        # A content stream that was not parsed as bytes, like one changed by a
-        # PdfWriter, has text strings.
-        spacing = font.get_spacing(
-            font.decode(operand.get_original_bytes()),
-            character_spacing=character_spacing,
-            word_spacing=word_spacing,
-        )
-    else:
-        # The " " that plain mode adds for a gap in a TJ array: no code was shown.
-        spacing = 0.0
-    return operand, True, (font.get_advance(operand, font_size=font_size) + spacing * 1000) * horizontal_scaling
+    # A str operand, like the " " that plain mode adds for a gap in a TJ
+    # array, has no codes: the glyph widths are those of its characters, and
+    # no spacing applies.
+    return operand, True, font.get_advance(operand, font_size=font_size) * horizontal_scaling
 
 
 def get_display_str(

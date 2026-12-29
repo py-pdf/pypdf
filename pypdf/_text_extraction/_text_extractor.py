@@ -29,20 +29,21 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
-from ..generic import DictionaryObject, TextStringObject
-from ..generic._font import Font
-from . import (
-    OrientationNotFoundError,
-    _FontState,
-    crlf_space_check,
-    get_display_str,
-    measure_shown_string,
-    mult,
-    orient,
-)
-from ._interpreter import TextState
+from ..generic import DictionaryObject, StreamObject
+from . import OrientationNotFoundError, crlf_space_check, get_display_str, mult, orient
+from ._interpreter import TextRun, TextState
+
+
+class _FontState(NamedTuple):
+    """Font values the line and word-gap checks use for the text shown before a move."""
+
+    font_resource: DictionaryObject | None
+    font_size: float
+    synthetic_space_threshold: float
+    str_height: float
+    next_font_size: float | None = None
 
 
 @dataclass
@@ -53,18 +54,18 @@ class _PendingMove:
     font_state: _FontState  # Font values at the first of the moves
 
 
-class TextExtraction:
+class PlainTextAssembler:
     """
-    A class to handle PDF text extraction operations.
+    Build the text of plain mode from what a TextInterpreter reports.
 
-    This class encapsulates all the state and operations needed for extracting
-    text from PDF content streams, replacing the nested functions and nonlocal
-    variables in the original implementation.
+    Shown strings are added in the order of the content stream. A move to
+    another line adds a line break, and a gap wider than a fraction of the
+    width of a space adds a space. Right-to-left text is reversed.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, state: TextState | None = None) -> None:
         # The CTM and the text state, which q saves and Q restores, and the text matrix
-        self.state = TextState()
+        self.state = TextState() if state is None else state
 
         # Store the last modified matrices; can be an intermediate position
         self.cm_prev: list[float] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
@@ -75,8 +76,8 @@ class TextExtraction:
         self.memo_tm: list[float] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
 
         # The threshold between kerning and a synthetic space, set to 0.475 * space_width.
-        # Will be set correctly at first Tf.
-        self._synthetic_space_threshold: float = 119
+        # A form XObject can show text in the inherited font, without a Tf of its own.
+        self._synthetic_space_threshold: float = self._calculate_synthetic_space_threshold()
         # The synthetic space threshold from before the last Tf operation
         self._previous_synthetic_space_threshold: float | None = None
         self._actual_str_size: dict[str, float] = {
@@ -87,6 +88,9 @@ class TextExtraction:
         self._line_span: tuple[int, float, float] | None = None
         # A Td, Tm or T* that no text has been shown after yet, see move_text_position.
         self._pending_move: _PendingMove | None = None
+
+        # Whether the last character of self.text is a space added for a gap, with no text shown since.
+        self._has_added_space: bool = False
 
         # Text extraction variables
         self.text: str = ""
@@ -110,6 +114,7 @@ class TextExtraction:
         self.rtl_dir = False
         self._line_span = None
         self._pending_move = None
+        self._has_added_space = False
 
     def compute_str_widths(self, str_widths: float) -> float:
         return str_widths / 1000
@@ -131,23 +136,35 @@ class TextExtraction:
             if self.visitor_text is not None:
                 self.visitor_text("\n", self.memo_cm, self.memo_tm, self.state.font_resource, self.state.font_size)
 
-    def create_form_extractor(self) -> "TextExtraction":
-        """Create the TextExtraction that builds the text of a form XObject."""
-        extractor = TextExtraction()
-        extractor.initialize_extraction(self.orientations, self.visitor_text)
-        return extractor
+    def create_form_assembler(self, *, xform: StreamObject) -> "PlainTextAssembler":
+        """Create the PlainTextAssembler that builds the text of a form XObject."""
+        assembler = PlainTextAssembler(state=self.state.create_form_state())
+        assembler.initialize_extraction(self.orientations, self.visitor_text)
+        return assembler
 
-    def add_form_text(self, extractor: "TextExtraction") -> None:
-        """Add the text of a form XObject, built by create_form_extractor()."""
+    def add_form_text(self, *, assembler: Any) -> None:
+        """Add the text of a form XObject, built by create_form_assembler()."""
         # Each text piece inside the form has already been reported via visitor_text
         # while the form was being interpreted (issue #4079).
-        self.output += extractor.finish()
+        self.output += assembler.finish()
 
     def end_xobject(self) -> None:
         """Handle the end of Do, whether the XObject could be read or not."""
         self.text = ""
         self.memo_cm = self.state.cm_matrix.copy()
         self.memo_tm = self.state.tm_matrix.copy()
+
+    def begin_text(self) -> None:
+        """Handle BT."""
+        self._flush_text()
+
+    def end_text(self) -> None:
+        """Handle ET."""
+        self._flush_text()
+
+    def concatenate_matrix(self) -> None:
+        """Handle cm."""
+        self._flush_text()
 
     def move_text_position(self) -> None:
         """Handle a move of the text position, after the text matrix changed."""
@@ -163,11 +180,11 @@ class TextExtraction:
         else:
             # Includes a TJ offset shown since the previous move, which no longer applies:
             # the offset only moved the text matrix, and this move starts again from the
-            # text line matrix (see process_tj_offset).
+            # text line matrix (see adjust_text_position).
             self._pending_move.str_widths += str_widths
 
-    def show_text(self, operands: list[Any]) -> None:
-        """Show the string in operands like Tj, after the pending move. Other operands show no text."""
+    def show_text(self, *, run: TextRun | None) -> None:
+        """Show a string after the pending move; None for an operand that is no string."""
         if self._pending_move is not None:
             pending_move = self._pending_move
             self._pending_move = None
@@ -175,10 +192,12 @@ class TextExtraction:
                 pending_move.str_widths,
                 pending_move.font_state._replace(next_font_size=self.state.font_size),
             )
-        self._handle_tj_operation(operands)
+        if run is not None:
+            self._previous_synthetic_space_threshold = None
+            self._add_run(run=run)
         self._post_process_text_operation(0.0)
 
-    def process_tj_offset(self, offset: float) -> None:
+    def adjust_text_position(self, *, offset: float) -> None:
         """Add a space for a word gap in a TJ array and count the offset in the text width."""
         if self._pending_move is not None:
             # No glyph has been shown since the last Td, Tm or T*, so the offset only moves where the
@@ -197,7 +216,9 @@ class TextExtraction:
         previous = self.text or self.output
         # A positive offset moves the next glyph back (kerning), so only a negative one can be a gap.
         if -offset >= self._synthetic_space_threshold and previous and previous[-1] not in " \n":
-            self.show_text([" "])
+            self.show_text(run=self.state.create_text_run(operand=" "))
+            # No space is added in an orientation that is not extracted.
+            self._has_added_space = self.text.endswith(" ")
         self._actual_str_size["str_widths"] = str_widths
 
     def _font_state(self) -> _FontState:
@@ -216,6 +237,7 @@ class TextExtraction:
     def _post_process_text_operation(self, str_widths: float, font_state: _FontState | None = None) -> None:
         """Handle common post-processing for text positioning operations."""
         text_was_empty = self.text == ""
+        text_length = len(self.text)
         if font_state is None:
             font_state = self._font_state()
         try:
@@ -224,66 +246,64 @@ class TextExtraction:
                 (self.cm_prev, self.tm_prev),
                 (self.state.cm_matrix, self.state.tm_matrix),
                 (self.memo_cm, self.memo_tm),
-                font_state,
+                font_state.font_resource,
                 self.orientations,
                 self.output,
+                font_state.font_size,
                 self.visitor_text,
                 str_widths,
                 self.compute_str_widths(font_state.synthetic_space_threshold * font_state.font_size),
+                font_state.str_height,
+                font_state.next_font_size,
                 self._line_span,
             )
+            # The check either adds a space to the text or moves the text to the output.
+            if len(self.text) > text_length:
+                self._has_added_space = True
             if text_was_empty or self.text == "":
                 self.memo_cm = self.state.cm_matrix.copy()
                 self.memo_tm = self.state.tm_matrix.copy()
         except OrientationNotFoundError:
             pass
 
-    def _handle_tj(
-        self,
-        text: str,
-        operands: list[str | TextStringObject],
-        cm_matrix: list[float],
-        tm_matrix: list[float],
-        font_resource: DictionaryObject | None,
-        font: Font,
-        orientations: tuple[int, ...],
-        font_size: float,
-        rtl_dir: bool,
-        visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None,
-        actual_str_size: dict[str, float],
-    ) -> tuple[str, bool, dict[str, float]]:
-        if orient(mult(tm_matrix, cm_matrix)) not in orientations:
-            # A string in an orientation that is not extracted adds no text and no width.
-            actual_str_size["str_height"] = font_size
-            return text, rtl_dir, actual_str_size
-        text_operands, is_str_operands, advance = measure_shown_string(
-            operands[0],
-            font,
-            font_size,
-            self.state.character_spacing,
-            self.state.word_spacing,
-            self.state.horizontal_scaling,
-        )
-        if is_str_operands:
-            text += text_operands
-        else:
-            text, rtl_dir, completed = get_display_str(
-                text,
-                cm_matrix,
-                tm_matrix,  # text matrix
-                font_resource,
-                font,
-                text_operands,
-                font_size,
-                rtl_dir,
-                visitor_text,
-            )
-            self.output += completed
-        actual_str_size["str_widths"] += advance
-        actual_str_size["str_height"] = font_size
-        return text, rtl_dir, actual_str_size
+    def _add_run(self, *, run: TextRun) -> None:
+        """Add a string shown in an extracted orientation; count its width."""
+        state = self.state
+        advance = 0.0
+        if orient(mult(state.tm_matrix, state.cm_matrix)) in self.orientations:
+            if self._has_added_space:
+                self._remove_added_space(run=run)
+            if run.is_text:
+                self.text += run.codes
+            else:
+                self.text, self.rtl_dir, completed = get_display_str(
+                    self.text,
+                    state.cm_matrix,
+                    state.tm_matrix,  # text matrix
+                    run.font_resource,
+                    run.font,
+                    run.codes,
+                    run.font_size,
+                    self.rtl_dir,
+                    self.visitor_text,
+                )
+                self.output += completed
+            advance = run.advance
+        self._actual_str_size["str_widths"] += advance
+        self._actual_str_size["str_height"] = run.font_size
 
-    def flush_text(self) -> None:
+    def _remove_added_space(self, *, run: TextRun) -> None:
+        """Remove the space added for a gap if the run, the next text after it, starts with a space."""
+        shown = run.codes if run.is_text else "".join(run.font.get_unicode_characters(run.codes))
+        if not shown:
+            return
+        self._has_added_space = False
+        if shown[0] == " ":
+            # The PDF has its own space at this gap, so the added one would double it. The text is
+            # empty if a Tf has already moved the added space to the output.
+            self.text = self.text[:-1]
+
+    def _flush_text(self) -> None:
         """Flush accumulated text to output and call visitor if present."""
         self.output += self.text
         if self.visitor_text is not None:
@@ -292,7 +312,7 @@ class TextExtraction:
         self.memo_cm = self.state.cm_matrix.copy()
         self.memo_tm = self.state.tm_matrix.copy()
 
-    def set_font(self, previous_font_resource: DictionaryObject | None, previous_font_size: float) -> None:
+    def set_font(self, *, previous_font_resource: DictionaryObject | None, previous_font_size: float) -> None:
         """Handle Tf, after the font was changed from the given one."""
         if self.text != "":
             self._previous_synthetic_space_threshold = self._synthetic_space_threshold
@@ -302,23 +322,7 @@ class TextExtraction:
         self.text = ""
         self.memo_cm = self.state.cm_matrix.copy()
         self.memo_tm = self.state.tm_matrix.copy()
-        self._synthetic_space_threshold = .475 * self.state.font.space_width
+        self._synthetic_space_threshold = self._calculate_synthetic_space_threshold()
 
-    def _handle_tj_operation(self, operands: list[Any]) -> None:
-        """Handle Tj (Show text) operation - Table 5.5 page 406."""
-        if not operands or not isinstance(operands[0], (str, bytes)):
-            return
-        self._previous_synthetic_space_threshold = None
-        self.text, self.rtl_dir, self._actual_str_size = self._handle_tj(
-            self.text,
-            operands,
-            self.state.cm_matrix,
-            self.state.tm_matrix,
-            self.state.font_resource,
-            self.state.font,
-            self.orientations,
-            self.state.font_size,
-            self.rtl_dir,
-            self.visitor_text,
-            self._actual_str_size,
-        )
+    def _calculate_synthetic_space_threshold(self) -> float:
+        return .475 * self.state.font.space_width
