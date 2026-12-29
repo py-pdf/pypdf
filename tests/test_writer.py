@@ -6091,3 +6091,32 @@ def test_append__repeated_page_has_independent_appearance_streams() -> None:
         )
         assert widget["/V"] == value
         assert f"({value})".encode() in widget["/AP"]["/N"].get_data()
+
+
+def test_append__repeated_page_with_unusual_annotations() -> None:
+    """Repeated pages keep direct annotations, while unusable ones are dropped from every copy."""
+    source = PdfWriter()
+    for _ in range(4):
+        source.add_blank_page(width=200, height=200)
+    states = source._add_object(DictionaryObject({NameObject("/On"): source._add_object(StreamObject())}))
+    states.get_object()[NameObject("/Cycle")] = states
+    stamp = DictionaryObject({
+        NameObject("/Subtype"): NameObject("/Stamp"),
+        NameObject("/Rect"): RectangleObject((10, 10, 30, 30)),
+        NameObject("/AP"): DictionaryObject({NameObject("/N"): states}),
+    })
+    source.pages[0][NameObject("/Annots")] = ArrayObject([stamp, source._add_object(NullObject())])
+    source.add_annotation(1, Link(rect=(40, 40, 60, 60), target_page_index=3))
+
+    writer = PdfWriter()
+    writer.append(_reload(source), pages=[0, 1, 2, 0, 1, 2])
+    reader = _reload(writer)
+
+    assert ["/Annots" in page for page in reader.pages] == [True, False, False, True, False, False]
+    copies = []
+    for index in (0, 3):
+        (annotation,) = reader.pages[index]["/Annots"]
+        states = annotation.get_object()["/AP"].raw_get("/N")
+        assert states.get_object().raw_get("/Cycle") == states
+        copies.append({annotation, states, states.get_object().raw_get("/On")})
+    assert copies[0].isdisjoint(copies[1])
