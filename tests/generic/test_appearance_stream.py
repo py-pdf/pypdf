@@ -77,6 +77,25 @@ def test_comb() -> None:
     ) in appearance_stream.get_data()
 
 
+def test_comb__auto_font_size() -> None:
+    """
+    An auto-sized (0 Tf) comb field still draws each character in its own cell.
+
+    The size is chosen so that one character fits one cell: here the height
+    limits it (18 / 1.156 = 15.6 for Helvetica), and the 150 points wide field
+    with 5 cells puts the characters 30 points apart. Sizing the whole text as
+    one line instead started it left of the field, at -6.684.
+    """
+    layout = BaseStreamConfig(rectangle=RectangleObject((0.0, 0.0, 150.0, 18.0)))
+    appearance_stream = TextStreamAppearance(
+        layout=layout, text="12345", font_size=0, is_comb=True, max_length=5
+    )
+    assert (
+        b"BT\n/Helv 15.6 Tf 0 g\n10.663 3.4 Td\n(1) Tj\n30.0 0.0 Td\n(2) Tj\n30.0 0.0 Td\n(3) Tj\n"
+        b"30.0 0.0 Td\n(4) Tj\n30.0 0.0 Td\n(5) Tj\nET\n"
+    ) in appearance_stream.get_data()
+
+
 def test_scale_text() -> None:
     layout=BaseStreamConfig(rectangle=RectangleObject((0, 0, 9.1, 55.4)))
     font_size = 10.1
