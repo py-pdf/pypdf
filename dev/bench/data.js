@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798533091804,
+  "lastUpdate": 1798533208433,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -195433,6 +195433,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.026743977351126606",
             "extra": "mean: 548.5020165999913 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "info@martin-thoma.de",
+            "name": "Martin Thoma",
+            "username": "MartinThoma"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "59074cf19bc043404c1d5a60a261b8c64cd4813f",
+          "message": "DOC: Explain how text extraction works in the developer guide (#4742)\n\nSince #4727, plain and layout mode share one interpreter for the content\nstream. The new page shows the steps from the content stream to the text in a\nfigure, and names the code to look at for a wrong character, a wrong width, a\nmissing space or a shifted column.\n\nThe figure is an SVG. The PNG next to it is for the PDF version of the\ndocumentation, as LaTeX cannot embed SVG files. It is created with:\n\n    rsvg-convert -w 1480 pypdf-text-extraction.svg \\\n        | convert - +dither -colors 64 -strip PNG8:pypdf-text-extraction.png\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-29T09:28:36+01:00",
+          "tree_id": "b6aa507bd0a1475be51b302eaf35a28aa2690661",
+          "url": "https://github.com/py-pdf/pypdf/commit/59074cf19bc043404c1d5a60a261b8c64cd4813f"
+        },
+        "date": 1798533189931,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 38.25546449883327,
+            "unit": "iter/sec",
+            "range": "stddev: 0.010547328563917383",
+            "extra": "mean: 26.140056410254758 msec\nrounds: 39"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 29.185989035129804,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006076854424967882",
+            "extra": "mean: 34.26301568181729 msec\nrounds: 22"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.4403889835210055,
+            "unit": "iter/sec",
+            "range": "stddev: 0.02333750912004257",
+            "extra": "mean: 694.2569065999919 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 36.368085013592456,
+            "unit": "iter/sec",
+            "range": "stddev: 0.016577085092354806",
+            "extra": "mean: 27.49663612000063 msec\nrounds: 50"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.23751523043791867,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01782335721849018",
+            "extra": "mean: 4.210256319799998 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.139411985784935,
+            "unit": "iter/sec",
+            "range": "stddev: 0.024822701238600815",
+            "extra": "mean: 877.6456737999865 msec\nrounds: 5"
           }
         ]
       }
