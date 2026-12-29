@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798532452189,
+  "lastUpdate": 1798532548710,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -195301,6 +195301,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0302944636472297",
             "extra": "mean: 880.6929675999754 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "nguyenngoctinh011258@gmail.com",
+            "name": "Twot",
+            "username": "twotnguyen"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a7273b4f93d2a684291a18bf418fecd125e300a2",
+          "message": "BUG: Apply Indexed lookup table to images without a filter (#4365)\n\n* BUG: Apply Indexed lookup table to images without a filter\n\n* TST: Test inline images from iss2598a.pdf\n\n* TST: Fix end-of-file formatting in test_images.py\n\n* BUG, TST: Support Indexed palette on LZW/ASCII85 streams and add test cases\n\n* TST: Remove a duplicate check of an indexed inline image\n\ntest_inline_image_with_indexed_color_space checks the same image of\niss2598a.pdf, including its colors.\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>\n\n* MAINT: Check only once whether an image has an indexed color space\n\nBoth branches of _xobj_to_image() that apply the lookup table repeated\nthe condition.\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>\n\n---------\n\nCo-authored-by: Martin Thoma <info@martin-thoma.de>\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-29T09:18:50+01:00",
+          "tree_id": "2ed67516ae5875556aea5120d5803fe2a2b27f07",
+          "url": "https://github.com/py-pdf/pypdf/commit/a7273b4f93d2a684291a18bf418fecd125e300a2"
+        },
+        "date": 1798532536720,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 64.23354449207002,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01200757455846287",
+            "extra": "mean: 15.56818961039049 msec\nrounds: 77"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 46.26065550243795,
+            "unit": "iter/sec",
+            "range": "stddev: 0.008631637745705852",
+            "extra": "mean: 21.616641380001624 msec\nrounds: 50"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 2.29942546385199,
+            "unit": "iter/sec",
+            "range": "stddev: 0.025442477708816982",
+            "extra": "mean: 434.89124380000703 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 54.17196452577018,
+            "unit": "iter/sec",
+            "range": "stddev: 0.013750499548621672",
+            "extra": "mean: 18.45973297727258 msec\nrounds: 88"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.3221226649348225,
+            "unit": "iter/sec",
+            "range": "stddev: 0.05319466434580812",
+            "extra": "mean: 3.104407447400007 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.8231473535844351,
+            "unit": "iter/sec",
+            "range": "stddev: 0.026743977351126606",
+            "extra": "mean: 548.5020165999913 msec\nrounds: 5"
           }
         ]
       }
