@@ -6073,3 +6073,21 @@ def test_append__repeated_page_keeps_kids_of_parent_fields() -> None:
         assert len(children) == 2
         for child in children:
             assert child in child.get_object()["/Parent"]["/Kids"]
+
+
+def test_append__repeated_page_has_independent_appearance_streams() -> None:
+    """Filling a form field on one copy of a repeated page does not change how the other copy looks."""
+    writer = PdfWriter()
+    writer.append(RESOURCE_ROOT / "libreoffice-form.pdf", pages=[0, 0])
+    values = ["Alice", "Bob"]
+    for page, value in zip(writer.pages, values, strict=True):
+        writer.update_page_form_field_values(page, {"First Name": value}, auto_regenerate=False)
+
+    for page, value in zip(_reload(writer).pages, values, strict=True):
+        widget = next(
+            annotation.get_object()
+            for annotation in page["/Annots"]
+            if annotation.get_object().get("/T") == "First Name"
+        )
+        assert widget["/V"] == value
+        assert f"({value})".encode() in widget["/AP"]["/N"].get_data()

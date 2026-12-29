@@ -3499,19 +3499,23 @@ class PdfWriter(PdfDocCommon):
             if not isinstance(annotations, ArrayObject):
                 continue
             translated = self._id_translated.get(id(source.pdf), {})
-            keys = {
-                annotation: (annotation.idnum, annotation.generation)
-                for annotation in annotations
-                if isinstance(annotation, IndirectObject)
-            }
+            keys: dict[IndirectObject, tuple[int, int]] = {}
+            for annotation in annotations:
+                if isinstance(annotation, IndirectObject):
+                    keys[annotation] = (annotation.idnum, annotation.generation)
+                annotation_object = annotation.get_object()
+                if isinstance(annotation_object, DictionaryObject):
+                    # Filling a form field replaces its appearance stream in place.
+                    for reference in self._get_appearance_references(annotation_object):
+                        keys[reference] = (reference.idnum, reference.generation)
             existing = [(key, translated.pop(key)) for key in keys.values() if key in translated]
             clones = self._insert_filtered_annotations(
                 annots=annotations, page=page, pages=pages, reader=reader, parent_fields=parent_fields
             )
             for clone in clones:
-                annotation = cast(DictionaryObject, clone.get_object())
-                if "/P" in annotation:
-                    annotation[NameObject("/P")] = cast(IndirectObject, page.indirect_reference)
+                cloned_annotation = cast(DictionaryObject, clone.get_object())
+                if "/P" in cloned_annotation:
+                    cloned_annotation[NameObject("/P")] = cast(IndirectObject, page.indirect_reference)
             for source_annotation, key in keys.items():
                 if key in translated:
                     repeated_clones.setdefault(source_annotation, []).append(translated[key])
@@ -3520,6 +3524,21 @@ class PdfWriter(PdfDocCommon):
                 page[NameObject("/Annots")] = clones
             self.clean_page(page)
         return repeated_clones
+
+    @staticmethod
+    def _get_appearance_references(annotation: DictionaryObject) -> set[IndirectObject]:
+        references: set[IndirectObject] = set()
+        pending: list[PdfObject] = [annotation.raw_get("/AP")] if "/AP" in annotation else []
+        while pending:
+            value = pending.pop()
+            if isinstance(value, IndirectObject):
+                if value in references:
+                    continue
+                references.add(value)
+                value = value.get_object() or NullObject()
+            if isinstance(value, DictionaryObject) and not isinstance(value, StreamObject):
+                pending.extend(value.values())
+        return references
 
     def _get_clones(
         self, source: IndirectObject, repeated_clones: dict[IndirectObject, list[int]]
