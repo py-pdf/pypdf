@@ -118,14 +118,23 @@ class Predictor:
 
     @staticmethod
     def _decode_tiff_prediction_samples(data: bytes, columns: int, colors: int, bits_per_component: int) -> bytes:
-        # TIFF differences apply to individual samples. A byte can hold several
-        # samples (1, 2 or 4 bits each), or only half of a 16-bit sample.
+        """
+        Reverse TIFF Predictor 2 for samples of 1, 2, 4 or 16 bits.
+
+        Each sample is stored as the difference to the same color component of
+        the pixel to its left. The differences apply to individual samples: a
+        byte can hold several of them, or only half of a 16-bit sample.
+
+        See ISO 32000-2:2020, 7.4.4.4 "LZW and Flate predictor functions", and
+        the TIFF 6.0 specification, section 14 "Differencing Predictor".
+        """
         stride = colors * bits_per_component  # bits of one pixel
         row_length = (columns * stride + 7) // 8
         padding_mask = (1 << (row_length * 8 - columns * stride)) - 1
 
         # Select the high bit of each sample to prevent carries between samples.
         # For example, with four bits per sample, 0xffff // 0xf gives 0x1111.
+        # The masks repeat for each sample, so they also fit a last row that is cut off.
         row_mask = (1 << (row_length * 8)) - 1
         sample_mask = (1 << bits_per_component) - 1
         high_mask = (row_mask // sample_mask) << (bits_per_component - 1)
@@ -136,9 +145,6 @@ class Predictor:
             length = len(row_data)
             if bits_per_component == 16:
                 length -= length % 2  # a truncated sample is kept as it is
-            shift = (row_length - length) * 8
-            row_low_mask = low_mask >> shift
-            row_high_mask = high_mask >> shift
             current = int.from_bytes(row_data[:length], "big")
             # The running sums are built up in ceil(log2(columns)) steps: adding the
             # samples of neighboring pixels gives the sums of two, adding those of
@@ -148,8 +154,8 @@ class Predictor:
                 previous = current >> distance
                 # The lower bits of each sample are added without carrying into the next
                 # sample, the high bit of each sample is added with XOR, dropping its carry.
-                low_sum = (current & row_low_mask) + (previous & row_low_mask)
-                high_bits = (current ^ previous) & row_high_mask
+                low_sum = (current & low_mask) + (previous & low_mask)
+                high_bits = (current ^ previous) & high_mask
                 current = low_sum ^ high_bits
                 distance *= 2
             if padding_mask and length == row_length:
