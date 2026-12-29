@@ -29,7 +29,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, ClassVar, NamedTuple
+from typing import Any, NamedTuple
 
 from ..generic import DictionaryObject, StreamObject
 from . import OrientationNotFoundError, crlf_space_check, get_display_str, mult, orient
@@ -62,11 +62,9 @@ class PlainTextAssembler:
     width of a space adds a space. Right-to-left text is reversed.
     """
 
-    forms_inherit_text_state: ClassVar[bool] = False
-
-    def __init__(self) -> None:
+    def __init__(self, *, state: TextState | None = None) -> None:
         # The CTM and the text state, which q saves and Q restores, and the text matrix
-        self.state = TextState()
+        self.state = TextState() if state is None else state
 
         # Store the last modified matrices; can be an intermediate position
         self.cm_prev: list[float] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
@@ -77,8 +75,8 @@ class PlainTextAssembler:
         self.memo_tm: list[float] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
 
         # The threshold between kerning and a synthetic space, set to 0.475 * space_width.
-        # Will be set correctly at first Tf.
-        self._synthetic_space_threshold: float = 119
+        # A form XObject can show text in the inherited font, without a Tf of its own.
+        self._synthetic_space_threshold: float = self._calculate_synthetic_space_threshold()
         # The synthetic space threshold from before the last Tf operation
         self._previous_synthetic_space_threshold: float | None = None
         self._actual_str_size: dict[str, float] = {
@@ -139,7 +137,7 @@ class PlainTextAssembler:
 
     def create_form_assembler(self, *, xform: StreamObject) -> "PlainTextAssembler":
         """Create the PlainTextAssembler that builds the text of a form XObject."""
-        assembler = PlainTextAssembler()
+        assembler = PlainTextAssembler(state=self.state.create_form_state())
         assembler.initialize_extraction(self.orientations, self.visitor_text)
         return assembler
 
@@ -319,4 +317,7 @@ class PlainTextAssembler:
         self.text = ""
         self.memo_cm = self.state.cm_matrix.copy()
         self.memo_tm = self.state.tm_matrix.copy()
-        self._synthetic_space_threshold = .475 * self.state.font.space_width
+        self._synthetic_space_threshold = self._calculate_synthetic_space_threshold()
+
+    def _calculate_synthetic_space_threshold(self) -> float:
+        return .475 * self.state.font.space_width
