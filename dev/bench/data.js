@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798534355234,
+  "lastUpdate": 1798534441911,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -195697,6 +195697,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.02991490765698855",
             "extra": "mean: 885.7719750000115 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "info@martin-thoma.de",
+            "name": "Martin Thoma",
+            "username": "MartinThoma"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "cfb469f23888b79d8e0a47d5e1e10f24076ad49a",
+          "message": "TST: Cover form XObjects in layout mode (#4740)\n\nLayout mode extracts the text of form XObjects since #4727, which closed\n#4660. #4719 fixed the same issue in the interpreter that #4727 removed. Its\ncode is no longer needed, but its tests cover cases that main only tested in\nplain mode or not at all. These are taken over:\n\n* A form XObject that paints itself, the limit of form XObject invocations,\n  and each operator that can add text now run in both modes.\n* Text in the form XObjects of GeoBase_NHNC1_Data_Model_UML_EN.pdf, which\n  /Matrix scales, and of ocg_map_test.pdf.\n* A page with an image XObject, or with a reference to a missing XObject.\n* A form XObject without text operators is not parsed.\n\nThe tests of #4719 for the position of a form and for its own text state are\nleft out, as main has tests for both.\n\nCo-authored-by: Minghan Zhu <198456500+echo666939@users.noreply.github.com>\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-29T09:50:11+01:00",
+          "tree_id": "2342f6bb2309e0d049649a0bc810fc646c7c452b",
+          "url": "https://github.com/py-pdf/pypdf/commit/cfb469f23888b79d8e0a47d5e1e10f24076ad49a"
+        },
+        "date": 1798534428605,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 36.57713001473576,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00231083837085078",
+            "extra": "mean: 27.339487805553137 msec\nrounds: 36"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 52.32160939843771,
+            "unit": "iter/sec",
+            "range": "stddev: 0.003167695580885375",
+            "extra": "mean: 19.112561931817396 msec\nrounds: 44"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.2500058394022802,
+            "unit": "iter/sec",
+            "range": "stddev: 0.015673442647754204",
+            "extra": "mean: 799.9962627999992 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 56.309033299525744,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0009813668482120377",
+            "extra": "mean: 17.759139899999354 msec\nrounds: 60"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.3270060742932881,
+            "unit": "iter/sec",
+            "range": "stddev: 0.4816674011311924",
+            "extra": "mean: 3.0580471698000053 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 2.0478235147031967,
+            "unit": "iter/sec",
+            "range": "stddev: 0.023603590470263325",
+            "extra": "mean: 488.3233310000037 msec\nrounds: 5"
           }
         ]
       }
