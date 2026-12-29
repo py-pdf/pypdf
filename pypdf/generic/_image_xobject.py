@@ -924,6 +924,9 @@ def _xobj_to_image(
         decode_parms = {}
 
     bits_per_component = x_object.get(ImageAttributes.BITS_PER_COMPONENT, 8)
+    # The samples of an /Indexed image are indices into the lookup table of its
+    # color space, whatever the filter is. _handle_flate() applies the table.
+    is_indexed = isinstance(color_space, ArrayObject) and bool(color_space) and color_space[0] == "/Indexed"
 
     extension = None
     if last_filter in (FilterTypes.FLATE_DECODE, FilterTypes.RUN_LENGTH_DECODE):
@@ -941,7 +944,7 @@ def _xobj_to_image(
         try:
             img = _create_image_from_buffer(buf=BytesIO(data), formats=("TIFF", "PNG"))
         except UnidentifiedImageError:
-            if isinstance(color_space, ArrayObject) and color_space[0] == "/Indexed":
+            if is_indexed:
                 img, image_format, extension, _ = _handle_flate(
                     size,
                     _reduce_16_bit_samples(data, bits_per_component),
@@ -1003,7 +1006,7 @@ def _xobj_to_image(
         )
     elif mode == "":
         raise PdfReadError(f"ColorSpace field not found in {x_object}")
-    elif isinstance(color_space, ArrayObject) and color_space[0] == "/Indexed":
+    elif is_indexed:
         img, image_format, extension, _ = _handle_flate(
             size,
             _reduce_16_bit_samples(data, bits_per_component),
