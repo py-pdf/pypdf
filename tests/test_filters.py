@@ -516,6 +516,22 @@ def test_flatedecode__tiff_predictor__packed_samples(bits, colors, columns, enco
     assert FlateDecode.decode(zlib.compress(encoded * 2), parameters) == expected * 2
 
 
+def test_flatedecode__tiff_predictor__truncated_last_row():
+    """
+    The TIFF predictor decodes the samples of a last row that is cut off.
+
+    A row has three 4-bit samples and four padding bits. The second row ends
+    after two samples, so its last four bits are a sample and not padding.
+    """
+    parameters = DictionaryObject({
+        NameObject("/Predictor"): NumberObject(2),
+        NameObject("/Colors"): NumberObject(1),
+        NameObject("/Columns"): NumberObject(3),
+        NameObject("/BitsPerComponent"): NumberObject(4),
+    })
+    assert FlateDecode.decode(zlib.compress(b"\x11\x10\x11"), parameters) == b"\x12\x30\x12"
+
+
 @pytest.mark.enable_socket
 def test_rgba():
     """Decode RGB with transparency"""
