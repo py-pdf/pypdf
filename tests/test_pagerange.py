@@ -266,6 +266,62 @@ def test_addition_gap_with_none_start() -> None:
     assert exc.value.args[0] == "Can't add PageRanges with gap"
 
 
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        # See https://github.com/py-pdf/pypdf/issues/4695
+        (PageRange("0:2"), PageRange("-1:")),
+        (PageRange("-1:"), PageRange("0:2")),
+        (PageRange(":-1"), PageRange("0:2")),
+        (PageRange("2:4"), PageRange("-2")),
+    ],
+)
+def test_addition_negative_and_non_negative(a: PageRange, b: PageRange) -> None:
+    """
+    Negative indices count from the end, so whether they touch a
+    non-negative range depends on the number of pages, which is unknown.
+    Adding such ranges raises a ValueError instead of silently dropping pages.
+    """
+    with pytest.raises(
+        ValueError,
+        match=r"^Can't add PageRanges with negative and non-negative indices$",
+    ) as exc:
+        a + b
+    assert (
+        exc.value.args[0]
+        == "Can't add PageRanges with negative and non-negative indices"
+    )
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "expected"),
+    [
+        # Both ranges count from the end, so their relative order does not
+        # depend on the number of pages.
+        (PageRange("-3:"), PageRange("-1:"), PageRange("-3:")),
+        (PageRange("-1:"), PageRange("-3:"), PageRange("-3:")),
+        (PageRange("-3:-1"), PageRange("-1:"), PageRange("-3:")),
+        (PageRange("-1:"), PageRange("-3:-1"), PageRange("-3:")),
+    ],
+)
+def test_addition_both_negative(a: PageRange, b: PageRange, expected: PageRange) -> None:
+    assert a + b == expected
+    assert b + a == expected  # addition is commutative
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        # A fully open range merges with anything, negative indices included.
+        (PageRange("-3:"), PageRange(":")),
+        (PageRange(":"), PageRange("-3:")),
+    ],
+)
+def test_addition_open_and_negative(a: PageRange, b: PageRange) -> None:
+    assert a + b == PageRange(":")
+    assert b + a == PageRange(":")
+
+
 def test_addition_non_page_range() -> None:
     with pytest.raises(TypeError) as exc:
         PageRange(slice(0, 5)) + "2:7"  # type: ignore[operator]

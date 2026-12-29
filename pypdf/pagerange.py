@@ -169,6 +169,23 @@ class PageRange:
         def _stop_key(v: int | None) -> float:
             return float("inf") if v is None else v
 
+        # Negative indices count from the end of the document, so whether they
+        # touch a non-negative range depends on the number of pages, which is
+        # unknown here. Adding such ranges raises a ValueError rather than
+        # silently dropping pages; a fully open range (None, None) is the
+        # exception, as it merges with any range regardless of page count.
+        def _has_negative(s: slice) -> bool:
+            return (s.start is not None and s.start < 0) or (s.stop is not None and s.stop < 0)
+
+        if (
+            _has_negative(self._slice) != _has_negative(other._slice)
+            and not (self._slice.start is None and self._slice.stop is None)
+            and not (other._slice.start is None and other._slice.stop is None)
+        ):
+            raise ValueError(
+                "Can't add PageRanges with negative and non-negative indices"
+            )
+
         # Order by start, and on equal starts put the larger stop first, so that
         # an empty range such as 2:0 does not decide whether there is a gap.
         if (_start_key(a[0]), -_stop_key(a[1])) > (_start_key(b[0]), -_stop_key(b[1])):
