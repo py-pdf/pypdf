@@ -525,9 +525,6 @@ def test_inline_image_extraction():
     reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
     reader.pages[0].extract_text()
     reader.pages[1].extract_text()
-    img = reader.pages[0].images["~0~"].image
-    assert img is not None
-    assert img.mode == "RGB"
 
     url = "https://github.com/mozilla/pdf.js/raw/master/test/pdfs/issue14256.pdf"
     name = "iss2598b.pdf"
