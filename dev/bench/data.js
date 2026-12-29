@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798533208433,
+  "lastUpdate": 1798533431347,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -140123,6 +140123,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.006103598863921185",
             "extra": "mean: 336.41343179999694 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "info@martin-thoma.de",
+            "name": "Martin Thoma",
+            "username": "MartinThoma"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "166899d81722ea275405ee46811163d44aac8219",
+          "message": "ENH: Start form XObjects with the text state at their Do in plain mode (#4741)\n\nA form XObject inherits the graphics state that is in effect at its Do (ISO\n32000-2:2020, 8.10.1), which the font, its size, Tc, Tw, Tz and TL are part\nof. Layout mode does this since #4727. Plain mode started each form with the\ndefault values:\n\n* Text in the font set before Do was decoded without that font.\n* Line breaks and spaces were found with a size of 12, and without the\n  spacing, scaling and leading set before Do.\n\n      BT /F1 12 Tf 14 TL ET /Fx Do\n      /Fx: BT /F1 12 Tf 72 600 Td (A) Tj T* (B) Tj ET\n\n  gave \"AB\" and now gives \"A\" and \"B\" on two lines.\n\nAs both modes do the same now, TextAssembler.forms_inherit_text_state is\nremoved.\n\nA form without /Resources was skipped in plain mode. Layout mode read it only\nif a font was set before Do, and could not find the fonts it sets itself. Both\nmodes now use the resources of the content stream that paints the form, as\nfiles written for earlier versions of PDF need it (7.8.3).\n\nVisitors see two changes in plain mode: visitor_text gets the inherited font\nand size for text shown before the first Tf of a form, and the operand\nvisitors are called for the operators of forms without /Resources.\n\nText extraction corpus benchmark, 2,857 pages: 5 pages of one file change in\nplain mode, which now separates \"Private key\" and \"Public key\". No page\nchanges in layout mode, and the whitespace errors stay the same in both modes.\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-29T09:35:07+01:00",
+          "tree_id": "54d8ed14e40c12c9c68c7f29c8d44830cc7324cf",
+          "url": "https://github.com/py-pdf/pypdf/commit/166899d81722ea275405ee46811163d44aac8219"
+        },
+        "date": 1798533417937,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 14.79307427225078,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005035927874977042",
+            "extra": "mean: 67.59920092308501 msec\nrounds: 13"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 41.50053003174142,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005264704052802575",
+            "extra": "mean: 24.096077790697038 msec\nrounds: 43"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.6819143587403756,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0017955887172252099",
+            "extra": "mean: 1.4664598085999956 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 36.12942902912577,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0009733075546191301",
+            "extra": "mean: 27.67826746428373 msec\nrounds: 28"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.22074895659725358,
+            "unit": "iter/sec",
+            "range": "stddev: 0.021179444847953116",
+            "extra": "mean: 4.5300327367999955 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 2.17885909910507,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0014819178558292088",
+            "extra": "mean: 458.9557904000003 msec\nrounds: 5"
           }
         ]
       }
