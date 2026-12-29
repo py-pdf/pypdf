@@ -1,11 +1,16 @@
+import binascii
 import codecs
 from dataclasses import dataclass
 from typing import Union
 
 from .._codecs import _pdfdoc_encoding
-from .._utils import StreamType, logger_warning, read_non_whitespace
+from .._utils import WHITESPACES_AS_BYTES, StreamType, logger_warning
 from ..errors import STREAM_TRUNCATED_PREMATURELY, PdfStreamError
 from ._base import ByteStringObject, TextStringObject
+
+_PDFDOC_DECODE_MAP = dict(enumerate(_pdfdoc_encoding))
+_HEX_DIGITS_AND_WHITESPACES = b"0123456789abcdefABCDEF" + WHITESPACES_AS_BYTES
+_HEX_STRING_CHUNK_SIZE = 256
 
 
 def hex_to_rgb(value: str) -> tuple[float, float, float]:
@@ -17,27 +22,31 @@ def read_hex_string_from_stream(
     forced_encoding: str | list[str] | dict[int, str] | None = None,
 ) -> Union["TextStringObject", "ByteStringObject"]:
     stream.read(1)
-    arr = bytearray()
-    x = b""
+    chunk = stream.read(_HEX_STRING_CHUNK_SIZE)
+    if chunk.startswith(b">"):
+        # The string is empty.
+        stream.seek(1 - len(chunk), 1)
+        return create_string_object(b"", forced_encoding)
+    # Read the digits and the whitespace up to the first other character in chunks.
+    parts = []
     while True:
-        tok = read_non_whitespace(stream)
-        if not tok:
+        if not chunk:
             raise PdfStreamError(STREAM_TRUNCATED_PREMATURELY)
-        if tok == b">":
+        end = len(chunk) - len(chunk.lstrip(_HEX_DIGITS_AND_WHITESPACES))
+        parts.append(chunk[:end])
+        if end < len(chunk):
             break
-        if tok not in b"0123456789abcdefABCDEF":
-            raise PdfStreamError(
-                f"Invalid hexadecimal character {tok!r} in hex string"
-            )
-        x += tok
-        if len(x) == 2:
-            arr.append(int(x, base=16))
-            x = b""
-    if len(x) == 1:
-        x += b"0"
-    if x != b"":
-        arr.append(int(x, base=16))
-    return create_string_object(bytes(arr), forced_encoding)
+        chunk = stream.read(_HEX_STRING_CHUNK_SIZE)
+    stream.seek(end + 1 - len(chunk), 1)
+    tok = chunk[end : end + 1]
+    if tok != b">":
+        raise PdfStreamError(
+            f"Invalid hexadecimal character {tok!r} in hex string"
+        )
+    hex_data = b"".join(parts).translate(None, WHITESPACES_AS_BYTES)
+    if len(hex_data) % 2 == 1:
+        hex_data += b"0"
+    return create_string_object(binascii.unhexlify(hex_data), forced_encoding)
 
 
 __ESCAPE_DICT__ = {
@@ -240,18 +249,22 @@ def _create_unicode_string_object(data: bytes) -> TextStringObject | None:
 
 
 def decode_pdfdocencoding(byte_array: bytes) -> str:
-    retval = ""
-    for b in byte_array:
-        c = _pdfdoc_encoding[b]
-        if c == "\u0000":
-            raise UnicodeDecodeError(
-                "pdfdocencoding",
-                bytearray(b),
-                -1,
-                -1,
-                "does not exist in translation table",
-            )
-        retval += c
+    # latin1 maps each byte to the code point of the same value, so translate()
+    # applies the PDFDocEncoding table in C instead of a Python loop.
+    # Unassigned bytes map to "\u0000"; check for them afterwards.
+    # codecs.charmap_decode() would be faster (a single pass in C), but it is
+    # an undocumented implementation detail of CPython, so we do not use it.
+    retval = bytes(byte_array).decode("latin1").translate(_PDFDOC_DECODE_MAP)
+
+    idx = retval.find("\u0000")
+    if idx != -1:
+        raise UnicodeDecodeError(
+            "pdfdocencoding",
+            bytes(byte_array),
+            idx,  # start
+            idx + 1,  # end
+            "does not exist in translation table",
+        )
     return retval
 
 

@@ -1,4 +1,4 @@
-"""A dataclass that captures the CTM and Text State for a tj operation"""
+"""A dataclass that captures the position and the text state of a shown string"""
 
 import math
 from dataclasses import dataclass, field
@@ -11,35 +11,40 @@ from .. import mult, orient
 @dataclass
 class TextStateParams:
     """
-    Text state parameters and operator values for a single text value in a
-    TJ or Tj PDF operation.
+    A string shown by Tj, TJ, ' or ", with its position and its text state.
 
     Attributes:
-        value (bytes | str): the raw text to be rendered.
+        text (str): the Unicode text of the string.
+        advance (float): how far the string moves the text position, in
+            thousandths of a text space unit (ISO 32000-2:2020, 9.4.4).
         font (Font): font object
         font_size (int | float): font size
         Tc (float): character spacing. Defaults to 0.0.
         Tw (float): word spacing. Defaults to 0.0.
-        Tz (float): horizontal scaling. Defaults to 100.0.
+        Th (float): horizontal scaling, the operand of Tz divided by 100.
+            Defaults to 1.0.
         TL (float): leading, vertical displacement between text lines. Defaults to 0.0.
         Ts (float): text rise. Used for super/subscripts. Defaults to 0.0.
-        transform (List[float]): effective transformation matrix.
+        transform (List[float]): the transformation from text space to the
+            space of the page at the start of the string.
         tx (float): x cood of rendered text, i.e. self.transform[4]
         ty (float): y cood of rendered text. May differ from self.transform[5] per self.Ts.
         displaced_tx (float): x coord immediately following rendered text
-        space_tx (float): tx for a space character
+        space_tx (float): the width of one space that gaps between shown strings
+            become, never narrower than the space glyph
         font_height (float): effective font height accounting for CTM
         flip_vertical (bool): True if y axis has been inverted (i.e. if self.transform[3] < 0.)
         rotated (bool): True if the text orientation is rotated with respect to the page.
 
     """
 
-    value: bytes | str
+    text: str
+    advance: float
     font: Font
     font_size: int | float
     Tc: float = 0.0
     Tw: float = 0.0
-    Tz: float = 100.0
+    Th: float = 1.0
     TL: float = 0.0
     Ts: float = 0.0
     transform: list[float] = field(
@@ -52,28 +57,8 @@ class TextStateParams:
     font_height: float = field(default=0.0, init=False)
     flip_vertical: bool = field(default=False, init=False)
     rotated: bool = field(default=False, init=False)
-    text: str = ""
-    _raw_chars: str = ""
 
     def __post_init__(self) -> None:
-        decoded_value: str = ""
-        if isinstance(self.value, bytes):
-            if isinstance(self.font.encoding, str):
-                try:
-                    # Decode 2-byte UTF-16-BE units
-                    self._raw_chars = self.value.decode(self.font.encoding, "surrogatepass")
-                except UnicodeDecodeError:
-                    # Fallback for odd byte counts or unmapped 16-bit GIDs/CIDs
-                    self._raw_chars = self.value.decode(self.font.encoding, "replace")
-            else:
-                self._raw_chars = "".join(chr(byte) for byte in self.value)
-                decoded_value = "".join(self.font.encoding.get(x, chr(x)) for x in self.value)
-            self.text = "".join(
-                self.font.character_map.get(x, x) for x in (decoded_value or self._raw_chars)
-            )
-        else:
-            self.text = self.value
-
         if orient(self.transform) in (90, 270):
             self.transform = mult(
                 [1.0, -self.transform[1], -self.transform[2], 1.0, 0.0, 0.0],
@@ -88,13 +73,22 @@ class TextStateParams:
         self.displaced_tx = self.displaced_transform()[4]
         self.tx = self.transform[4]
         self.ty = self.render_transform()[5]
-        self.space_tx = round(self.word_tx(self.font.space_char), 3)
-        if self.space_tx < 1e-6:
-            # if the " " char is assigned 0 width (e.g. for fine tuned spacing
-            # with TJ int operators a la crazyones.pdf), calculate space_tx as
-            # a td_offset of -1 * font.space_width where font.space_width is
-            # the space_width calculated in _font.py.
-            self.space_tx = round(self.word_tx("", -self.font.space_width), 3)
+        # The unit that gaps between shown strings are counted in: the space as
+        # drawn, but never narrower than the space glyph. Producers set Tw to
+        # -Tc to keep spaces at their width, which fails for a two-byte space
+        # code (Tw does not apply to it), and a space narrowed by Tc would turn
+        # every gap into too many spaces. The width of the space glyph comes
+        # from space_width, not from space_char, so that a font without a
+        # space code still has a nonzero unit.
+        space_glyph_tx = self.font.space_width * self.font_size * self.Th / 1000.0
+        space_advance = self.font.get_advance(
+            self.font.space_char,
+            font_size=self.font_size,
+            character_spacing=self.Tc,
+            word_spacing=self.Tw,
+            horizontal_scaling=self.Th,
+        )
+        self.space_tx = round(max(space_glyph_tx, space_advance / 1000.0), 3)
         self.font_height = self.font_size * math.sqrt(
             self.transform[1] ** 2 + self.transform[3] ** 2
         )
@@ -104,7 +98,7 @@ class TextStateParams:
     def font_size_matrix(self) -> list[float]:
         """Font size matrix"""
         return [
-            self.font_size * (self.Tz / 100.0),
+            self.font_size * self.Th,
             0.0,
             0.0,
             self.font_size,
@@ -114,44 +108,11 @@ class TextStateParams:
 
     def displaced_transform(self) -> list[float]:
         """Effective transform matrix after text has been rendered."""
-        return mult(self.displacement_matrix(), self.transform)
+        return mult([1.0, 0.0, 0.0, 1.0, self.advance / 1000.0, 0.0], self.transform)
 
     def render_transform(self) -> list[float]:
         """Effective transform matrix accounting for font size, Tz, and Ts."""
         return mult(self.font_size_matrix(), self.transform)
-
-    def displacement_matrix(
-        self, word: bytes | str | None = None, td_offset: float = 0.0
-    ) -> list[float]:
-        """
-        Text displacement matrix
-
-        Args:
-            word (bytes | str, optional): Defaults to None in which case self.text displacement is
-                returned.
-            td_offset (float, optional): translation applied by TD operator. Defaults to 0.0.
-
-        """
-        word = word if word is not None else self.value
-        return [1.0, 0.0, 0.0, 1.0, self.word_tx(word, td_offset), 0.0]
-
-    def word_tx(self, word: bytes | str, td_offset: float = 0.0) -> float:
-        """Horizontal text displacement for any word according this text state"""
-        width: float = 0.0
-        if isinstance(word, bytes):
-            word = self._raw_chars
-
-        for char in word:
-            if char == self.font.space_char:
-                width += self.font.space_width
-            else:
-                width += self.font.get_text_width(char)
-
-        return (
-            (self.font_size * ((width - td_offset) / 1000.0))
-            + len(word) * self.Tc
-            + word.count(self.font.space_char) * self.Tw
-        ) * (self.Tz / 100.0)
 
     @staticmethod
     def to_dict(inst: "TextStateParams") -> dict[str, Any]:

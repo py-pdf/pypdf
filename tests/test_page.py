@@ -5,24 +5,25 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
 from random import shuffle
-from typing import Any
+from typing import Any, cast
 from unittest import mock
 
 import pytest
 
 from pypdf import PdfReader, PdfWriter, Transformation
 from pypdf._page import PageObject, _get_fonts_walk
-from pypdf.annotations import Highlight, Polygon
+from pypdf.annotations import Highlight, Link, Polygon
 from pypdf.constants import PageAttributes
-from pypdf.constants import PageAttributes as PG
 from pypdf.errors import DeprecationError, PdfReadError, PdfReadWarning, PyPdfError
 from pypdf.generic import (
     ArrayObject,
     ContentStream,
+    DecodedStreamObject,
     DictionaryObject,
     FloatObject,
     IndirectObject,
@@ -184,12 +185,12 @@ def test_transformation_equivalence():
     page_base2.merge_page(page_box2)
 
     # Should be the same
-    assert page_base1[NameObject(PG.CONTENTS)] == page_base2[NameObject(PG.CONTENTS)]
+    assert page_base1[NameObject(PageAttributes.CONTENTS)] == page_base2[NameObject(PageAttributes.CONTENTS)]
     assert page_base1.mediabox == page_base2.mediabox
     assert page_base1.trimbox == page_base2.trimbox
-    assert page_base1.get(NameObject(PG.ANNOTS)) == page_base2.get(NameObject(PG.ANNOTS))
+    assert page_base1.get(NameObject(PageAttributes.ANNOTS)) == page_base2.get(NameObject(PageAttributes.ANNOTS))
     compare_dict_objects(
-        page_base1[NameObject(PG.RESOURCES)], page_base2[NameObject(PG.RESOURCES)]
+        page_base1[NameObject(PageAttributes.RESOURCES)], page_base2[NameObject(PageAttributes.RESOURCES)]
     )
 
 
@@ -315,7 +316,7 @@ def test_compress_content_streams(pdf_path, password):
 
     # test from reader should fail as adding_object out of
     # PdfWriter not possible
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"^Page must be part of a PdfWriter$"):
         reader.pages[0].compress_content_streams()
 
 
@@ -342,6 +343,68 @@ def test_page_number_of_identical_pages():
     output.seek(0)
     for number, page in enumerate(PdfReader(output).pages):
         assert number == page.page_number
+
+
+def test_page_number_follows_inserted_and_removed_pages():
+    """
+    The page number of every page must stay right when pages are inserted
+    in front of it, removed in front of it, or removed completely
+    (ISO 32000-2:2020, 7.7.3.2, page tree nodes: the order of the leaf
+    nodes defines the page numbers).
+    """
+    writer = PdfWriter()
+    pages = [writer.add_blank_page(width=100 + i, height=200) for i in range(4)]
+    assert [page.page_number for page in pages] == [0, 1, 2, 3]
+
+    writer.insert_blank_page(width=300, height=300, index=0)
+    assert writer.pages[0].page_number == 0
+    assert [page.page_number for page in pages] == [1, 2, 3, 4]
+
+    writer.remove_page(1)  # the first of the original pages
+    assert [page.page_number for page in pages[1:]] == [1, 2, 3]
+    assert pages[0].page_number is None
+    assert writer.get_page_number(pages[2]) == 2
+
+    last = writer.add_blank_page(width=50, height=50)
+    assert last.page_number == 4
+    assert [page.page_number for page in writer.pages] == [0, 1, 2, 3, 4]
+
+
+def test_page_number_of_a_reader_follows_removed_pages():
+    """After a page of a reader is removed, the pages behind it move up (ISO 32000-2:2020, 7.7.3.2)."""
+    writer = PdfWriter()
+    for i in range(4):
+        writer.add_blank_page(width=100 + i, height=200)
+    output = BytesIO()
+    writer.write(output)
+    reader = PdfReader(output)
+    pages = list(reader.pages)
+    assert [page.page_number for page in pages] == [0, 1, 2, 3]
+
+    reader.remove_page(0)
+    assert [page.page_number for page in pages[1:]] == [0, 1, 2]
+    assert [reader.get_page_number(page) for page in pages[1:]] == [0, 1, 2]
+
+
+def test_page_number_of_a_page_of_another_document():
+    """
+    A page that is not in the page tree of a writer has no page number in it
+    (ISO 32000-2:2020, 7.7.3.2), even if the writer has a page at the same
+    position or with the same object number.
+    """
+    first = PdfWriter()
+    second = PdfWriter()
+    for writer in (first, second):
+        for i in range(4):
+            writer.add_blank_page(width=100 + i, height=200)
+    output = BytesIO()
+    first.write(output)
+    reader = PdfReader(output)
+
+    assert second.get_page_number(first.pages[2]) is None
+    assert second.get_page_number(reader.pages[2]) is None
+    assert first.pages[2].page_number == 2
+    assert second.get_page_number(second.pages[2]) == 2
 
 
 def test_page_number_of_named_destination():
@@ -372,11 +435,11 @@ def test_compress_content_streams_releases_replaced_streams():
     writer = create_stamped_writer()
     # Merging makes `/Contents` an indirect reference to an array, which is what
     # `replace_contents()` failed to resolve before checking its type.
-    contents = writer.pages[0].raw_get(PG.CONTENTS)
+    contents = writer.pages[0].raw_get(PageAttributes.CONTENTS)
     assert isinstance(contents, IndirectObject)
     assert isinstance(contents.get_object(), ArrayObject)
     replaced = [
-        reference.idnum for page in writer.pages for reference in page[PG.CONTENTS]
+        reference.idnum for page in writer.pages for reference in page[PageAttributes.CONTENTS]
     ]
 
     for page in writer.pages:
@@ -406,7 +469,7 @@ def test_replace_contents_skips_direct_array_entries():
     released = writer._add_object(ContentStream(None, writer))
     direct = ContentStream(None, writer)
     assert not isinstance(direct, IndirectObject)
-    page[NameObject(PG.CONTENTS)] = ArrayObject([direct, released])
+    page[NameObject(PageAttributes.CONTENTS)] = ArrayObject([direct, released])
 
     page.replace_contents(ContentStream(None, writer))
 
@@ -430,7 +493,7 @@ def test_page_properties():
 def test_page_rotation():
     writer = PdfWriter(clone_from=RESOURCE_ROOT / "crazyones.pdf")
     page = writer.pages[0]
-    with pytest.raises(ValueError) as exc:
+    with pytest.raises(ValueError, match=r"^Rotation angle must be a multiple of 90$") as exc:
         page.rotate(91)
     assert exc.value.args[0] == "Rotation angle must be a multiple of 90"
 
@@ -450,6 +513,22 @@ def test_page_rotation():
     assert math.isclose(page.mediabox.top, 612, abs_tol=0.1)
 
 
+@pytest.mark.parametrize("indirect", [False, True], ids=["direct", "indirect"])
+def test_page_rotation__null(indirect):
+    """A null /Rotate is the same as a missing one, so the page is not rotated."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(100, 200)
+    null = NullObject()
+    page[NameObject("/Rotate")] = writer._add_object(null) if indirect else null
+
+    assert page.rotation == 0
+    page.transfer_rotation_to_content()
+    assert page.mediabox == RectangleObject((0, 0, 100, 200))
+
+    page.rotate(90)
+    assert page.rotation == 90
+
+
 def test_page_indirect_rotation():
     reader = PdfReader(RESOURCE_ROOT / "indirect-rotation.pdf")
     page = reader.pages[0]
@@ -460,7 +539,7 @@ def test_page_indirect_rotation():
 
 def test_page_scale():
     op = Transformation()
-    with pytest.raises(ValueError) as exc:
+    with pytest.raises(ValueError, match=r"^Either sx or sy must be specified$") as exc:
         op.scale()
     assert exc.value.args[0] == "Either sx or sy must be specified"
 
@@ -776,6 +855,100 @@ def test_get_fonts__acroform_default_resources():
     assert _get_fonts_walk(acro_form, set(), set()) == ({"/Helvetica"}, set())
 
 
+@pytest.mark.enable_socket
+def test_get_fonts__appearance_stream_without_type():
+    url = "https://github.com/py-pdf/pypdf/files/12194195/test.pdf"
+    name = "germanfields.pdf"
+    reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
+    assert reader.pages[0]._get_fonts() == ({"(/Type3)"}, {"/Helvetica"})
+
+
+def test_get_fonts__appearance_states():
+    """The fonts of the appearance stream of each state of a check box are collected."""
+    reader = PdfReader(RESOURCE_ROOT / "FormTestFromOo.pdf")
+    check_box = reader.get_fields()["CheckBox1"].indirect_reference.get_object()
+    embedded = {"/BAAAAA+LiberationSerif", "/CAAAAA+LiberationSans", "/EAAAAA+SegoeUI"}
+    assert _get_fonts_walk(check_box, set(), set()) == (
+        embedded | {"/LiberationSans", "/ZapfDingbats"},
+        embedded,
+    )
+
+
+@pytest.mark.parametrize(
+    ("appearance", "expected"),
+    [
+        pytest.param(DictionaryObject(), None, id="no-normal-appearance"),
+        pytest.param(DictionaryObject({NameObject("/D"): DictionaryObject()}), None, id="down-appearance-only"),
+        pytest.param(DictionaryObject({NameObject("/N"): NullObject()}), None, id="null"),
+        pytest.param(
+            DictionaryObject({NameObject("/N"): NumberObject(3)}),
+            "The normal appearance is not a stream or a dictionary: 3",
+            id="number",
+        ),
+    ],
+)
+def test_get_fonts__malformed_appearance(caplog, appearance, expected):
+    """A missing, null or malformed normal appearance /N collects no font."""
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    })
+    resources = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+    widget = DictionaryObject({NameObject("/Resources"): resources, NameObject("/AP"): appearance})
+
+    # The font of the annotation itself is still collected
+    assert _get_fonts_walk(widget, set(), set()) == ({"/Helvetica"}, set())
+    if expected is None:
+        assert caplog.text == ""
+    else:
+        assert expected in caplog.text
+
+
+def test_get_fonts__appearance_stream():
+    """The fonts of the normal appearance stream of an annotation are collected."""
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    })
+    stream = DecodedStreamObject()
+    stream[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})
+    })
+    widget = DictionaryObject({NameObject("/AP"): DictionaryObject({NameObject("/N"): stream})})
+
+    assert _get_fonts_walk(widget, set(), set()) == ({"/Helvetica"}, set())
+
+
+@pytest.mark.parametrize("state_dictionary", [False, True], ids=["stream", "state-dictionary"])
+def test_get_fonts__indirect_normal_appearance(caplog, state_dictionary):
+    """
+    The fonts of a normal appearance /N given as an indirect reference are collected.
+
+    The normal appearance is a stream or a dictionary of streams per state
+    (ISO 32000-2:2020, 12.5.5), and any dictionary value may be an indirect
+    reference (ISO 32000-2:2020, 7.3.10).
+    """
+    writer = PdfWriter()
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    })
+    stream = DecodedStreamObject()
+    stream[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})
+    })
+    normal = writer._add_object(stream)
+    if state_dictionary:
+        normal = writer._add_object(DictionaryObject({NameObject("/Yes"): normal}))
+    widget = DictionaryObject({NameObject("/AP"): DictionaryObject({NameObject("/N"): normal})})
+
+    assert _get_fonts_walk(widget, set(), set()) == ({"/Helvetica"}, set())
+    assert caplog.text == ""
+
+
 def test_annotation_getter():
     pdf_path = RESOURCE_ROOT / "commented.pdf"
     reader = PdfReader(pdf_path)
@@ -824,7 +997,7 @@ def test_annotation_setter(pdf_file_path):
     page = reader.pages[0]
     writer = PdfWriter()
     writer.add_page(page)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"^Invalid page object$"):
         writer.add_page(DictionaryObject())
 
     # Act
@@ -1042,6 +1215,112 @@ def test_merge_page_preserves_annotation_quad_points(quad_count, transformation,
     assert source_page["/Annots"][0].get_object()["/QuadPoints"] == quad_points
 
 
+@pytest.mark.parametrize("read_source", [False, True], ids=["writer-source", "reader-source"])
+@pytest.mark.parametrize(
+    ("ctm", "expected"),
+    [
+        pytest.param(None, (0, 0, 10, 10), id="identity"),
+        pytest.param((1, 0, 0, 1, 10, 20), (10, 20, 20, 30), id="translation"),
+        pytest.param((2, 0, 0, 3, 0, 0), (0, 0, 20, 30), id="scaling"),
+        pytest.param((-1, 0, 0, 1, 10, 0), (0, 0, 10, 10), id="reflection"),
+        pytest.param((0, 1, -1, 0, 10, 0), (0, 0, 10, 10), id="quarter-turn"),
+        # These integer matrices rotate by 45 degrees and scale by sqrt(2).
+        pytest.param((1, 1, -1, 1, 10, 20), (0, 20, 20, 40), id="positive-45-degree-rotation"),
+        pytest.param((1, -1, 1, 1, 10, 20), (10, 10, 30, 30), id="negative-45-degree-rotation"),
+        pytest.param((1, 0, -1, 1, 10, 20), (0, 20, 20, 30), id="negative-x-shear"),
+        pytest.param((1, -1, 0, 1, 10, 20), (10, 10, 20, 30), id="negative-y-shear"),
+        pytest.param((1, 2, -3, 4, 10, 20), (-20, 20, 20, 80), id="combined-affine-transform"),
+    ],
+)
+def test_merge_page__annotation__rectangle_bounds(read_source, ctm, expected) -> None:
+    """The transformed rectangle must enclose all four corners, including after writing."""
+    source = PdfWriter()
+    source.add_blank_page(width=100, height=100)
+    source.add_annotation(0, Link(rect=(0, 0, 10, 10), url="https://example.org"))
+    if read_source:
+        stream = BytesIO()
+        source.write(stream)
+        source_page = PdfReader(stream).pages[0]
+    else:
+        source_page = source.pages[0]
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=200, height=200)
+    if ctm is None:
+        page.merge_page(source_page)
+    else:
+        page.merge_transformed_page(source_page, ctm)
+
+    output = BytesIO()
+    writer.write(output)
+    reader = PdfReader(output)
+    annotations = reader.pages[0]["/Annots"]
+    assert len(annotations) == 1
+    annotation = annotations[0].get_object()
+    assert annotation["/Rect"] == pytest.approx(expected)
+    assert annotation["/A"]["/URI"] == "https://example.org"
+    assert annotation.raw_get("/P") == reader.pages[0].indirect_reference
+    assert source_page["/Annots"][0].get_object()["/Rect"] == [0, 0, 10, 10]
+
+
+def test_merge_rotated_page__annotation__rectangle_bounds() -> None:
+    source = PdfWriter()
+    source.add_blank_page(width=100, height=100)
+    source.add_annotation(0, Link(rect=(0, 0, 10, 10), url="https://example.org"))
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=200, height=200)
+    page.merge_rotated_page(source.pages[0], 45)
+
+    output = BytesIO()
+    writer.write(output)
+    annotation = PdfReader(output).pages[0]["/Annots"][0].get_object()
+    diagonal = math.sqrt(50)
+    assert annotation["/Rect"] == pytest.approx((-diagonal, 0, diagonal, 2 * diagonal))
+
+
+def test_merge_page__annotation__rectangle_encloses_quad_points() -> None:
+    source = PdfWriter()
+    source.add_blank_page(width=100, height=100)
+    source.add_annotation(
+        0,
+        Highlight(
+            rect=(0, 0, 10, 10),
+            quad_points=ArrayObject(FloatObject(value) for value in (0, 10, 10, 10, 0, 0, 10, 0)),
+        ),
+    )
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=200, height=200)
+    page.merge_transformed_page(source.pages[0], (1, 1, -1, 1, 10, 20))
+
+    output = BytesIO()
+    writer.write(output)
+    annotation = PdfReader(output).pages[0]["/Annots"][0].get_object()
+    assert annotation["/Rect"] == [0, 20, 20, 40]
+    assert annotation["/QuadPoints"] == [0, 30, 10, 40, 10, 20, 20, 30]
+    left, bottom, right, top = annotation["/Rect"]
+    quads = annotation["/QuadPoints"]
+    assert all(left <= x <= right and bottom <= y <= top for x, y in zip(quads[::2], quads[1::2], strict=True))
+
+
+def test_merge_page__annotation__rectangle_repeated_merge() -> None:
+    source = PdfWriter()
+    source.add_blank_page(width=100, height=100)
+    source.add_annotation(0, Link(rect=(0, 0, 10, 10), url="https://example.org"))
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=200, height=200)
+    page.merge_transformed_page(source.pages[0], (1, 1, -1, 1, 10, 20))
+    page.merge_transformed_page(source.pages[0], Transformation().translate(50, 60))
+
+    output = BytesIO()
+    writer.write(output)
+    annotations = PdfReader(output).pages[0]["/Annots"]
+    assert len(annotations) == 2
+    assert annotations[0].get_object()["/Rect"] == [0, 20, 20, 40]
+    assert annotations[1].get_object()["/Rect"] == [50, 60, 60, 70]
+    assert annotations[0] != annotations[1]
+    assert source.pages[0]["/Annots"][0].get_object()["/Rect"] == [0, 0, 10, 10]
+
+
 def test_merge_page_reproducible_with_proc_set():
     page1 = PageObject.create_blank_page(width=100, height=100)
     page2 = PageObject.create_blank_page(width=100, height=100)
@@ -1057,6 +1336,21 @@ def test_merge_page_reproducible_with_proc_set():
     page1.merge_page(page2)
 
     assert page1[NameObject("/Resources")][NameObject("/ProcSet")] == ordered
+
+
+def test_merge_page_preserves_clip_across_writes() -> None:
+    page = PdfWriter().add_blank_page(200, 200)
+    overlay = PageObject.create_blank_page(width=120, height=80)
+    overlay[NameObject("/Contents")] = DecodedStreamObject()
+    page.merge_page(overlay)
+
+    for _ in range(2):
+        writer = PdfWriter()
+        writer.add_page(page)
+        output = BytesIO()
+        writer.write(output)
+        operations = PdfReader(output).pages[0].get_contents().operations
+        assert ([0, 0, 120, 80], b"re") in operations
 
 
 @pytest.mark.parametrize(
@@ -1121,21 +1415,21 @@ def test_merge_resources(apage1, apage2, expected_result, expected_renames):
     for new_res in (False, True):
         # Arrange
         page1 = PageObject()
-        page1[NameObject(PG.RESOURCES)] = DictionaryObject()
+        page1[NameObject(PageAttributes.RESOURCES)] = DictionaryObject()
         for k, v in apage1.items():
-            page1[PG.RESOURCES][NameObject(k)] = NameObject(v)
+            page1[PageAttributes.RESOURCES][NameObject(k)] = NameObject(v)
 
         page2 = PageObject()
-        page2[NameObject(PG.RESOURCES)] = DictionaryObject()
+        page2[NameObject(PageAttributes.RESOURCES)] = DictionaryObject()
         for k, v in apage2.items():
-            page2[PG.RESOURCES][NameObject(k)] = NameObject(v)
+            page2[PageAttributes.RESOURCES][NameObject(k)] = NameObject(v)
 
         # Act
-        result, renames = page1._merge_resources(page1, page2, PG.RESOURCES, new_res)
+        result, renames = page1._merge_resources(page1, page2, PageAttributes.RESOURCES, new_res)
 
         # Assert
         assert result == expected_result
-    assert renames == expected_renames
+        assert renames == expected_renames
 
 
 def test_merge_page_resources_smoke_test():
@@ -1559,7 +1853,7 @@ def test_recursive_get_page_from_node():
         writer.add_page(writer.pages[0])
     writer = PdfWriter(RESOURCE_ROOT / "crazyones.pdf", incremental=True)
     writer.insert_page(writer.pages[0], -1)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"^Invalid index value$"):
         writer.insert_page(writer.pages[0], -10)
 
 
@@ -1812,7 +2106,7 @@ def test_get_rectangle__value_is_not_an_array(value, expected):
     stream.seek(0)
 
     with pytest.raises(
-        ValueError, match=f"Expected an array of four values for /MediaBox, {expected}"
+        TypeError, match=f"Expected an array of four values for /MediaBox, {expected}"
     ):
         _ = PdfReader(stream).pages[0].mediabox
 
@@ -1854,6 +2148,53 @@ def test_annotations__is_not_an_array(caplog, value, expected):
 
     assert PdfReader(stream).pages[0].annotations is None
     assert expected in caplog.text
+
+
+def test_get_rectangle__fallback_skips_null_entries():
+    """A "/CropBox null" entry must not stop the fallback chain of the other boxes."""
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=200)
+    writer.pages[0][NameObject("/CropBox")] = NullObject()
+    stream = BytesIO()
+    writer.write(stream)
+    stream.seek(0)
+
+    # Read the dependent boxes first: reading the crop box resolves and stores
+    # the fallback value, which used to hide the null entry.
+    page = PdfReader(stream).pages[0]
+    assert page.trimbox == RectangleObject([0, 0, 100, 200])
+    assert page.artbox == RectangleObject([0, 0, 100, 200])
+    assert page.bleedbox == RectangleObject([0, 0, 100, 200])
+    # The crop box itself resolves to the media box as well.
+    assert page.cropbox == RectangleObject([0, 0, 100, 200])
+
+
+def test_get_rectangle__fallback_skips_indirect_null_entry():
+    """An indirect null page box is treated like a direct null entry."""
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=200)
+    null_reference = writer._add_object(NullObject())
+    writer.pages[0][NameObject("/CropBox")] = null_reference
+    stream = BytesIO()
+    writer.write(stream)
+    stream.seek(0)
+
+    assert PdfReader(stream).pages[0].trimbox == RectangleObject([0, 0, 100, 200])
+
+
+def test_scale_by__with_null_crop_box():
+    """scale_by() reads every box, so a null /CropBox used to break it."""
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=200)
+    writer.pages[0][NameObject("/CropBox")] = NullObject()
+    stream = BytesIO()
+    writer.write(stream)
+    stream.seek(0)
+
+    writer = PdfWriter()
+    page = writer.add_page(PdfReader(stream).pages[0])
+    page.scale_by(0.5)
+    assert page.mediabox == RectangleObject([0, 0, 50, 100])
 
 
 def test_get_rectangle__size_handling(caplog):
@@ -2071,6 +2412,99 @@ def test_scale__viewport_bounding_box(as_array: bool) -> None:
     assert scaled_viewport["/BBox"] == RectangleObject((0, 0, 20, 60))
 
 
+def create_viewport(*box: float) -> DictionaryObject:
+    return DictionaryObject({NameObject("/BBox"): RectangleObject(box)})
+
+
+@pytest.mark.parametrize(
+    ("viewports", "expected", "warns"),
+    [
+        pytest.param(lambda _writer: ArrayObject(), [], False, id="empty-array"),
+        pytest.param(
+            lambda writer: ArrayObject([writer._add_object(create_viewport(0, 0, 10, 20))]),
+            [(0, 0, 20, 60)],
+            False,
+            id="indirect-viewport",
+        ),
+        pytest.param(
+            lambda writer: writer._add_object(ArrayObject([create_viewport(0, 0, 10, 20)])),
+            [(0, 0, 20, 60)],
+            False,
+            id="indirect-array",
+        ),
+        pytest.param(
+            lambda writer: ArrayObject(
+                [DictionaryObject({NameObject("/BBox"): writer._add_object(RectangleObject((0, 0, 10, 20)))})]
+            ),
+            [(0, 0, 20, 60)],
+            False,
+            id="indirect-bbox",
+        ),
+        pytest.param(
+            lambda _writer: ArrayObject([create_viewport(0, 0, 10, 20), create_viewport(5, 5, 15, 25)]),
+            [(0, 0, 20, 60), (10, 15, 30, 75)],
+            False,
+            id="two-viewports",
+        ),
+        pytest.param(
+            lambda _writer: ArrayObject([DictionaryObject(), create_viewport(0, 0, 10, 20)]),
+            [(0, 0, 20, 60)],
+            True,
+            id="viewport-without-bbox",
+        ),
+        pytest.param(
+            lambda _writer: ArrayObject(
+                [DictionaryObject({NameObject("/BBox"): ArrayObject([NumberObject(1), NumberObject(2)])})]
+            ),
+            [(1, 2)],
+            True,
+            id="bbox-with-two-values",
+        ),
+        pytest.param(
+            lambda _writer: ArrayObject([NullObject(), create_viewport(0, 0, 10, 20)]),
+            [(0, 0, 20, 60)],
+            True,
+            id="null-viewport",
+        ),
+    ],
+)
+def test_scale__viewports(caplog, viewports, expected, warns) -> None:
+    """
+    scale() scales the /BBox of every viewport and leaves other viewports alone.
+
+    Bluebeam Revu writes an empty /VP array on every page; the viewports of
+    other writers are indirect objects, and a page can have several of them.
+    """
+    writer = PdfWriter()
+    page = writer.add_blank_page(100, 100)
+    page[NameObject("/VP")] = viewports(writer)
+
+    page.scale(2, 3)
+
+    boxes = [
+        tuple(entry.get_object()["/BBox"])
+        for entry in page["/VP"]
+        if isinstance(entry.get_object(), DictionaryObject) and "/BBox" in entry.get_object()
+    ]
+    assert boxes == expected
+    assert ("Not scaling the viewport without a valid /BBox" in caplog.text) is warns
+
+
+@pytest.mark.enable_socket
+def test_scale__page_with_empty_viewport_array() -> None:
+    """A plan set page with /VP [] (see #2958) can be scaled."""
+    url = "https://github.com/user-attachments/files/17822279/C0.00.-.COVER.SHEET.pdf"
+    name = "iss2958.pdf"
+    page = PdfWriter(clone_from=BytesIO(get_data_from_url(url=url, name=name))).pages[0]
+    assert page["/VP"] == []
+    width = page.mediabox.width
+
+    page.scale_by(0.5)
+
+    assert page.mediabox.width == width / 2
+    assert page["/VP"] == []
+
+
 def test_extract_text__visitor_receives_text_without_end_operator() -> None:
     """
     visitor_text receives the text of a text object that is not closed.
@@ -2089,10 +2523,29 @@ def test_extract_text__visitor_receives_text_without_end_operator() -> None:
     assert parts[-1] == "Hello"
 
 
-@pytest.mark.xfail(
-    reason="#4335: Annotations are dropped if the target page has a null /Annots entry", strict=True
-)
-def test_merge_page__target_with_null_annotations() -> None:
+def test_merge_page__target_with_non_array_annotations(caplog) -> None:
+    """
+    merge_page() replaces an /Annots entry of the target page that is not an
+    array, and reports it, so the annotations of the merged page are kept.
+    """
+    source = PdfWriter()
+    source.add_blank_page(100, 100)
+    source.add_annotation(0, Polygon(vertices=[(10, 10), (20, 10), (20, 20)]))
+    writer = PdfWriter()
+    target = writer.add_blank_page(100, 100)
+    target[NameObject("/Annots")] = NumberObject(4)
+
+    target.merge_page(source.pages[0])
+
+    assert "Annotations are not an array: 4" in caplog.text
+    output = BytesIO()
+    writer.write(output)
+    annotations = PdfReader(output).pages[0]["/Annots"]
+    assert len(annotations) == 1
+    assert annotations[0].get_object()["/Subtype"] == "/Polygon"
+
+
+def test_merge_page__target_with_null_annotations(caplog) -> None:
     """
     merge_page() adds the annotations of the merged page to a target page with
     /Annots null.
@@ -2115,6 +2568,8 @@ def test_merge_page__target_with_null_annotations() -> None:
     target[NameObject("/Annots")] = NullObject()
 
     target.merge_page(PdfReader(source_data).pages[0])
+
+    assert "Annotations are not an array" not in caplog.text
 
     assert len(target["/Annots"]) == 1
 
@@ -2179,3 +2634,205 @@ def test_get_fonts__resources_are_null(caplog):
     assert embedded == set()
     assert unembedded == set()
     assert "Resources are not a dictionary" not in caplog.text
+
+
+def _get_kid_widths(node: DictionaryObject) -> list[int]:
+    widths = []
+    for kid in cast(ArrayObject, node["/Kids"]):
+        kid = cast(DictionaryObject, kid.get_object())
+        if kid["/Type"] == "/Pages":
+            widths.extend(_get_kid_widths(kid))
+        else:
+            widths.append(int(kid["/MediaBox"][2]))
+    return widths
+
+
+def _create_nested_reader(mutate: Callable[[DictionaryObject, DictionaryObject], None]) -> PdfReader:
+    """Pages C, A, B: the root's /Kids are page C and a /Pages node holding A and B."""
+    writer = PdfWriter()
+    for width in (100, 200, 300):
+        writer.add_blank_page(width, 10)
+    root = cast(DictionaryObject, writer.root_object["/Pages"].get_object())
+    a, b, c = cast(ArrayObject, root["/Kids"])
+    child = writer._add_object(DictionaryObject({
+        NameObject("/Type"): NameObject("/Pages"),
+        NameObject("/Kids"): ArrayObject([a, b]),
+        NameObject("/Count"): NumberObject(2),
+        NameObject("/Parent"): root.indirect_reference,
+    }))
+    a.get_object()[NameObject("/Parent")] = child
+    b.get_object()[NameObject("/Parent")] = child
+    root[NameObject("/Kids")] = ArrayObject([c, child])
+    mutate(root, cast(DictionaryObject, child.get_object()))
+    stream = BytesIO()
+    writer.write(stream)
+    return PdfReader(stream)
+
+
+def test_delete_page__inconsistent_count_falls_back_to_search():
+    def set_bogus_count_on_page_c(root: DictionaryObject, child: DictionaryObject) -> None:
+        root["/Kids"][0].get_object()[NameObject("/Count")] = NumberObject(5)
+
+    reader = _create_nested_reader(set_bogus_count_on_page_c)
+
+    del reader.pages[2]
+
+    assert _get_kid_widths(reader.trailer["/Root"]["/Pages"].get_object()) == [300, 100]
+
+
+@pytest.mark.parametrize("broken", ["missing", "without-kids", "not-listing-the-node"])
+def test_delete_page__broken_grandparent_falls_back_to_search(broken):
+    """
+    Deleting a page from a nested tree works.
+
+    Even when the root page tree node has an invalid /Parent.
+    """
+    def break_root_parent(root: DictionaryObject, child: DictionaryObject) -> None:
+        writer = root.indirect_reference.pdf
+        parent = {
+            "missing": IndirectObject(999, 0, writer),
+            "without-kids": writer._add_object(DictionaryObject()),
+            "not-listing-the-node": writer._add_object(
+                DictionaryObject({NameObject("/Kids"): ArrayObject([root["/Kids"][0]])})
+            ),
+        }[broken]
+        root[NameObject("/Parent")] = parent
+
+    reader = _create_nested_reader(break_root_parent)
+
+    del reader.pages[1]
+
+    assert _get_kid_widths(reader.trailer["/Root"]["/Pages"].get_object()) == [300, 200]
+
+
+def test_delete_page__parent_cycle_falls_back_to_search():
+    """
+    Deleting a page removes only that page.
+
+    Even when /Parent entries form a cycle.
+    """
+    def set_root_parent_to_child(root: DictionaryObject, child: DictionaryObject) -> None:
+        root[NameObject("/Parent")] = child.indirect_reference
+
+    reader = _create_nested_reader(set_root_parent_to_child)
+
+    del reader.pages[1]
+
+    assert _get_kid_widths(reader.trailer["/Root"]["/Pages"].get_object()) == [300, 200]
+
+
+@pytest.mark.parametrize(
+    ("root_kids", "child_kids", "index", "expected"),
+    [
+        pytest.param("ABA", "", 2, [100, 200], id="flat"),
+        pytest.param("C", "ABA", 3, [300, 100, 200], id="nested"),
+        pytest.param("CD", "AABA", 3, [300, 400, 100, 200, 100], id="nested-index-matches-other-reference"),
+    ],
+)
+def test_delete_page__page_referenced_twice(root_kids, child_kids, index, expected):
+    """Deleting one of two references to the same page removes that reference."""
+    writer = PdfWriter()
+    for width in (100, 200, 300, 400):
+        writer.add_blank_page(width, 10)
+    root = cast(DictionaryObject, writer.root_object["/Pages"].get_object())
+    refs = dict(zip("ABCD", cast(ArrayObject, root["/Kids"]), strict=True))
+    kids = ArrayObject([refs[name] for name in root_kids])
+    if child_kids:
+        child = writer._add_object(DictionaryObject({
+            NameObject("/Type"): NameObject("/Pages"),
+            NameObject("/Kids"): ArrayObject([refs[name] for name in child_kids]),
+            NameObject("/Count"): NumberObject(len(child_kids)),
+            NameObject("/Parent"): root.indirect_reference,
+        }))
+        for name in set(child_kids):
+            refs[name].get_object()[NameObject("/Parent")] = child
+        kids.append(child)
+    root[NameObject("/Kids")] = kids
+    root[NameObject("/Count")] = NumberObject(len(root_kids) + len(child_kids))
+    stream = BytesIO()
+    writer.write(stream)
+    reader = PdfReader(stream)
+
+    del reader.pages[index]
+
+    assert [int(page.mediabox.width) for page in reader.pages] == expected
+    assert _get_kid_widths(reader.trailer["/Root"]["/Pages"].get_object()) == expected
+
+
+@pytest.mark.parametrize(
+    "sibling",
+    [
+        pytest.param("indirect-count", id="count-is-indirect-reference"),
+        pytest.param("name-count", id="count-is-a-name"),
+        pytest.param("fractional-count", id="count-is-fractional"),
+        pytest.param("missing", id="sibling-is-missing"),
+    ],
+)
+def test_delete_page__unusual_sibling_before_parent(sibling):
+    """Deleting a page works when a node before its parent has an unusual or missing /Count."""
+    writer = PdfWriter()
+    for width in (100, 200, 300):
+        writer.add_blank_page(width, 10)
+    root = cast(DictionaryObject, writer.root_object["/Pages"].get_object())
+    a, b, c = cast(ArrayObject, root["/Kids"])
+    child = writer._add_object(DictionaryObject({
+        NameObject("/Type"): NameObject("/Pages"),
+        NameObject("/Kids"): ArrayObject([a, b]),
+        NameObject("/Count"): NumberObject(2),
+        NameObject("/Parent"): root.indirect_reference,
+    }))
+    a.get_object()[NameObject("/Parent")] = child
+    b.get_object()[NameObject("/Parent")] = child
+    if sibling == "missing":
+        kids = ArrayObject([IndirectObject(999, 0, writer), c, child])
+    else:
+        count = {
+            "indirect-count": writer._add_object(NumberObject(1)),
+            "name-count": NameObject("/One"),
+            "fractional-count": FloatObject(1.5),
+        }[sibling]
+        node = writer._add_object(DictionaryObject({
+            NameObject("/Type"): NameObject("/Pages"),
+            NameObject("/Kids"): ArrayObject([c]),
+            NameObject("/Count"): count,
+            NameObject("/Parent"): root.indirect_reference,
+        }))
+        c.get_object()[NameObject("/Parent")] = node
+        kids = ArrayObject([node, child])
+    root[NameObject("/Kids")] = kids
+    stream = BytesIO()
+    writer.write(stream)
+    reader = PdfReader(stream)
+
+    del reader.pages[2]
+
+    assert [int(page.mediabox.width) for page in reader.pages] == [300, 100]
+
+
+def test_add_transformation__content_is_not_parsed():
+    """The transformation is put in front of the content, which is neither parsed nor written again."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(100, 100)
+    content = DecodedStreamObject()
+    content.set_data(b"BT  /F1 12 Tf   (a)Tj ET")
+    page[NameObject("/Contents")] = writer._add_object(content)
+
+    with mock.patch.object(ContentStream, "_parse_content_stream", side_effect=AssertionError("parsed")):
+        page.add_transformation((2, 0, 0, 2, 5, 6))
+
+    assert page.get_contents().get_data() == b"q\n2 0.0 0.0 2 5 6 cm\nBT  /F1 12 Tf   (a)Tj ET\nQ\n"
+
+
+def test_add_transformation__parsed_content():
+    """A content stream whose operations were parsed gets the transformation as an operation."""
+    stream = ContentStream(None, None)
+    stream.set_data(b"0 0 10 10 re f")
+    assert stream.operations
+
+    result = PageObject._add_transformation_matrix(stream, None, (1, 0, 0, 1, 3, 4))
+
+    assert result is stream
+    operands, operator = result.operations[0]
+    assert operator == b"cm"
+    assert [float(operand) for operand in operands] == [1, 0, 0, 1, 3, 4]
+    assert result.operations[1][1] == b"re"

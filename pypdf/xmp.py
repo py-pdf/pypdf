@@ -69,7 +69,7 @@ _NAMESPACE_PREFIX_MAP = {
 }
 
 iso8601 = re.compile(
-    """
+    r"""
         (?P<year>[0-9]{4})
         (-
             (?P<month>[0-9]{2})
@@ -78,8 +78,8 @@ iso8601 = re.compile(
                 (T
                     (?P<hour>[0-9]{2}):
                     (?P<minute>[0-9]{2})
-                    (:(?P<second>[0-9]{2}(.[0-9]+)?))?
-                    (?P<tzd>Z|[-+][0-9]{2}:[0-9]{2})
+                    (:(?P<second>[0-9]{2}(\.[0-9]+)?))?
+                    (?P<tzd>Z|[-+][0-9]{2}:[0-9]{2})?
                 )?
             )?
         )?
@@ -112,7 +112,7 @@ def _identity(value: K) -> K:
 
 
 def _converter_date(value: str) -> datetime.datetime:
-    matches = iso8601.match(value)
+    matches = iso8601.fullmatch(value.strip())
     if matches is None:
         raise ValueError(f"Invalid date format: {value}")
     year = int(matches.group("year"))
@@ -180,6 +180,7 @@ class _XmpBuilder(ExpatBuilderNS):
     def __init__(self, options: Options | None = None) -> None:
         super().__init__(options=options)
         self._element_count = 0
+        self._depth = 0
         self._configuration = get_configuration()
 
     def custom_entity_declaration_handler(
@@ -197,12 +198,21 @@ class _XmpBuilder(ExpatBuilderNS):
         raise ExpatError(f"Forbidden entities: {entity_name!r}")
 
     def start_element_handler(self, name: str, attributes: list[str]) -> None:
+        self._depth += 1
+        if self._depth > self._configuration.xmp_maximum_nesting_depth:
+            raise LimitReachedError(
+                f"XMP metadata exceeds nesting depth limit of {self._configuration.xmp_maximum_nesting_depth}."
+            )
         self._element_count += 1
         if self._element_count > self._configuration.xmp_maximum_element_count:
             raise LimitReachedError(
                 f"XMP metadata exceeds limit of {self._configuration.xmp_maximum_element_count} elements."
             )
         super().start_element_handler(name=name, attributes=attributes)
+
+    def end_element_handler(self, name: str) -> None:
+        super().end_element_handler(name=name)
+        self._depth -= 1
 
     def install(self, parser: XMLParserType) -> None:
         super().install(parser)
@@ -224,16 +234,18 @@ class XmpInformation(PdfObject):
     def __init__(self, stream: StreamObject) -> None:
         self.stream = stream
         try:
-            data = self.stream.get_data()
+            data = self.stream._get_data_without_caching()
             configuration = get_configuration()
             if (length := len(data)) > configuration.xmp_maximum_input_length:
                 raise LimitReachedError(
                     f"XMP stream size {length} exceeds limit of {configuration.xmp_maximum_input_length}."
                 )
             doc_root: Document = _XmpBuilder().parseString(data)
-        except (AttributeError, ExpatError) as exception:
+            rdf_roots = doc_root.getElementsByTagNameNS(RDF_NAMESPACE, "RDF")
+        except LimitReachedError:
+            raise
+        except (AttributeError, ExpatError, RecursionError) as exception:
             raise PdfReadError(f"XML in XmpInformation was invalid: {exception}") from exception
-        rdf_roots = doc_root.getElementsByTagNameNS(RDF_NAMESPACE, "RDF")
         if not rdf_roots:
             raise PdfReadError(
                 "XML in XmpInformation was invalid: Missing rdf:RDF root element"
@@ -292,9 +304,11 @@ class XmpInformation(PdfObject):
         name: str,
         converter: Callable[[str], Any] = _identity,
     ) -> Any | None:
-        cached = self.cache.get(namespace, {}).get(name)
-        if cached:
-            return cached
+        # Use `setdefault` to make sure the namespace dictionary exists, and check if `name` is one of the keys
+        ns_cache = self.cache.setdefault(namespace, {})
+        if name in ns_cache:
+            return ns_cache[name]
+
         value = None
         for element in self.get_element("", namespace, name):
             if element.nodeType == element.ATTRIBUTE_NODE:
@@ -302,16 +316,20 @@ class XmpInformation(PdfObject):
             else:
                 value = self._get_text(element)
             break
+
         if value is not None:
             value = converter(value)
-        ns_cache = self.cache.setdefault(namespace, {})
+
+        # Save to cache and return
         ns_cache[name] = value
         return value
 
     def _getter_bag(self, namespace: str, name: str) -> list[str] | None:
-        cached = self.cache.get(namespace, {}).get(name)
-        if cached:
-            return cast(list[str], cached)
+        # Check if the key exists, not if the value is truthy
+        ns_cache = self.cache.setdefault(namespace, {})
+        if name in ns_cache:
+            return cast(list[str], ns_cache[name])
+
         retval: list[str] = []
         for element in self.get_element("", namespace, name):
             if (bags := _generic_get(element, self, list_type="Bag")) is not None:
@@ -319,7 +337,7 @@ class XmpInformation(PdfObject):
             else:
                 value = self._get_text(element)
                 retval.append(value)
-        ns_cache = self.cache.setdefault(namespace, {})
+
         ns_cache[name] = retval
         return retval
 
@@ -329,9 +347,11 @@ class XmpInformation(PdfObject):
         name: str,
         converter: Callable[[Any], Any] = _identity,
     ) -> list[Any] | None:
-        cached = self.cache.get(namespace, {}).get(name)
-        if cached:
-            return cast(list[Any], cached)
+        # Check if the key exists
+        ns_cache = self.cache.setdefault(namespace, {})
+        if name in ns_cache:
+            return cast(list[Any], ns_cache[name])
+
         retval: list[Any] = []
         for element in self.get_element("", namespace, name):
             if (seqs := _generic_get(element, self, list_type="Seq", converter=converter)) is not None:
@@ -348,14 +368,16 @@ class XmpInformation(PdfObject):
             else:
                 value = converter(self._get_text(element))
                 retval.append(value)
-        ns_cache = self.cache.setdefault(namespace, {})
+
         ns_cache[name] = retval
         return retval
 
     def _get_langalt_values(self, namespace: str, name: str) -> dict[Any, Any] | None:
-        cached = self.cache.get(namespace, {}).get(name)
-        if cached:
-            return cast(dict[Any, Any], cached)
+        # Check if the key exists
+        ns_cache = self.cache.setdefault(namespace, {})
+        if name in ns_cache:
+            return cast(dict[Any, Any], ns_cache[name])
+
         retval: dict[Any, Any] = {}
         for element in self.get_element("", namespace, name):
             alts = element.getElementsByTagNameNS(RDF_NAMESPACE, "Alt")
@@ -366,7 +388,7 @@ class XmpInformation(PdfObject):
                         retval[item.getAttribute("xml:lang")] = value
             else:
                 retval["x-default"] = self._get_text(element)
-        ns_cache = self.cache.setdefault(namespace, {})
+
         ns_cache[name] = retval
         return retval
 
