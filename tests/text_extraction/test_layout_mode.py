@@ -1,8 +1,21 @@
 """Tests for layout mode extraction."""
+from pathlib import Path
+from unittest import mock
+
 import pytest
 
 from pypdf import PdfReader
-from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, NameObject, NullObject, NumberObject
+from pypdf.generic import (
+    ArrayObject,
+    ContentStream,
+    DecodedStreamObject,
+    DictionaryObject,
+    IndirectObject,
+    NameObject,
+    NullObject,
+    NumberObject,
+)
+from tests import RESOURCE_ROOT, SAMPLE_ROOT
 from tests.test_text_extraction import _page_with_form_xobject, _page_with_helvetica
 
 
@@ -272,3 +285,89 @@ def test_layout_mode_form_xobject_without_resources_uses_the_font_of_the_page(
         form[NameObject("/Resources")] = resources
 
     assert page.extract_text(extraction_mode="layout") == "Page\nForm"
+
+
+@pytest.mark.parametrize(
+    ("path", "page_index", "expected"),
+    [
+        pytest.param(
+            RESOURCE_ROOT / "GeoBase_NHNC1_Data_Model_UML_EN.pdf", 9, "cd Hydro Network", id="scaled-diagram"
+        ),
+        pytest.param(
+            SAMPLE_ROOT / "029-optional-content-groups/ocg_map_test.pdf", 0, "OpenStreetMap", id="note-on-a-map"
+        ),
+    ],
+)
+def test_layout_mode_extracts_the_text_of_form_xobjects_in_files(path: Path, page_index: int, expected: str) -> None:
+    """
+    Layout mode extracts text that a file draws in a form XObject.
+
+    ISO 32000-2:2020, 8.10 (form XObjects).
+    """
+    page = PdfReader(path).pages[page_index]
+
+    assert expected in page.extract_text(extraction_mode="layout")
+
+
+def test_layout_mode_ignores_image_xobjects(caplog: pytest.LogCaptureFixture) -> None:
+    """
+    Layout mode extracts the text of a page that also paints an image XObject.
+
+    Do paints images and forms alike (ISO 32000-2:2020, 8.8.1), and an image
+    has no text.
+    """
+    page = PdfReader(
+        _page_with_form_xobject(
+            page_content=b"/Im Do BT /F1 12 Tf 72 700 Td (Page) Tj ET",
+            form_matrix=[1, 0, 0, 1, 0, 0],
+            form_content=b"",
+        )
+    ).pages[0]
+    image = DecodedStreamObject()
+    image[NameObject("/Subtype")] = NameObject("/Image")
+    page["/Resources"]["/XObject"][NameObject("/Im")] = image
+
+    assert page.extract_text(extraction_mode="layout") == "Page"
+    assert caplog.messages == []
+
+
+def test_layout_mode_warns_about_a_missing_xobject(caplog: pytest.LogCaptureFixture) -> None:
+    """
+    Layout mode extracts the rest of the page if an XObject is missing.
+
+    A reference to an undefined object is a reference to the null object (ISO
+    32000-2:2020, 7.3.10).
+    """
+    reader = PdfReader(
+        _page_with_form_xobject(
+            page_content=b"/Missing Do /Fx Do",
+            form_matrix=[1, 0, 0, 1, 0, 0],
+            form_content=b"BT /F1 12 Tf 72 700 Td (Form) Tj ET",
+        )
+    )
+    page = reader.pages[0]
+    page["/Resources"]["/XObject"][NameObject("/Missing")] = IndirectObject(9999, 0, reader)
+
+    assert page.extract_text(extraction_mode="layout") == "Form"
+    assert any(message.startswith("Impossible to decode XFormObject /Missing") for message in caplog.messages)
+
+
+def test_layout_mode_does_not_parse_a_form_xobject_without_text_operators() -> None:
+    """
+    Layout mode does not parse the content of a form XObject that cannot add text.
+
+    Only the text-showing operators (ISO 32000-2:2020, 9.4.3, Table 107) and
+    Do (8.8.1, Table 86) can add text.
+    """
+    page = PdfReader(
+        _page_with_form_xobject(
+            page_content=b"/Fx Do", form_matrix=[1, 0, 0, 1, 0, 0], form_content=b"0.5 g 0 0 10 10 re f"
+        )
+    ).pages[0]
+
+    with mock.patch.object(
+        ContentStream, "_parse_content_stream", autospec=True, side_effect=ContentStream._parse_content_stream
+    ) as parse:
+        assert page.extract_text(extraction_mode="layout") == ""
+
+    parse.assert_called_once()  # for the content of the page
