@@ -33,7 +33,8 @@ from pypdf.generic._appearance_stream import (
 from pypdf.generic._color import Color, DeviceCMYK, DeviceGray, DeviceRGB
 from pypdf.generic._font import HAS_FONTTOOLS, Font
 
-from .. import RESOURCE_ROOT, get_subprocess_environment
+from .. import RESOURCE_ROOT, get_data_from_url, get_subprocess_environment
+from .test_font import _get_font_resource_and_font_file
 
 
 def test_comb() -> None:
@@ -960,3 +961,32 @@ def test_scale_text__multiline_descenders_stay_inside_field() -> None:
     helvetica_bbox_bottom = -225
     assert last_baseline + helvetica_bbox_bottom * font_size / TEXT_SPACE_TO_GLYPH_SPACE_FACTOR >= 0
     assert font_size == pytest.approx(10.4)
+
+
+@pytest.mark.enable_socket
+@pytest.mark.skipif(not HAS_FONTTOOLS, reason="Requires fontTools")
+@pytest.mark.parametrize(
+    "cached", [True, False]
+)
+def test_find_annotation_font_resources__not_encodable__no_caching(cached: bool) -> None:
+    url = "https://github.com/user-attachments/files/21073581/CERERE.INMATRICULARE.form.pdf"
+    name = "iss3361.pdf"
+    writer = PdfWriter(clone_from=BytesIO(get_data_from_url(url=url, name=name)))
+
+    _, font_file = _get_font_resource_and_font_file(writer=writer, name="/C2_5")
+
+    cache = None
+    if cached:
+        assert len(font_file.get_data()) == 14149
+        cache = font_file.decoded_self
+        assert cache is not None
+
+    data = {
+        "subsemnatul": "Σὲ γνωρίζω ἀπὸ τὴν κόψη",
+        "localitatea": "شهرزاد",
+        "strada": "Căpitan Nicolae Licăreț",
+        "adresa_judet": "Конференция",
+    }
+    writer.update_page_form_field_values(writer.pages[0], data, flatten=True)
+
+    assert font_file.decoded_self == cache

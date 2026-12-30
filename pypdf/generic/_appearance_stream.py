@@ -580,11 +580,11 @@ class TextStreamAppearance(BaseStreamAppearance):
 
     @staticmethod
     def _find_annotation_font_resource(
-            font_name: str,
-            annotation: DictionaryObject,
-            acro_form: DictionaryObject,
-            text: str
-        ) -> tuple[str, Font]:
+        font_name: str,
+        annotation: DictionaryObject,
+        acro_form: DictionaryObject,
+        text: str
+    ) -> tuple[str, Font]:
         # Try to find a resource dictionary for the font by examining the annotation and, if that fails,
         # the AcroForm resources dictionary
         acro_form_resources: Any = cast(
@@ -621,7 +621,9 @@ class TextStreamAppearance(BaseStreamAppearance):
             # that, in PDF terms, it is a simple, 8-bit encoded font.
             if font.font_descriptor.font_file and font.sub_type == "TrueType":
                 try:
-                    font = font.from_truetype_font_file(BytesIO(font.font_descriptor.font_file.get_data()))
+                    font = font.from_truetype_font_file(BytesIO(
+                        font.font_descriptor.font_file._get_data_without_caching()
+                    ))
                     font_name = "/PYPDF1"  # This means we most probably do not clash with an existing font name
                     encodable = font.can_encode(text)
                 except (ImportError, PdfReadError) as exception:
