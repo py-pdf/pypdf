@@ -39,12 +39,18 @@ _predefined_cmap: dict[str, str] = {
     "/GBpc-EUC-V": "gb2312",
     "/GBK-EUC-H": "gbk",
     "/GBK-EUC-V": "gbk",
+    "/GBKp-EUC-H": "gb18030",  # Same as GBK-EUC, but with proportional Latin characters
+    "/GBKp-EUC-V": "gb18030",
     "/GBK2K-H": "gb18030",
     "/GBK2K-V": "gb18030",
     "/ETen-B5-H": "cp950",
     "/ETen-B5-V": "cp950",
     "/ETenms-B5-H": "cp950",
     "/ETenms-B5-V": "cp950",
+    "/B5pc-H": "cp950",
+    "/B5pc-V": "cp950",
+    "/HKscs-B5-H": "big5hkscs",
+    "/HKscs-B5-V": "big5hkscs",
     # Unicode-based CMaps: character codes are UTF-16BE, see
     # ISO 32000-2:2020, 9.7.5.2, Note 1 and Table 116.
     # (UniGB covers the GB18030-2000 character set but is not GB18030-encoded.)
