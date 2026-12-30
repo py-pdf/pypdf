@@ -14,8 +14,10 @@ from pypdf.errors import LimitReachedError, PdfReadError, PyPdfError
 from pypdf.generic import (
     ArrayObject,
     ByteStringObject,
+    DecodedStreamObject,
     DictionaryObject,
     EmbeddedFile,
+    EncodedStreamObject,
     IndirectObject,
     NameObject,
     NullObject,
@@ -1019,3 +1021,44 @@ def test_attachments__content_limit() -> None:
             seen_names.add(name)
             assert content == [b"AAAAABBBBB"]
     assert seen_names == {f"f{i:02d}.txt" for i in range(9)}
+
+
+def test_embedded_file__does_not_retain_decoded_cache() -> None:
+    """Reading compressed embedded files must not retain decoded_self on the stream."""
+    writer = PdfWriter()
+    writer.add_blank_page(width=10, height=10)
+
+    payloads = {"a.bin": b"A" * 256, "b.bin": b"B" * 256}
+    for filename, payload in payloads.items():
+        embedded = writer.add_attachment(filename, payload)
+        stream = embedded._embedded_file
+        assert isinstance(stream, DecodedStreamObject)
+        assert stream.indirect_reference is not None
+        writer._replace_object(stream.indirect_reference.idnum, stream.flate_encode())
+
+    buf = BytesIO()
+    writer.write(buf)
+    buf.seek(0)
+    reader = PdfReader(buf)
+
+    attachments = list(reader.attachment_list)
+    assert [entry.name for entry in attachments] == ["a.bin", "b.bin"]
+    for entry in attachments:
+        assert entry.content == payloads[entry.name]
+        stream = entry._embedded_file
+        assert isinstance(stream, EncodedStreamObject)
+        assert stream.decoded_self is None
+
+    for filename, payload in payloads.items():
+        assert reader.attachments[filename] == [payload]
+    for entry in attachments:
+        assert isinstance(entry._embedded_file, EncodedStreamObject)
+        assert entry._embedded_file.decoded_self is None
+
+    first_stream = attachments[0]._embedded_file
+    assert isinstance(first_stream, EncodedStreamObject)
+    assert first_stream.get_data() == payloads["a.bin"]
+    existing_cache = first_stream.decoded_self
+    assert existing_cache is not None
+    assert attachments[0].content == payloads["a.bin"]
+    assert first_stream.decoded_self is existing_cache

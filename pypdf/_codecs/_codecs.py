@@ -53,8 +53,9 @@ class LzwCodec(Codec):
 
     _AND_TABLE: ClassVar[list[int]] = [511, 1023, 2047, 4095]
 
-    def __init__(self, max_output_length: int = 75_000_000) -> None:
+    def __init__(self, max_output_length: int = 75_000_000, early_change: int = 1) -> None:
         self.max_output_length = max_output_length
+        self.early_change = early_change
         self._table_index = -1
         self._next_bits = -1
         self._next_data = -1
@@ -71,8 +72,9 @@ class LzwCodec(Codec):
     def _increase_next_code(self) -> None:
         """Update bits_per_code and max_code_value if necessary."""
         self.next_code += 1
+        # The width grows one code early unless /EarlyChange is 0 (ISO 32000, table 8).
         if (
-            self.next_code > self.max_code_value
+            self.next_code + self.early_change > self.max_code_value + 1
             and self.bits_per_code < self.MAX_BITS_PER_CODE
         ):
             self.bits_per_code += 1
@@ -283,10 +285,11 @@ class LzwCodec(Codec):
         self.decoding_table[self._table_index] = new_string
         self._table_index += 1
 
-        # Update the number of bits to get based on the table index
-        if self._table_index == 511:
+        # Update the number of bits to get based on the table index. The width grows
+        # one code early unless the stream postpones it through /EarlyChange being 0.
+        if (table_index := self._table_index + self.early_change) == 512:
             self._bits_to_get = 10
-        elif self._table_index == 1023:
+        elif table_index == 1024:
             self._bits_to_get = 11
-        elif self._table_index == 2047:
+        elif table_index == 2048:
             self._bits_to_get = 12
