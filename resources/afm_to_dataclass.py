@@ -128,6 +128,11 @@ class Parser:
         bbox: tuple[float, float, float, float] = (0, 0, 0, 0)
         character_widths: dict[str, int] = {}
         encoding: dict[int, str] = {}
+        # The generic Adobe Glyph List maps ZapfDingbats glyph names differently.
+        # Use the same mapping as the generated built-in encoding.
+        dingbat_glyphs: dict[str, str] = {}
+        if file_name == "ZapfDingbats.afm":
+            _, dingbat_glyphs = read_glyph_list("zapfdingbats.txt")
 
         for line in font_data.splitlines(keepends=False):
             if not line.strip():
@@ -181,7 +186,7 @@ class Parser:
                 character_code, character_width_x, character_name = self._parse_character_metrics(line)
                 if character_code >= 0:
                     encoding[character_code] = character_name
-                glyph = adobe_glyphs[f"/{character_name}"]
+                glyph = dingbat_glyphs.get(character_name) or adobe_glyphs[f"/{character_name}"]
                 character_widths[glyph.encode("unicode_escape").decode("utf-8")] = character_width_x
             if key == "CH":
                 raise NotImplementedError(name, line)
