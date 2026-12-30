@@ -580,11 +580,11 @@ class TextStreamAppearance(BaseStreamAppearance):
 
     @staticmethod
     def _find_annotation_font_resource(
-            font_name: str,
-            annotation: DictionaryObject,
-            acro_form: DictionaryObject,
-            text: str
-        ) -> tuple[str, Font]:
+        font_name: str,
+        annotation: DictionaryObject,
+        acro_form: DictionaryObject,
+        text: str
+    ) -> tuple[str, Font]:
         # Try to find a resource dictionary for the font by examining the annotation and, if that fails,
         # the AcroForm resources dictionary
         acro_form_resources: Any = cast(
@@ -621,7 +621,9 @@ class TextStreamAppearance(BaseStreamAppearance):
             # that, in PDF terms, it is a simple, 8-bit encoded font.
             if font.font_descriptor.font_file and font.sub_type == "TrueType":
                 try:
-                    font = font.from_truetype_font_file(BytesIO(font.font_descriptor.font_file.get_data()))
+                    font = font.from_truetype_font_file(BytesIO(
+                        font.font_descriptor.font_file._get_data_without_caching()
+                    ))
                     font_name = "/PYPDF1"  # This means we most probably do not clash with an existing font name
                     encodable = font.can_encode(text)
                 except (ImportError, PdfReadError) as exception:
@@ -797,18 +799,18 @@ class TextStreamAppearance(BaseStreamAppearance):
             default_appearance = default_appearance.get_object()
 
         # Retrieve field text and selected values
-        field_flags = field.get(FieldDictionaryAttributes.Ff, 0)
-        field_type = field.get(FieldDictionaryAttributes.FT, "/Tx")
+        field_flags = annotation.get_inherited(FieldDictionaryAttributes.Ff, 0)
+        field_type = field.get_inherited(FieldDictionaryAttributes.FT, "/Tx")
         if (
                 field_type == "/Ch" and
                 field_flags & FieldDictionaryAttributes.FfBits.Combo == 0
         ):
             text = "\n".join(annotation.get_inherited(FieldDictionaryAttributes.Opt, []))
-            selection = field.get("/V", [])
+            selection = field.get_inherited("/V", [])
             if not isinstance(selection, list):
                 selection = [selection]
         else:  # /Tx
-            text = field.get("/V", "")
+            text = field.get_inherited("/V", "")
             selection = []
         if (
             field_type == "/Tx"
@@ -864,11 +866,11 @@ class TextStreamAppearance(BaseStreamAppearance):
         max_length = None
         if field_flags & FieldDictionaryAttributes.FfBits.Comb:
             is_comb = True
-            max_length = annotation.get("/MaxLen")
+            max_length = annotation.get_inherited("/MaxLen")
         is_multiline = False
         if field_flags & FieldDictionaryAttributes.FfBits.Multiline:
             is_multiline = True
-        alignment = field.get("/Q", TextAlignment.LEFT)
+        alignment = field.get_inherited("/Q", acro_form.get("/Q", TextAlignment.LEFT))
         border_width = 1
         border_style = BorderStyles.SOLID
         if "/BS" in field:
@@ -878,7 +880,7 @@ class TextStreamAppearance(BaseStreamAppearance):
         rotation = 0
         border_color: Color | None = None
         background_color: Color | None = None
-        appearance_characteristics = field.get_inherited("/MK", None)
+        appearance_characteristics = annotation.get_inherited("/MK", None)
         if isinstance(appearance_characteristics, DictionaryObject):
             rotation = int(appearance_characteristics.get("/R", 0))
             # Color.from_normalized_values([]) results in None for a "/BC" or "/BG" value of []

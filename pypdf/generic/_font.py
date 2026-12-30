@@ -299,6 +299,15 @@ class Font:
         encoding: str | dict[int, str],
         character_map: dict[Any, Any],
     ) -> str:
+        """
+        Find the character code representing a space glyph.
+
+        Returns an empty string when no space glyph can be identified, e.g. for a
+        CID font whose ``/ToUnicode`` map never assigns a CID to U+0020 because
+        the space glyph is never drawn. Callers must not treat the literal ``" "``
+        (chr(32)) as a stand-in for an unresolved CID: for composite fonts, CID
+        32 has no special meaning and may be some unrelated glyph.
+        """
         space_char = " "
         for glyph_id, char_str in character_map.items():
             if char_str == space_char:
@@ -306,10 +315,16 @@ class Font:
 
         if isinstance(encoding, dict):
             for char_code, char_str in encoding.items():
-                if char_str == space_char:
-                    return chr(char_code)
+                if char_str != space_char:
+                    continue
 
-        return space_char
+                code_char = chr(char_code)
+                # ToUnicode takes precedence over Encoding during text
+                # extraction. Skip codes that map to a non-space character.
+                if code_char not in character_map:
+                    return code_char
+
+        return ""
 
     @staticmethod
     def _get_type3_width_scale(pdf_font_dict: DictionaryObject) -> float:
@@ -356,7 +371,7 @@ class Font:
         flags: int,
         space_char: str
     ) -> float:
-        space_width = character_widths.get(space_char, 0)
+        space_width = character_widths.get(space_char, 0) if space_char else 0
         if space_width > 0:
             return space_width
 
@@ -764,7 +779,9 @@ class Font:
             HAS_FONTTOOLS
             and getattr(self.font_descriptor, "font_file", None)
             and isinstance(self.encoding, str)
-            and (font_file_data := cast(StreamObject, self.font_descriptor.font_file).get_data()) is not None
+            and (
+                font_file_data := cast(StreamObject, self.font_descriptor.font_file)._get_data_without_caching()
+            ) is not None
         ):
             try:
                 tt_font_object = TTFont(BytesIO(font_file_data))

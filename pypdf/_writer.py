@@ -399,6 +399,9 @@ class PdfWriter(PdfDocCommon):
         )
 
         if self.incremental:
+            # clone_from is an alias of fileobj, so the document may arrive under either name.
+            if clone_from is not None and isinstance(fileobj, str) and fileobj == "":
+                fileobj = clone_from
             if isinstance(fileobj, (str, Path)):
                 with open(fileobj, "rb") as f:
                     fileobj = BytesIO(f.read(-1))
@@ -1580,9 +1583,16 @@ class PdfWriter(PdfDocCommon):
         """Patch up links that were added to the document earlier, to
         make sure they still point to the same pages.
         """
+        known_source_destinations: dict[PdfReader, dict[str, Destination]] = {}
         known_names: set[str] | None = None
         for (new_link, old_link) in self._unresolved_links:
-            old_page = old_link.find_referenced_page()
+            if isinstance(old_link, NamedReferenceLink):
+                source_pdf = old_link._source_pdf
+                if source_pdf not in known_source_destinations:
+                    known_source_destinations[source_pdf] = source_pdf.named_destinations
+                old_page = old_link.find_referenced_page(named_destinations=known_source_destinations[source_pdf])
+            else:
+                old_page = old_link.find_referenced_page()
             if not old_page:
                 continue
             new_page = self._merged_in_pages.get(old_page)
@@ -3417,11 +3427,15 @@ class PdfWriter(PdfDocCommon):
                 f"{len(annots)} > {configuration.annotations_maximum_per_page}."
             )
         for an in annots:
-            ano = cast("DictionaryObject", an.get_object())
+            ano = an.get_object()
+            if not isinstance(ano, DictionaryObject):
+                # For example a reference to an object which does not exist.
+                continue
+            action = ano.get("/A", NullObject()).get_object()
             if (
                 ano.get("/Subtype") != "/Link"
-                or "/A" not in ano
-                or cast("DictionaryObject", ano["/A"])["/S"] != "/GoTo"  # type: ignore[comparison-overlap]
+                or not isinstance(action, DictionaryObject)
+                or action.get("/S") != "/GoTo"
                 or "/Dest" in ano
             ):
                 if (
@@ -3860,7 +3874,9 @@ def _pdf_objectify(obj: dict[str, Any] | str | float | list[Any]) -> PdfObject:
         if obj.startswith("/"):
             return NameObject(obj)
         return TextStringObject(obj)
-    if isinstance(obj, (float, int)):
+    if isinstance(obj, int) and not isinstance(obj, bool):
+        return NumberObject(obj)
+    if isinstance(obj, (float, bool)):
         return FloatObject(obj)
     if isinstance(obj, list):
         return ArrayObject(_pdf_objectify(i) for i in obj)
