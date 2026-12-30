@@ -51,9 +51,10 @@ from ._text_extraction import (
     _get_font_resources,
     _get_page_resources,
     _layout_mode,
+    get_font_cache,
 )
 from ._text_extraction._interpreter import TextExtractionContext, interpret_content
-from ._text_extraction._text_extractor import TextExtraction
+from ._text_extraction._text_extractor import PlainTextAssembler
 from ._utils import (
     CompressedTransformationMatrix,
     TransformationMatrixType,
@@ -1402,15 +1403,12 @@ class PageObject(DictionaryObject):
             page2_content.operations.insert(
                 0,
                 (
-                    map(
-                        FloatObject,
-                        [
-                            rect.left,
-                            rect.bottom,
-                            rect.width,
-                            rect.height,
-                        ],
-                    ),
+                    [
+                        FloatObject(rect.left),
+                        FloatObject(rect.bottom),
+                        FloatObject(rect.width),
+                        FloatObject(rect.height),
+                    ],
                     b"re",
                 ),
             )
@@ -1565,15 +1563,12 @@ class PageObject(DictionaryObject):
             page2_content.operations.insert(
                 0,
                 (
-                    map(
-                        FloatObject,
-                        [
-                            rect.left,
-                            rect.bottom,
-                            rect.width,
-                            rect.height,
-                        ],
-                    ),
+                    [
+                        FloatObject(rect.left),
+                        FloatObject(rect.bottom),
+                        FloatObject(rect.width),
+                        FloatObject(rect.height),
+                    ],
                     b"re",
                 ),
             )
@@ -1966,8 +1961,8 @@ class PageObject(DictionaryObject):
                 default = "/Content"
 
         """
-        extractor = TextExtraction()
-        extractor.initialize_extraction(orientations, visitor_text)
+        assembler = PlainTextAssembler()
+        assembler.initialize_extraction(orientations, visitor_text)
         context = TextExtractionContext(
             pdf,
             space_width,
@@ -1979,8 +1974,9 @@ class PageObject(DictionaryObject):
             known_ids=known_ids if known_ids is not None else set(),
             traversal_state=traversal_state if traversal_state is not None else _TraversalState(),
         )
-        interpret_content(obj, extractor, context, content_key)
-        return extractor.finish()
+        with get_font_cache(pdf) as context.font_cache:
+            interpret_content(obj, assembler, context, content_key)
+        return assembler.finish()
 
     def _layout_mode_text(
         self,
@@ -2016,26 +2012,21 @@ class PageObject(DictionaryObject):
                 closely adheres to the rendered layout in the source pdf.
 
         """
-        fonts = _create_fonts(_get_font_resources(_get_page_resources(self)))
         if debug_path:  # pragma: no cover
             import json  # noqa: PLC0415
 
+            with get_font_cache(self.pdf) as font_cache:
+                fonts = _create_fonts(_get_font_resources(_get_page_resources(self)), font_cache)
             debug_path.joinpath("fonts.json").write_text(
                 json.dumps(fonts, indent=2, default=asdict),
                 "utf-8"
             )
 
-        contents = self.get("/Contents")
-        if contents is not None:
-            contents = contents.get_object()
-        if not isinstance(contents, (ArrayObject, StreamObject)):
-            # No content can be extracted (certainly an empty page).
-            return ""
-
-        ops = iter(ContentStream(contents, self.pdf, "bytes").operations)
-        bt_groups = _layout_mode.text_show_operations(
-            ops, fonts, strip_rotated, debug_path
-        )
+        assembler = _layout_mode.LayoutTextAssembler(strip_rotated=strip_rotated)
+        context = TextExtractionContext(self.pdf)
+        with get_font_cache(self.pdf) as context.font_cache:
+            interpret_content(self, assembler, context, PageAttributes.CONTENTS)
+        bt_groups = assembler.finish(debug_path=debug_path)
 
         if not bt_groups:
             return ""
