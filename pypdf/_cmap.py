@@ -186,13 +186,8 @@ def _parse_encoding(
             if isinstance(entry, int):
                 code = entry
             elif isinstance(entry, str):
-                try:
-                    if code < len(encoding):
-                        encoding[code] = _glyph_name_to_unicode(entry) or entry
-                except MemoryError:  # pragma: no cover  # TODO: BLE001
-                    raise
-                except Exception:
-                    encoding[code] = entry
+                if code < len(encoding):
+                    encoding[code] = _glyph_name_to_unicode(entry) or entry
                 code += 1
             else:
                 # Table 114 of the PDF 2.0 specification only allows character
