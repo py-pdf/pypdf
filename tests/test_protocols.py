@@ -1,6 +1,7 @@
 """Test the pypdf._protocols module."""
 import inspect
 import typing
+from typing import Any
 
 import pytest
 
@@ -12,16 +13,16 @@ class IPdfObjectProtocol(PdfObjectProtocol):
     pass
 
 
-def test_pdfobjectprotocol():
-    o = IPdfObjectProtocol()
+def test_pdfobjectprotocol() -> None:
+    o = IPdfObjectProtocol()  # type: ignore[abstract]
     assert o.clone(None, False, None) is None
     assert o._reference_clone(None, None) is None
     assert o.get_object() is None
     assert o.hash_value() is None
-    assert o.write_to_stream(None) is None
+    assert o.write_to_stream(None) is None  # type: ignore[func-returns-value, arg-type]
 
 
-def _get_data_members(protocol: type) -> set:
+def _get_data_members(protocol: type[Any]) -> set[str]:
     """
     Collect the protocol members which are looked up as attributes, not as methods.
 
@@ -44,7 +45,7 @@ def _get_data_members(protocol: type) -> set:
     ("cls", "protocol"),
     [(PdfReader, PdfReaderProtocol), (PdfWriter, PdfWriterProtocol)],
 )
-def test_data_members_are_declared_on_the_class(cls, protocol):
+def test_data_members_are_declared_on_the_class(cls: type[Any], protocol: type[Any]) -> None:
     """
     Every data member of the protocol is declared in the class body.
 

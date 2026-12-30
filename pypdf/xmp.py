@@ -69,7 +69,7 @@ _NAMESPACE_PREFIX_MAP = {
 }
 
 iso8601 = re.compile(
-    """
+    r"""
         (?P<year>[0-9]{4})
         (-
             (?P<month>[0-9]{2})
@@ -78,8 +78,8 @@ iso8601 = re.compile(
                 (T
                     (?P<hour>[0-9]{2}):
                     (?P<minute>[0-9]{2})
-                    (:(?P<second>[0-9]{2}(.[0-9]+)?))?
-                    (?P<tzd>Z|[-+][0-9]{2}:[0-9]{2})
+                    (:(?P<second>[0-9]{2}(\.[0-9]+)?))?
+                    (?P<tzd>Z|[-+][0-9]{2}:[0-9]{2})?
                 )?
             )?
         )?
@@ -112,7 +112,7 @@ def _identity(value: K) -> K:
 
 
 def _converter_date(value: str) -> datetime.datetime:
-    matches = iso8601.match(value)
+    matches = iso8601.fullmatch(value.strip())
     if matches is None:
         raise ValueError(f"Invalid date format: {value}")
     year = int(matches.group("year"))
@@ -180,6 +180,7 @@ class _XmpBuilder(ExpatBuilderNS):
     def __init__(self, options: Options | None = None) -> None:
         super().__init__(options=options)
         self._element_count = 0
+        self._depth = 0
         self._configuration = get_configuration()
 
     def custom_entity_declaration_handler(
@@ -197,12 +198,21 @@ class _XmpBuilder(ExpatBuilderNS):
         raise ExpatError(f"Forbidden entities: {entity_name!r}")
 
     def start_element_handler(self, name: str, attributes: list[str]) -> None:
+        self._depth += 1
+        if self._depth > self._configuration.xmp_maximum_nesting_depth:
+            raise LimitReachedError(
+                f"XMP metadata exceeds nesting depth limit of {self._configuration.xmp_maximum_nesting_depth}."
+            )
         self._element_count += 1
         if self._element_count > self._configuration.xmp_maximum_element_count:
             raise LimitReachedError(
                 f"XMP metadata exceeds limit of {self._configuration.xmp_maximum_element_count} elements."
             )
         super().start_element_handler(name=name, attributes=attributes)
+
+    def end_element_handler(self, name: str) -> None:
+        super().end_element_handler(name=name)
+        self._depth -= 1
 
     def install(self, parser: XMLParserType) -> None:
         super().install(parser)
@@ -224,16 +234,18 @@ class XmpInformation(PdfObject):
     def __init__(self, stream: StreamObject) -> None:
         self.stream = stream
         try:
-            data = self.stream.get_data()
+            data = self.stream._get_data_without_caching()
             configuration = get_configuration()
             if (length := len(data)) > configuration.xmp_maximum_input_length:
                 raise LimitReachedError(
                     f"XMP stream size {length} exceeds limit of {configuration.xmp_maximum_input_length}."
                 )
             doc_root: Document = _XmpBuilder().parseString(data)
-        except (AttributeError, ExpatError) as exception:
+            rdf_roots = doc_root.getElementsByTagNameNS(RDF_NAMESPACE, "RDF")
+        except LimitReachedError:
+            raise
+        except (AttributeError, ExpatError, RecursionError) as exception:
             raise PdfReadError(f"XML in XmpInformation was invalid: {exception}") from exception
-        rdf_roots = doc_root.getElementsByTagNameNS(RDF_NAMESPACE, "RDF")
         if not rdf_roots:
             raise PdfReadError(
                 "XML in XmpInformation was invalid: Missing rdf:RDF root element"
@@ -690,14 +702,28 @@ class XmpInformation(PdfObject):
         if ns_cache and name in ns_cache:
             del ns_cache[name]
 
+    @staticmethod
+    def _remove_direct_child_elements(
+        desc: XmlElement, namespace: str, name: str
+    ) -> None:
+        """Remove existing values stored as direct children of ``desc``.
+
+        ``getElementsByTagNameNS`` also finds same-named elements nested
+        inside structure values (for example a ``dc:title`` inside
+        ``xmpMM:DerivedFrom``). Those are fields of the structure, not the
+        top-level property being set, so they must be left alone; passing
+        them to ``desc.removeChild`` would raise ``NotFoundErr``.
+        """
+        for elem in list(desc.getElementsByTagNameNS(namespace, name)):
+            if elem.parentNode is desc:
+                desc.removeChild(elem)
+
     def _set_single_value(self, namespace: str, name: str, value: str | None) -> None:
         """Set or remove a single metadata value."""
         self._clear_cache_entry(namespace, name)
         desc = self._get_or_create_description()
 
-        existing_elements = list(desc.getElementsByTagNameNS(namespace, name))
-        for elem in existing_elements:
-            desc.removeChild(elem)
+        self._remove_direct_child_elements(desc, namespace, name)
 
         if existing_attr := desc.getAttributeNodeNS(namespace, name):
             desc.removeAttributeNode(existing_attr)
@@ -719,9 +745,7 @@ class XmpInformation(PdfObject):
         self._clear_cache_entry(namespace, name)
         desc = self._get_or_create_description()
 
-        existing_elements = list(desc.getElementsByTagNameNS(namespace, name))
-        for elem in existing_elements:
-            desc.removeChild(elem)
+        self._remove_direct_child_elements(desc, namespace, name)
 
         if values:
             doc = self.rdf_root.ownerDocument
@@ -747,9 +771,7 @@ class XmpInformation(PdfObject):
         self._clear_cache_entry(namespace, name)
         desc = self._get_or_create_description()
 
-        existing_elements = list(desc.getElementsByTagNameNS(namespace, name))
-        for elem in existing_elements:
-            desc.removeChild(elem)
+        self._remove_direct_child_elements(desc, namespace, name)
 
         if values:
             doc = self.rdf_root.ownerDocument
@@ -775,9 +797,7 @@ class XmpInformation(PdfObject):
         self._clear_cache_entry(namespace, name)
         desc = self._get_or_create_description()
 
-        existing_elements = list(desc.getElementsByTagNameNS(namespace, name))
-        for elem in existing_elements:
-            desc.removeChild(elem)
+        self._remove_direct_child_elements(desc, namespace, name)
 
         if values:
             doc = self.rdf_root.ownerDocument

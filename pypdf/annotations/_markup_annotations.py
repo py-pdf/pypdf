@@ -2,7 +2,7 @@ import uuid
 from abc import ABC
 from typing import Any, Literal, TypeAlias
 
-from ..constants import AnnotationFlag
+from ..constants import AnnotationDictionaryAttributes, AnnotationFlag
 from ..generic import ArrayObject, DictionaryObject
 from ..generic._base import (
     BooleanObject,
@@ -77,7 +77,7 @@ class MarkupAnnotation(AnnotationDictionary, ABC):
             else:
                 indirect_ref = getattr(in_reply_to, "indirect_reference", None)
                 if not isinstance(indirect_ref, IndirectObject):
-                    raise ValueError(
+                    raise TypeError(
                         "in_reply_to must be a registered annotation "
                         "(added via writer.add_annotation() first)"
                     )
@@ -112,11 +112,11 @@ class Text(MarkupAnnotation):
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
-        self[NameObject("/Subtype")] = NameObject("/Text")
-        self[NameObject("/Rect")] = RectangleObject(rect)
-        self[NameObject("/Contents")] = TextStringObject(text)
+        self[NameObject(AnnotationDictionaryAttributes.Subtype)] = NameObject("/Text")
+        self[NameObject(AnnotationDictionaryAttributes.Rect)] = RectangleObject(rect)
+        self[NameObject(AnnotationDictionaryAttributes.Contents)] = TextStringObject(text)
         self[NameObject("/Open")] = BooleanObject(open)
-        self[NameObject("/Flags")] = NumberObject(flags)
+        self[NameObject(AnnotationDictionaryAttributes.F)] = NumberObject(flags)
 
 
 class FreeText(MarkupAnnotation):
