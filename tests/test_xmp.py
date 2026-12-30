@@ -1308,3 +1308,33 @@ def test_xmp_information__does_not_retain_decoded_cache() -> None:
     assert existing_cache is not None
     assert XmpInformation(resolved_stream).dc_title == {"x-default": "Test Title"}
     assert resolved_stream.decoded_self is existing_cache
+
+
+def test_xmp_setter_keeps_nested_structure_field():
+    """A same-named field nested in a structure value is not the property.
+
+    Setting dc:title must not crash with NotFoundErr, nor remove the
+    dc:title nested inside xmpMM:DerivedFrom.
+    """
+    xmp = XmpInformation.create()
+    desc = xmp._get_or_create_description()
+    doc = xmp.rdf_root.ownerDocument
+    assert doc is not None
+    struct = doc.createElementNS(pypdf.xmp.XMPMM_NAMESPACE, "xmpMM:DerivedFrom")
+    nested = doc.createElementNS(pypdf.xmp.DC_NAMESPACE, "dc:title")
+    nested.appendChild(doc.createTextNode("Old doc"))
+    struct.appendChild(nested)
+    desc.appendChild(struct)
+
+    xmp.dc_title = {"x-default": "New"}
+    xmp.dc_creator = ["Author"]
+    xmp.pdf_producer = "pypdf"
+
+    assert nested.parentNode is struct
+    assert nested.firstChild.data == "Old doc"
+    direct_titles = [
+        elem
+        for elem in desc.getElementsByTagNameNS(pypdf.xmp.DC_NAMESPACE, "title")
+        if elem.parentNode is desc
+    ]
+    assert len(direct_titles) == 1

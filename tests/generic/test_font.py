@@ -31,7 +31,7 @@ from pypdf.generic import (
 from pypdf.generic._appearance_stream import BaseStreamConfig, TextStreamAppearance
 from pypdf.generic._font import HAS_FONTTOOLS, Font, FontDescriptor
 
-from .. import RESOURCE_ROOT, get_subprocess_environment
+from .. import RESOURCE_ROOT, get_data_from_url, get_subprocess_environment
 
 if HAS_FONTTOOLS:
     from fontTools.ttLib import TTFont
@@ -734,13 +734,29 @@ def test_font__collect_tt_t1_character_widths__first_char_not_an_integer(
     assert caplog.messages == expected_messages
 
 
-def test_simple_font_space_char_with_tounicode_cmap() -> None:
-    """Font should read space_char from character_map when present."""
+@pytest.mark.parametrize(
+    ("mapping", "expected"),
+    [
+        pytest.param(
+            b"<25> <0020>\n",
+            "%",
+            id="explicit-tounicode-space",
+        ),
+        pytest.param(
+            b"<20> <0058>\n",
+            "",
+            id="conflicting-tounicode-space",
+        ),
+    ],
+)
+def test_simple_font_space_char_with_tounicode_cmap(
+    mapping: bytes,
+    expected: str,
+) -> None:
+    """Font should respect ToUnicode when selecting the space character."""
     to_unicode = StreamObject()
     to_unicode.set_data(
-        b"beginbfchar\n"
-        b"<25> <0020>\n"  # Map "%" to space
-        b"endbfchar\n"
+        b"beginbfchar\n" + mapping + b"endbfchar\n"
     )
     font_resource = DictionaryObject({
         NameObject("/Type"): NameObject("/Font"),
@@ -749,7 +765,7 @@ def test_simple_font_space_char_with_tounicode_cmap() -> None:
         NameObject("/ToUnicode"): to_unicode,
     })
     font = Font.from_font_resource(font_resource)
-    assert font.space_char == "%"
+    assert font.space_char == expected
 
 
 @pytest.mark.parametrize(
@@ -868,3 +884,106 @@ def test_font_get_advance(encoding: str | dict[int, str], data: bytes, expected:
     )
 
     assert advance == expected
+
+
+@pytest.mark.parametrize(
+    ("encoding", "character_map", "expected"),
+    [
+        pytest.param(
+            {32: " ", 65: "A"},
+            {"%": " "},
+            "%",
+            id="explicit-tounicode-space",
+        ),
+        pytest.param(
+            {32: " ", 65: "A"},
+            {},
+            " ",
+            id="valid-encoding-space",
+        ),
+        pytest.param(
+            {32: " ", 65: "A"},
+            {" ": "X"},
+            "",
+            id="code-20-conflicts-with-tounicode",
+        ),
+        pytest.param(
+            {32: " ", 128: " ", 65: "A"},
+            {" ": "X"},
+            "\x80",
+            id="later-encoding-space-is-valid",
+        ),
+        pytest.param(
+            {65: "A"},
+            {},
+            "",
+            id="no-space-candidate-returns-empty",
+        ),
+        pytest.param(
+            "utf-16-be",
+            {"\x00 ": " "},
+            "\x00 ",
+            id="composite-tounicode-space",
+        ),
+    ],
+)
+def test_font__get_space_char(
+    encoding: str | dict[int, str],
+    character_map: dict[str, str],
+    expected: str,
+) -> None:
+    """The space character is selected from valid font mappings."""
+    assert Font._get_space_char(encoding, character_map) == expected
+
+
+def _get_font_resource_and_font_file(*, writer: PdfWriter, name: str) -> tuple[DictionaryObject, EncodedStreamObject]:
+    resources = writer.pages[0]["/Resources"]
+    assert isinstance(resources, DictionaryObject)
+
+    font_resources = resources["/Font"]
+    assert isinstance(font_resources, DictionaryObject)
+    assert name in font_resources
+
+    font_entry = font_resources[name]
+    assert isinstance(font_entry, DictionaryObject)
+
+    descendant_fonts = font_entry["/DescendantFonts"]
+    assert isinstance(descendant_fonts, ArrayObject)
+    descendant_font = descendant_fonts[0].get_object()
+    assert isinstance(descendant_font, DictionaryObject)
+
+    font_descriptor = descendant_font["/FontDescriptor"]
+    assert isinstance(font_descriptor, DictionaryObject)
+
+    font_file = font_descriptor["/FontFile2"]
+    assert isinstance(font_file, EncodedStreamObject)
+
+    font_resource = font_resources[name]
+    assert isinstance(font_resource, DictionaryObject)
+
+    return font_resource, font_file
+
+
+@pytest.mark.enable_socket
+@pytest.mark.skipif(not HAS_FONTTOOLS, reason="Requires fontTools")
+@pytest.mark.parametrize(
+    "cached", [True, False]
+)
+def test_font__get_typographic_maps__no_caching(cached: bool) -> None:
+    url = "https://github.com/user-attachments/files/21073581/CERERE.INMATRICULARE.form.pdf"
+    name = "iss3361.pdf"
+    writer = PdfWriter(clone_from=BytesIO(get_data_from_url(url=url, name=name)))
+
+    font_resource, font_file = _get_font_resource_and_font_file(writer=writer, name="/C2_5")
+
+    cache = None
+    if cached:
+        assert len(font_file.get_data()) == 14149
+        cache = font_file.decoded_self
+        assert cache is not None
+
+    font = Font.from_font_resource(font_resource)
+    reverse_cmap, encoding_cmap = font._get_typographic_maps()
+    assert len(reverse_cmap) == len(encoding_cmap)
+
+    assert font_file.decoded_self == cache
