@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798638431721,
+  "lastUpdate": 1798638580491,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -197413,6 +197413,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.05305611339851519",
             "extra": "mean: 537.5783899999988 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "294632077+neconeco0306@users.noreply.github.com",
+            "name": "neconeco0306",
+            "username": "neconeco0306"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ac3ac1cd8fa3da2d9d342f4cac89f6c743f43dd7",
+          "message": "ENH: Support more predefined Chinese CMaps (#4753)\n\nClaude-Session: https://claude.ai/code/session_0138HT7cu3LMc39cD1gvNswL\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>\nCo-authored-by: Martin Thoma <info@martin-thoma.de>",
+          "timestamp": "2026-12-30T14:45:36+01:00",
+          "tree_id": "99e5aad14fef0d03fafa006773fb82e1b92bde54",
+          "url": "https://github.com/py-pdf/pypdf/commit/ac3ac1cd8fa3da2d9d342f4cac89f6c743f43dd7"
+        },
+        "date": 1798638565680,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 46.34379595263074,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01174824477154899",
+            "extra": "mean: 21.577861274508614 msec\nrounds: 51"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 34.93271776907389,
+            "unit": "iter/sec",
+            "range": "stddev: 0.010340480846277436",
+            "extra": "mean: 28.6264586285727 msec\nrounds: 35"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.7439396075667362,
+            "unit": "iter/sec",
+            "range": "stddev: 0.010434836763745618",
+            "extra": "mean: 573.4143519999918 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 42.29761115237295,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01633676032733087",
+            "extra": "mean: 23.641997095240182 msec\nrounds: 63"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.2789734394183872,
+            "unit": "iter/sec",
+            "range": "stddev: 0.04010621932499117",
+            "extra": "mean: 3.5845706390000145 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.5443206849629714,
+            "unit": "iter/sec",
+            "range": "stddev: 0.019750968453411025",
+            "extra": "mean: 647.5339026000142 msec\nrounds: 5"
           }
         ]
       }
