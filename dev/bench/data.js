@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798623505707,
+  "lastUpdate": 1798623753909,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -140651,6 +140651,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0120281200757326",
             "extra": "mean: 360.1032436000082 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "vloyer@usc.edu",
+            "name": "Vineet Kumar Loyer",
+            "username": "VineetLoyer"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ad35880012e1a6174fd01eca5650d541f460a74c",
+          "message": "BUG: Preserve integer values in annotation dictionaries (#4748)\n\n* Preserve integers in annotation dictionaries\n\n* Test integer widget flags before and after reopening",
+          "timestamp": "2026-12-30T10:36:49+01:00",
+          "tree_id": "df2df3cb069c64259fbaad09dec7b71cd1191863",
+          "url": "https://github.com/py-pdf/pypdf/commit/ad35880012e1a6174fd01eca5650d541f460a74c"
+        },
+        "date": 1798623735388,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 8.615212069917327,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006310286503085654",
+            "extra": "mean: 116.07375324999936 msec\nrounds: 8"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 22.757813454315446,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0015342285677079465",
+            "extra": "mean: 43.940952500002815 msec\nrounds: 24"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.39883149461705775,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007215821149310956",
+            "extra": "mean: 2.507324555600005 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 23.161122558650224,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0013744574468976265",
+            "extra": "mean: 43.175800200000225 msec\nrounds: 20"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.13816367637912882,
+            "unit": "iter/sec",
+            "range": "stddev: 0.024209627787938583",
+            "extra": "mean: 7.237792350400002 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.5837404734419476,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001695558489716095",
+            "extra": "mean: 631.4165841999966 msec\nrounds: 5"
           }
         ]
       }
