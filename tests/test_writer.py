@@ -5700,6 +5700,19 @@ def test_add_outline_item_destination__page_object_forwards_args() -> None:
     assert dest_obj["/Count"] == -1
     assert parent_obj["/Count"] == 2
 
+    output = BytesIO()
+    writer.write(output)
+
+    def flatten(outline) -> list[str]:
+        titles = []
+        for entry in outline:
+            if isinstance(entry, list):
+                titles.extend(flatten(entry))
+            else:
+                titles.append(entry["/Title"])
+        return titles
+
+    assert flatten(PdfReader(output).outline) == ["parent", "page #0", "child", "second"]
 
 
 def test_add_outline_item__positional_arguments() -> None:

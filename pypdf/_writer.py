@@ -2035,14 +2035,12 @@ class PdfWriter(PdfDocCommon):
     ) -> IndirectObject:
         page_destination = cast(PageObject, page_destination.get_object())
         if isinstance(page_destination, PageObject):
-            return self.add_outline_item_destination(
-                Destination(
-                    f"page #{page_destination.page_number}",
-                    cast(IndirectObject, page_destination.indirect_reference),
-                    Fit.fit(),
-                ),
+            return self.add_outline_item(
+                title=f"page #{page_destination.page_number}",
+                page_number=page_destination,
                 parent=parent,
                 before=before,
+                fit=Fit.fit(),
                 is_open=is_open,
             )
 
