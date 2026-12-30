@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798641440797,
+  "lastUpdate": 1798641526325,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -197545,6 +197545,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.019750968453411025",
             "extra": "mean: 647.5339026000142 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "119275535+james-atticus@users.noreply.github.com",
+            "name": "James Fitzsimmons",
+            "username": "james-atticus"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "9d1700fddeea4884328407d6e52bf996d33bc733",
+          "message": "PI: Collect the named destinations of each source once when resolving links (#4702)\n\nFor every link to a named destination, PdfWriter._resolve_links() read\nthe named_destinations of the PDF the link came from. PdfWriter does not\ncache this property, so writing pages copied from another writer walked\nthe whole name tree once per link (about 20 s for 2,000 links and 2,000\nnames). The destinations are now collected once per source and write(),\ntaking 0.17 s for the same document.\n\nfind_referenced_page() takes them as the new optional keyword-only\nargument `named_destinations`. Calls without it behave as before.\n\nCo-authored-by: Amp <amp@ampcode.com>",
+          "timestamp": "2026-12-30T15:35:02+01:00",
+          "tree_id": "61c08d35feb65d7d3ca34734b6d592132d5a619e",
+          "url": "https://github.com/py-pdf/pypdf/commit/9d1700fddeea4884328407d6e52bf996d33bc733"
+        },
+        "date": 1798641514497,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 51.360936199855104,
+            "unit": "iter/sec",
+            "range": "stddev: 0.012546369071076634",
+            "extra": "mean: 19.470050080645162 msec\nrounds: 62"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 35.521018684843945,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01032684036193311",
+            "extra": "mean: 28.152345766667963 msec\nrounds: 30"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 2.0739123239064363,
+            "unit": "iter/sec",
+            "range": "stddev: 0.02914622757057065",
+            "extra": "mean: 482.18046079999795 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 50.53103051353011,
+            "unit": "iter/sec",
+            "range": "stddev: 0.018587365201425537",
+            "extra": "mean: 19.789820034092543 msec\nrounds: 88"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.29481244351036096,
+            "unit": "iter/sec",
+            "range": "stddev: 0.03423300295197066",
+            "extra": "mean: 3.3919870820000027 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.807730216893503,
+            "unit": "iter/sec",
+            "range": "stddev: 0.025050278255359236",
+            "extra": "mean: 553.179888599999 msec\nrounds: 5"
           }
         ]
       }
