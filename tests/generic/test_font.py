@@ -7,7 +7,7 @@ import sys
 import unicodedata
 from io import BytesIO
 from types import FrameType
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from unittest import mock
 
 import pytest
@@ -1018,7 +1018,7 @@ def test_font__zapfdingbats_standard_widths() -> None:
 
 
 @pytest.mark.parametrize("extraction_mode", ["plain", "layout"])
-def test_font__zapfdingbats_standard_widths__extract_text(extraction_mode: str) -> None:
+def test_font__zapfdingbats_standard_widths__extract_text(extraction_mode: Literal["plain", "layout"]) -> None:
     """This test is a regression test for issue #4756."""
     writer = PdfWriter()
     page = writer.add_blank_page(width=200, height=200)
