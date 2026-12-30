@@ -31,6 +31,7 @@
 from typing import TYPE_CHECKING, cast
 
 from .._utils import logger_warning
+from ..constants import AnnotationDictionaryAttributes, GoToActionArguments, PageAttributes
 from . import ArrayObject, DictionaryObject, IndirectObject, PdfObject, TextStringObject, is_null_or_none
 
 if TYPE_CHECKING:
@@ -49,7 +50,11 @@ class NamedReferenceLink:
 
     def find_referenced_page(self) -> IndirectObject | None:
         destination = self._source_pdf.named_destinations.get(str(self._reference))
-        return destination.page if destination else None
+        if not destination:
+            return None
+        page = destination.page
+        # A page number or null can never be one of the pages merged into the writer.
+        return page if isinstance(page, IndirectObject) else None
 
     def patch_reference(
         self,
@@ -104,8 +109,8 @@ def extract_links(new_page: "PageObject", old_page: "PageObject") -> list[tuple[
     Non-link annotations are ignored before pairing to avoid dropping valid
     links when one page includes additional non-link annotation entries.
     """
-    new_annotations = new_page.get("/Annots", ArrayObject()).get_object()
-    old_annotations = old_page.get("/Annots", ArrayObject()).get_object()
+    new_annotations = new_page.get(PageAttributes.ANNOTS, ArrayObject()).get_object()
+    old_annotations = old_page.get(PageAttributes.ANNOTS, ArrayObject()).get_object()
     if is_null_or_none(new_annotations):
         new_annotations = ArrayObject()
     if is_null_or_none(old_annotations):
@@ -139,23 +144,23 @@ def extract_links(new_page: "PageObject", old_page: "PageObject") -> list[tuple[
             new_count=len(new_links),
         )
 
-    return list(zip(new_links, old_links))
+    return list(zip(new_links, old_links, strict=False))
 
 
 def _build_link(indirect_object: IndirectObject, page: "PageObject") -> ReferenceLink | None:
     src = cast("PdfReader", page.pdf)
     link = cast(DictionaryObject, indirect_object.get_object())
-    if (not isinstance(link, DictionaryObject)) or link.get("/Subtype") != "/Link":
+    if (not isinstance(link, DictionaryObject)) or link.get(AnnotationDictionaryAttributes.Subtype) != "/Link":
         return None
 
     if "/A" in link:
         action = cast(DictionaryObject, link["/A"])
-        if action.get("/S") != "/GoTo":
+        if action.get(GoToActionArguments.S) != "/GoTo":
             return None
 
-        if "/D" not in action:
+        if GoToActionArguments.D not in action:
             return None
-        return _create_link(action["/D"], src)
+        return _create_link(action[GoToActionArguments.D], src)
 
     if "/Dest" in link:
         return _create_link(link["/Dest"], src)

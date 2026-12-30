@@ -4,13 +4,14 @@ import sys
 from collections.abc import Callable
 from io import BytesIO
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from unittest import mock
 
 import pytest
 
 from pypdf import PdfReader, PdfWriter, apply_configuration
 from pypdf.errors import LimitReachedError, PdfReadError
+from pypdf.filters import FlateDecode
 from pypdf.generic import (
     ArrayObject,
     ByteStringObject,
@@ -18,6 +19,7 @@ from pypdf.generic import (
     DecodedStreamObject,
     Destination,
     DictionaryObject,
+    EncodedStreamObject,
     Field,
     Fit,
     IndirectObject,
@@ -415,6 +417,31 @@ def test_content_stream__array_based__output_length() -> None:
         _ = reader.pages[0].get_contents()
 
 
+def test_content_stream__write_to_stream__encryption_key() -> None:
+    """
+    Passing an encryption key to ContentStream.write_to_stream() warns and writes the stream unchanged.
+
+    The writer encrypts the streams of the indirect objects before it writes them
+    (ISO 32000-2:2020, 7.6.2), so the parameter has no effect.
+    """
+    reader = PdfReader(RESOURCE_ROOT / "crazyones.pdf")
+    content = reader.pages[0].get_contents()
+    assert isinstance(content, ContentStream)
+    expected = BytesIO()
+    content.write_to_stream(expected)
+
+    output = BytesIO()
+    with pytest.warns(
+        DeprecationWarning,
+        match=(
+            r"^The encryption_key parameter of ContentStream\.write_to_stream\(\) is deprecated "
+            r"and will be removed in pypdf 8\.0\.0\.$"
+        ),
+    ):
+        content.write_to_stream(output, b"key")
+    assert output.getvalue() == expected.getvalue()
+
+
 @pytest.mark.timeout(5)
 def test_dictionary_object__read_from_stream__infinite_loop(caplog: pytest.LogCaptureFixture) -> None:
     data = b"""1 0 obj
@@ -517,6 +544,30 @@ def test_dictionary_object__read_unsized_from_stream__limit() -> None:
         DictionaryObject._read_unsized_from_stream(stream=reader.stream, pdf=reader, length=137)
 
 
+@pytest.mark.parametrize(
+    ("stream_data", "expected"),
+    [
+        pytest.param(b"", b"", id="empty"),
+        pytest.param(b"BT ET\n", b"BT ET", id="line-feed"),
+        pytest.param(b"BT ET\r", b"BT ET", id="carriage-return"),
+        pytest.param(b"BT ET\r\n", b"BT ET", id="carriage-return-line-feed"),
+        pytest.param(b"BT ET", b"BT ET", id="no-end-of-line"),
+    ],
+)
+def test_dictionary_object__read_unsized_from_stream__end_of_line(
+        stream_data: bytes, expected: bytes
+) -> None:
+    # The declared length is far too long, thus the data has to be recovered.
+    body = b"stream\n" + stream_data + b"endstream\nendobj\n"
+    stream = BytesIO(body + b"5 0 obj\n<< /Dummy 1 >>\nendobj\n")
+    pdf = mock.Mock(strict=False, xref={0: {5: len(body)}})
+    data: dict[Any, Any] = {NameObject("/Length"): NumberObject(500)}
+
+    DictionaryObject._read_stream_data(stream=stream, pdf=pdf, data=data)
+
+    assert data["__streamdata__"] == expected
+
+
 def test_content_stream__parse_content_stream__limits() -> None:
     content_stream = ContentStream(stream=None, pdf=None)
 
@@ -530,6 +581,98 @@ def test_content_stream__parse_content_stream__limits() -> None:
             match=r"^Read stream length of 240 exceeds maximum allowed length of 128\.$"
     ):
         content_stream._parse_content_stream(stream)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(b"1 0 0 1 72 720 cm\nq 0.5 .5 -.5 +1. -0 +7 w Q", id="signed-and-decimal-numbers"),
+        pytest.param(b"/F1 12 Tf /Name[1 2]0 d q[/A]TJ/B<</C 1>>BDC", id="tokens-next-to-delimiters"),
+        pytest.param(b"1\x002\t3\f4\r5\n6 re f*", id="all-whitespace-characters"),
+        pytest.param(b"0 0 1 RG 1 0 0 rg 12 0 Rx 3 4 l", id="integers-before-reference-lookalike"),
+        pytest.param(b"1,5 1-2 1.2.3 - . +- 0 Td", id="malformed-numbers"),
+        pytest.param(
+            b"1234567890123456789012 12345.678901234567890123 w " + b"A" * 100 + b" " + b"B" * 101 + b" S",
+            id="overlong-numbers-and-operators",
+        ),
+        pytest.param(b"/A#42 gs /\xc3\xa4 gs /\xff gs /" + b"N" * 101 + b" gs", id="names-requiring-decoding"),
+        pytest.param(b"BT (Hello) Tj [(W) -120 (orld)] TJ ET % comment\n/Im1 Do", id="strings-arrays-and-comment"),
+        pytest.param(b"q BI /W 1 /H 1 /CS /G /BPC 8 ID \x00 EI Q", id="inline-image"),
+        pytest.param(b"1 2 m 3 4 l S", id="simple-path"),
+        pytest.param(b"1 2 m 1 0 R 3 4 l", id="error-indirect-reference"),
+        pytest.param(b"1 2 m 3\x0b4 l", id="error-vertical-tab"),
+        pytest.param(b"1 2 m " + b"C" * 120 + b" S", id="operator-longer-than-simple-token"),
+        pytest.param(b"1 2 m " + b"9" * 70 + b" w", id="error-integer-too-long"),
+        pytest.param(b"1 2 m 0." + b"9" * 70 + b" w", id="error-decimal-too-long"),
+        pytest.param(b"/" + b"N" * 5000 + b" gs", id="error-name-too-long"),
+        pytest.param(b"/" + b"N" * 4079 + b" 1 1 1 1 1 1 1 1 1 gs", id="name-at-safe-length"),
+        pytest.param(b"/" + b"N" * 4080 + b" 1 1 1 1 1 1 1 1 1 gs", id="error-name-above-safe-length"),
+        pytest.param(b"A" * 111 + b" 1 1 1 1 1 1 1 1 1 S", id="operator-at-safe-length"),
+        pytest.param(b"A" * 112 + b" 1 1 1 1 1 1 1 1 1 S", id="error-operator-above-safe-length"),
+        pytest.param(b"9" * 47 + b" 1 1 1 1 1 1 1 1 1 w", id="integer-at-safe-length"),
+        pytest.param(b"9" * 48 + b" 1 1 1 1 1 1 1 1 1 w", id="error-integer-above-safe-length"),
+        pytest.param(b"-0." + b"9" * 44 + b" 1 1 1 1 1 1 1 1 1 w", id="decimal-at-safe-length"),
+        pytest.param(b"-0." + b"9" * 45 + b" 1 1 1 1 1 1 1 1 1 w", id="error-decimal-above-safe-length"),
+    ],
+)
+def test_content_stream__parse_content_stream__simple_tokens(data: bytes, caplog: pytest.LogCaptureFixture) -> None:
+    """
+    Content stream tokens are parsed the same with and without the regular expression for simple tokens.
+
+    The operations, the operand types, the warnings and the exceptions are compared for
+    snippets with tokens at the edge of what the regular expression accepts.
+    ISO 32000-2:2020, 7.8.2 (content streams), 7.2.3 (white-space and delimiter
+    characters), 7.3.3 (numbers) and 7.3.5 (names).
+    """
+    def parse() -> tuple[list[tuple[object, bytes]], str]:
+        content_stream = ContentStream(stream=None, pdf=None)
+        try:
+            content_stream._parse_content_stream(BytesIO(data))
+            error = ""
+        except Exception as exception:
+            error = repr(exception)
+        operations = [
+            (
+                [(type(operand), operand) for operand in operands] if isinstance(operands, list) else operands,
+                operator,
+            )
+            for operands, operator in content_stream._operations
+        ]
+        return operations, error
+
+    operations = parse()
+    warnings = caplog.text
+    caplog.clear()
+    never_matching = mock.Mock(match=mock.Mock(return_value=None))
+    with mock.patch("pypdf.generic._data_structures._CONTENT_STREAM_SIMPLE_TOKEN", never_matching):
+        assert parse() == operations
+    never_matching.match.assert_called()
+    assert caplog.text == warnings
+
+
+def test_content_stream__bi_with_preceding_operands() -> None:
+    content_stream = ContentStream(stream=None, pdf=None)
+    with pytest.raises(
+        PdfReadError,
+        match=r"^Inline image operator BI must not be preceded by operands\.$",
+    ):
+        content_stream._parse_content_stream(
+            BytesIO(b"0 BI /W 1 /H 1 /BPC 8 /CS /G ID \x00 EI")
+        )
+
+
+def test_content_stream__parse_content_stream__simple_tokens_without_read_object() -> None:
+    """
+    Numbers, names and operators of a content stream are parsed without the generic object parser.
+
+    ISO 32000-2:2020, 7.8.2: a content stream is a sequence of operands and operators.
+    """
+    content_stream = ContentStream(stream=None, pdf=None)
+    with mock.patch("pypdf.generic._data_structures.read_object", side_effect=AssertionError):
+        content_stream._parse_content_stream(BytesIO(b"q 1 0 0 1 72 720 cm /F1 12.5 Tf T*\nQ"))
+    assert content_stream._operations == [
+        ([], b"q"), ([1, 0, 0, 1, 72, 720], b"cm"), (["/F1", 12.5], b"Tf"), ([], b"T*"), ([], b"Q")
+    ]
 
 
 def test_tree_object__insert_child__cycle() -> None:
@@ -1129,6 +1272,37 @@ def test_field__stream_value_without_data() -> None:
     assert _create_field_with_stream_value(b"")["/V"] == TextStringObject("")
 
 
+def test_field__stream_value_does_not_retain_decoded_cache() -> None:
+    """Creating a text field does not retain the decoded /V stream cache."""
+    stream = DecodedStreamObject()
+    stream.set_data(b"text")
+    encoded = stream.flate_encode()
+    field = DictionaryObject({NameObject("/FT"): NameObject("/Tx"), NameObject("/V"): encoded})
+    field.indirect_reference = None
+
+    result = Field(field)
+
+    assert result["/V"] == TextStringObject("text")
+    assert encoded.decoded_self is None
+
+
+def test_field__stream_value_preserves_existing_decoded_cache() -> None:
+    """A decoded /V stream cache created before is kept."""
+    stream = DecodedStreamObject()
+    stream.set_data(b"text")
+    encoded = stream.flate_encode()
+    assert encoded.get_data() == b"text"
+    cache = encoded.decoded_self
+    assert cache is not None
+    field = DictionaryObject({NameObject("/FT"): NameObject("/Tx"), NameObject("/V"): encoded})
+    field.indirect_reference = None
+
+    result = Field(field)
+
+    assert result["/V"] == TextStringObject("text")
+    assert encoded.decoded_self is cache
+
+
 @pytest.mark.parametrize(
     ("fit", "expected"),
     [
@@ -1150,6 +1324,51 @@ def test_destination__unexpected_number_of_fit_arguments(fit: Fit, expected: dic
     """
     destination = Destination("title", NumberObject(0), fit)
     assert {key: destination[key] for key in ("/Left", "/Top") if key in destination} == expected
+
+
+def test_destination__page_object_is_written_as_reference(caplog: pytest.LogCaptureFixture) -> None:
+    """
+    A destination built with a page object refers to the page instead of copying it.
+
+    The page of a destination in the same document is an indirect reference to the page
+    object, so a page object is replaced by its reference, and written as such: before, the
+    whole page dictionary was written inline and the destination lost its page.
+    ISO 32000-2:2020, 12.3.2.2, Table 149.
+    """
+    writer = PdfWriter()
+    writer.add_blank_page(100, 100)
+    writer.add_blank_page(100, 100)
+    page = writer.pages[1]
+    assert page.indirect_reference is not None
+
+    destination = Destination("Second page", page, Fit.fit())
+    writer.open_destination = destination
+    output = BytesIO()
+    writer.write(output)
+
+    assert destination.page == page.indirect_reference
+    assert caplog.messages == []
+    reader = PdfReader(output)
+    open_destination = reader.open_destination
+    assert isinstance(open_destination, Destination)
+    assert open_destination.page == reader.pages[1].indirect_reference
+    assert reader.get_destination_page_number(open_destination) == 1
+
+
+def test_destination__direct_page_dictionary_becomes_null(caplog: pytest.LogCaptureFixture) -> None:
+    """
+    A destination built with a page dictionary that is no indirect object points to null.
+
+    Such a dictionary has no reference to write, and an inline copy is no valid page
+    entry, so the destination gets null, which viewers treat as no page, and a warning.
+    ISO 32000-2:2020, 12.3.2.2, Table 149.
+    """
+    destination = Destination("Lost page", DictionaryObject({NameObject("/Type"): NameObject("/Page")}), Fit.fit())
+
+    assert isinstance(destination.page, NullObject)
+    assert caplog.messages == [
+        "The page of destination 'Lost page' is not an indirect object; the destination points to null"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -1251,3 +1470,79 @@ def test_dictionary_object__clone__chain_with_direct_dictionary() -> None:
     assert last_clone == last
     assert last_clone is not last
     assert getattr(last_clone, "indirect_reference", None) is None
+
+
+def _create_encoded_stream_object(data: bytes) -> EncodedStreamObject:
+    encoded_stream = EncodedStreamObject()
+    encoded_stream._data = FlateDecode.encode(data)
+    encoded_stream[NameObject("/Filter")] = NameObject("/FlateDecode")
+    return encoded_stream
+
+
+def test_encoded_stream_object__hash_does_not_retain_new_decode() -> None:
+    stream = _create_encoded_stream_object(b"ABCD")
+    before = stream.hash_value()
+    assert stream.decoded_self is None
+    assert stream.hash_value() == before
+
+
+def test_encoded_stream_object__hash_preserves_existing_decoded_cache() -> None:
+    stream = _create_encoded_stream_object(b"ABCD")
+    assert stream.get_data() == b"ABCD"
+    cache = stream.decoded_self
+    expected = stream.hash_value()
+    assert stream.decoded_self is cache
+    assert stream.hash_value() == expected
+
+
+def test_content_stream__single__keeps_bytes_without_source_cache() -> None:
+    stream = _create_encoded_stream_object(b"q Q\n")
+    content_stream = ContentStream(stream, None)
+    assert content_stream.get_data() == b"q Q\n"
+    assert stream.decoded_self is None
+
+
+def test_content_stream__array__keeps_order_and_data() -> None:
+    stream1 = _create_encoded_stream_object(b"q")
+    stream2 = _create_encoded_stream_object(b"Q\n")
+    content_stream = ContentStream(ArrayObject([stream1, stream2]), None)
+    assert content_stream.get_data() == b"q\nQ\n"
+    assert stream1.decoded_self is None
+    assert stream2.decoded_self is None
+
+
+def test_content_stream__preserves_existing_cache() -> None:
+    stream = _create_encoded_stream_object(b"q Q\n")
+    assert stream.get_data() == b"q Q\n"
+    cache = stream.decoded_self
+    _content_stream = ContentStream(stream, None)
+    assert stream.decoded_self is cache
+
+
+def test_decoded_stream() -> None:
+    stream = DecodedStreamObject()
+    stream.set_data(b"q Q\n")
+    assert ContentStream(stream, None).get_data() == b"q Q\n"
+    assert stream.hash_value_data() == b"{}q Q\n"
+
+
+def test_identical_streams__merge_and_roundtrip() -> None:
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=100, height=100)
+    reference1 = writer._add_object(_create_encoded_stream_object(b"q Q\n"))
+    reference2 = writer._add_object(_create_encoded_stream_object(b"q Q\n"))
+    page[NameObject("/Contents")] = ArrayObject([reference1, reference2])
+    writer.compress_identical_objects(remove_unreferenced=False)
+    contents = page["/Contents"]
+    assert isinstance(contents, ArrayObject)
+    assert contents[0] == contents[1]
+
+    buf = BytesIO()
+    writer.write(buf)
+    reader = PdfReader(buf)
+    page_contents = reader.pages[0].get_contents()
+    assert page_contents is not None
+    assert page_contents.get_data() == b"q Q\nq Q\n"
+    for obj in writer._objects:
+        if isinstance(obj, EncodedStreamObject):
+            assert obj.decoded_self is None
