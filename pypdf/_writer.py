@@ -3864,7 +3864,9 @@ def _pdf_objectify(obj: dict[str, Any] | str | float | list[Any]) -> PdfObject:
         if obj.startswith("/"):
             return NameObject(obj)
         return TextStringObject(obj)
-    if isinstance(obj, (float, int)):
+    if isinstance(obj, int) and not isinstance(obj, bool):
+        return NumberObject(obj)
+    if isinstance(obj, (float, bool)):
         return FloatObject(obj)
     if isinstance(obj, list):
         return ArrayObject(_pdf_objectify(i) for i in obj)
