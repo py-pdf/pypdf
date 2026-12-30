@@ -1,14 +1,16 @@
 """Test the pypdf._doc_common module."""
+import inspect
 import itertools
 import re
 import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from io import BytesIO
 from operator import itemgetter
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from unittest import mock
 
 import pytest
@@ -263,7 +265,7 @@ def test_named_destinations__non_array_value():
     assert "foo" in reader.named_destinations
 
 
-def _reader_with_button_field(field: DictionaryObject) -> PdfReader:
+def _create_reader_with_button_field(field: DictionaryObject) -> PdfReader:
     writer = PdfWriter()
     writer.add_blank_page(width=72, height=72)
     reference = writer._add_object(field)
@@ -276,6 +278,63 @@ def _reader_with_button_field(field: DictionaryObject) -> PdfReader:
     return PdfReader(stream)
 
 
+def _create_reader_with_stream_text_field(payload: bytes) -> PdfReader:
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    stream = DecodedStreamObject()
+    stream.set_data(payload)
+    field = DictionaryObject(
+        {
+            NameObject("/T"): TextStringObject("field0"),
+            NameObject("/FT"): NameObject("/Tx"),
+            NameObject("/V"): writer._add_object(stream.flate_encode()),
+        }
+    )
+    reference = writer._add_object(field)
+    acroform = DictionaryObject()
+    acroform[NameObject("/Fields")] = ArrayObject([reference])
+    writer.root_object[NameObject("/AcroForm")] = writer._add_object(acroform)
+    output = BytesIO()
+    writer.write(output)
+    return PdfReader(output)
+
+
+def _get_resolved_field_value_stream(reader: PdfReader) -> EncodedStreamObject:
+    field = reader.root_object["/AcroForm"]["/Fields"][0].get_object()
+    value_stream = field["/V"].get_object()
+    assert isinstance(value_stream, EncodedStreamObject)
+    return value_stream
+
+
+def test_get_fields__stream_value_does_not_retain_decoded_cache() -> None:
+    """Reading form fields does not retain the decoded /V stream cache."""
+    reader = _create_reader_with_stream_text_field(b"field value")
+
+    fields = reader.get_fields()
+
+    assert fields is not None
+    assert fields["field0"]["/V"] == TextStringObject("field value")
+    assert _get_resolved_field_value_stream(reader).decoded_self is None
+
+    assert reader.get_form_text_fields() == {"field0": "field value"}
+    assert _get_resolved_field_value_stream(reader).decoded_self is None
+
+
+def test_get_fields__stream_value_preserves_existing_decoded_cache() -> None:
+    """A decoded /V stream cache created before is kept."""
+    reader = _create_reader_with_stream_text_field(b"field value")
+    value_stream = _get_resolved_field_value_stream(reader)
+    assert value_stream.get_data() == b"field value"
+    cache = value_stream.decoded_self
+    assert cache is not None
+
+    fields = reader.get_fields()
+
+    assert fields is not None
+    assert fields["field0"]["/V"] == TextStringObject("field value")
+    assert value_stream.decoded_self is cache
+
+
 def test_build_field__checkbox_missing_normal_appearance():
     # A checkbox whose /AP is not a dictionary raises a clean PdfReadError
     # instead of an uncaught KeyError.
@@ -284,12 +343,12 @@ def test_build_field__checkbox_missing_normal_appearance():
     field[NameObject("/FT")] = NameObject("/Btn")
     field[NameObject("/AP")] = ArrayObject()
     with pytest.raises(PdfReadError, match="Expected appearance dictionary"):
-        _reader_with_button_field(field).get_fields()
+        _create_reader_with_button_field(field).get_fields()
 
     # A checkbox whose /AP has no /N sub-dictionary raises likewise.
     field[NameObject("/AP")] = DictionaryObject()
     with pytest.raises(PdfReadError, match="Expected /N appearance dictionary"):
-        _reader_with_button_field(field).get_fields()
+        _create_reader_with_button_field(field).get_fields()
 
     # A well-formed /AP /N still collects the appearance states.
     normal = DictionaryObject()
@@ -297,7 +356,7 @@ def test_build_field__checkbox_missing_normal_appearance():
     appearance = DictionaryObject()
     appearance[NameObject("/N")] = normal
     field[NameObject("/AP")] = appearance
-    fields = _reader_with_button_field(field).get_fields()
+    fields = _create_reader_with_button_field(field).get_fields()
     assert list(fields["CheckBox"]["/_States_"]) == ["/Yes", "/Off"]
 
 
@@ -309,7 +368,7 @@ def test_build_field__radio_kid_missing_appearance():
     field[NameObject("/Ff")] = NumberObject(1 << 15)
     field[NameObject("/Kids")] = ArrayObject([DictionaryObject()])
     with pytest.raises(PdfReadError, match="missing /AP"):
-        _reader_with_button_field(field).get_fields()
+        _create_reader_with_button_field(field).get_fields()
 
 
 @pytest.mark.enable_socket
@@ -1299,6 +1358,156 @@ def test_get_qualified_field_name__cyclic() -> None:
             match=r"^Detected cycle in /Parent hierarchy when retrieving qualified field name\.$"
     ):
         _ = writer._get_qualified_field_name(parent=dictionary1)
+
+
+def test_get_qualified_field_name__hierarchy_and_edge_cases() -> None:
+    writer = PdfWriter()
+
+    root = DictionaryObject({NameObject("/T"): TextStringObject("root")})
+    root_ref = writer._add_object(root)
+
+    mid = DictionaryObject(
+        {
+            NameObject("/Parent"): root_ref,
+            NameObject("/TM"): TextStringObject("tm_mid"),
+            NameObject("/T"): TextStringObject("mid"),
+        }
+    )
+    mid_ref = writer._add_object(mid)
+
+    leaf = DictionaryObject(
+        {
+            NameObject("/Parent"): mid_ref,
+            NameObject("/T"): writer._add_object(TextStringObject("leaf")),
+        }
+    )
+    assert writer._get_qualified_field_name(parent=leaf) == "tm_mid.leaf"
+
+    # Missing /T on intermediate node preserves empty segment; non-dict /Parent stops ascent.
+    broken_parent = DictionaryObject({NameObject("/Parent"): NullObject()})
+    broken_ref = writer._add_object(broken_parent)
+    child_under_broken = DictionaryObject(
+        {
+            NameObject("/Parent"): broken_ref,
+            NameObject("/T"): TextStringObject("child"),
+        }
+    )
+    assert writer._get_qualified_field_name(parent=child_under_broken) == ".child"
+
+    # Non-string /TM and /T values fall back to empty segments.
+    non_str_tm = DictionaryObject({NameObject("/TM"): NumberObject(1)})
+    assert writer._get_qualified_field_name(parent=non_str_tm) == ""
+    non_str_t_parent = writer._add_object(DictionaryObject({NameObject("/T"): NumberObject(2)}))
+    child_under_non_str_t = DictionaryObject(
+        {
+            NameObject("/Parent"): non_str_t_parent,
+            NameObject("/T"): TextStringObject("leaf"),
+        }
+    )
+    assert writer._get_qualified_field_name(parent=child_under_non_str_t) == ".leaf"
+
+
+def _build_parent_chain_field_reader(chain_length: int) -> tuple[PdfWriter, IndirectObject]:
+    """Build a PdfWriter with a page widget whose /Parent chain has ``chain_length`` nodes."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=100, height=100)
+
+    parent_ref: IndirectObject | None = None
+    for idx in range(chain_length):
+        node = DictionaryObject(
+            {
+                NameObject("/T"): TextStringObject(f"n{idx}"),
+                NameObject("/FT"): NameObject("/Tx"),
+                NameObject("/V"): TextStringObject("val"),
+            }
+        )
+        if parent_ref is not None:
+            node[NameObject("/Parent")] = parent_ref
+        parent_ref = writer._add_object(node)
+
+    assert parent_ref is not None
+    leaf = cast(DictionaryObject, parent_ref.get_object())
+    leaf[NameObject("/Subtype")] = NameObject("/Widget")
+    leaf[NameObject("/Rect")] = RectangleObject((0, 0, 50, 20))
+    page[NameObject("/Annots")] = ArrayObject([parent_ref])
+    writer._root_object[NameObject("/AcroForm")] = DictionaryObject(
+        {NameObject("/Fields"): ArrayObject([parent_ref])}
+    )
+    return writer, parent_ref
+
+
+def test_get_qualified_field_name__depth_limit() -> None:
+    writer, _ = _build_parent_chain_field_reader(chain_length=4)
+
+    buf = BytesIO()
+    writer.write(buf)
+    buf.seek(0)
+    reader = PdfReader(buf)
+
+    with apply_configuration(form_fields_maximum_depth=4):
+        fields = reader.get_fields()
+        assert fields is not None
+        assert "n0.n1.n2.n3" in fields
+        assert reader.get_form_text_fields() == {"n3": "val"}
+        assert reader.get_form_text_fields(full_qualified_name=True) == {"n0.n1.n2.n3": "val"}
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        pytest.param(lambda reader, _writer: reader.get_fields(), id="get_fields"),
+        pytest.param(lambda reader, _writer: reader.get_form_text_fields(), id="get_form_text_fields"),
+        pytest.param(
+            lambda _reader, writer: writer.update_page_form_field_values(
+                writer.pages[0], {"n0.n1.n2.n3": "new"}
+            ),
+            id="update_page_form_field_values",
+        ),
+    ],
+)
+def test_get_qualified_field_name__depth_limit_exceeded(
+    operation: Callable[[PdfReader, PdfWriter], Any],
+) -> None:
+    writer, leaf_ref = _build_parent_chain_field_reader(chain_length=4)
+
+    buf = BytesIO()
+    writer.write(buf)
+    buf.seek(0)
+    reader = PdfReader(buf)
+
+    with (
+        apply_configuration(form_fields_maximum_depth=3),
+        pytest.raises(
+            expected_exception=LimitReachedError,
+            match=r"^Reached maximum allowed form field depth\.$",
+        ),
+    ):
+        operation(reader, writer)
+
+    assert leaf_ref.get_object()["/V"] == "val"
+
+
+def test_get_qualified_field_name__deep_iterative_chain() -> None:
+    """Iterative /Parent traversal succeeds under a temporary smaller recursion limit."""
+    chain_length = 100
+    writer, leaf_ref = _build_parent_chain_field_reader(chain_length=chain_length)
+    leaf = cast(DictionaryObject, leaf_ref.get_object())
+
+    frame_depth = 0
+    frame = inspect.currentframe()
+    while frame is not None:
+        frame_depth += 1
+        frame = frame.f_back
+
+    original_limit = sys.getrecursionlimit()
+    try:
+        sys.setrecursionlimit(frame_depth + 50)
+        name = writer._get_qualified_field_name(parent=leaf)
+    finally:
+        sys.setrecursionlimit(original_limit)
+
+    assert name.startswith("n0.n1.")
+    assert name.endswith(f".n{chain_length - 2}.n{chain_length - 1}")
 
 
 def test_build_outline_item__non_array_color(caplog):
@@ -2527,3 +2736,31 @@ def test_get_fields__direct_dictionary_fields() -> None:
     assert fields == expected
     assert fields is not None
     assert all(field.indirect_reference is None for field in fields.values())
+
+
+def test_xfa__does_not_retain_decoded_cache() -> None:
+    """Reading compressed XFA streams must not retain decoded_self on the stream."""
+    xml_bytes = b"<template>xfa-content</template>"
+    xfa_stream = EncodedStreamObject()
+    xfa_stream[NameObject("/Filter")] = NameObject("/FlateDecode")
+    xfa_stream._data = FlateDecode.encode(xml_bytes)
+
+    reader = _generate_reader_with_xfa(ArrayObject([TextStringObject("template"), xfa_stream]))
+    resolved_stream = reader.root_object["/AcroForm"]["/XFA"][1].get_object()
+    assert isinstance(resolved_stream, EncodedStreamObject)
+
+    with apply_configuration(xfa_decoding_work_maximum_length=5), pytest.raises(
+            expected_exception=LimitReachedError,
+            match=r"^XFA decoding exceeded the maximum accumulated decoding work of 5 bytes\.$",
+    ):
+        _ = reader.xfa
+    assert resolved_stream.decoded_self is None
+
+    assert reader.xfa == {"template": xml_bytes}
+    assert resolved_stream.decoded_self is None
+
+    assert resolved_stream.get_data() == xml_bytes
+    existing_cache = resolved_stream.decoded_self
+    assert existing_cache is not None
+    assert reader.xfa == {"template": xml_bytes}
+    assert resolved_stream.decoded_self is existing_cache

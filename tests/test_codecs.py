@@ -33,6 +33,19 @@ def test_encode_decode(data: bytes) -> None:
     assert decoded == data
 
 
+@pytest.mark.parametrize("early_change", [0, 1])
+def test_encode_decode__early_change(early_change: int) -> None:
+    """The code width grows according to /EarlyChange in both directions."""
+    # 256 distinct bytes give enough codes to reach the first width change.
+    data = bytes(range(256))
+    codec = LzwCodec(early_change=early_change)
+    encoded = codec.encode(data)
+
+    assert codec.decode(encoded) == data
+    # Both variants are the same stream up to the first width change only.
+    assert LzwCodec(early_change=1 - early_change).decode(encoded) != data
+
+
 @pytest.mark.parametrize(
     ("plain", "expected_encoded"),
     [

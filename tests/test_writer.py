@@ -1859,8 +1859,15 @@ def test_get_cloned_page_out_of_range_index_is_dropped():
             NameObject("/Subtype"): NameObject("/Link"),
             NameObject("/Dest"): NumberObject(5),
         }),
+        # Action without the required /S entry.
+        DictionaryObject({
+            NameObject("/Subtype"): NameObject("/Link"),
+            NameObject("/A"): DictionaryObject({
+                NameObject("/URI"): TextStringObject("https://example.com"),
+            }),
+        }),
     ],
-    ids=["empty-dest-array", "empty-goto-action-dest", "non-array-dest"],
+    ids=["empty-dest-array", "empty-goto-action-dest", "non-array-dest", "action-without-s"],
 )
 def test_malformed_link_destination_does_not_crash_transfer(annotation):
     """A link with an empty or non-array destination must not abort page transfer."""
@@ -4417,6 +4424,27 @@ def test_inline_image_q_operator_handling(tmp_path):
     assert image_similarity(png_path, expected_png_path) >= 0.99999
 
 
+def test_insert_filtered_annotations__annotation_is_missing_object():
+    """An annotation referencing an object which does not exist is skipped."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(72, 72)
+    link = writer._add_object(DictionaryObject({
+        NameObject("/Subtype"): NameObject("/Link"),
+        NameObject("/A"): DictionaryObject({NameObject("/URI"): TextStringObject("https://example.com")}),
+    }))
+    page[NameObject("/Annots")] = ArrayObject([IndirectObject(9999, 0, writer), link])
+    stream = BytesIO()
+    writer.write(stream)
+    reader = PdfReader(stream)
+
+    appended = PdfWriter()
+    appended.append(reader)
+
+    annotations = appended.pages[0]["/Annots"]
+    assert len(annotations) == 1
+    assert annotations[0]["/A"]["/URI"] == "https://example.com"
+
+
 def test_insert_filtered_annotations__annotations_are_none():
     writer = PdfWriter()
     writer.add_blank_page(72, 72)
@@ -5914,6 +5942,33 @@ def test_get_filtered_outline__outline_maximum_depth(method_name: str, extra_par
             LimitReachedError, match=r"^Maximum outline depth reached: 2 > 1\.$",
     ):
         method(*extra_parameters, fileobj=reader)
+
+
+@pytest.mark.parametrize("by", ["page", "reference"])
+def test_remove_page__equal_pages(by):
+    """Removing a page removes that page, not the first one that has the same content."""
+    writer = PdfWriter()
+    for _ in range(3):
+        writer.add_blank_page(width=200, height=200)
+    pages = list(writer.pages)
+    target = pages[1] if by == "page" else pages[1].indirect_reference
+
+    writer.remove_page(target)
+
+    assert len(writer.pages) == 2
+    assert writer.pages[0].indirect_reference == pages[0].indirect_reference
+    assert writer.pages[1].indirect_reference == pages[2].indirect_reference
+
+
+def test_get_reference__equal_objects():
+    """The reference is the one of the object itself, not of the first equal object."""
+    writer = PdfWriter()
+    first = writer._add_object(DictionaryObject({NameObject("/A"): NumberObject(1)}))
+    second = writer._add_object(DictionaryObject({NameObject("/A"): NumberObject(1)}))
+    assert first != second
+
+    assert writer.get_reference(second.get_object()) == second
+    assert writer.get_reference(first.get_object()) == first
 
 
 def _clone_and_count_pages(reader: PdfReader) -> int:

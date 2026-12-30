@@ -1959,7 +1959,9 @@ class PdfWriter(PdfDocCommon):
         return reachable
 
     def get_reference(self, obj: PdfObject) -> IndirectObject:
-        idnum = self._objects.index(obj) + 1
+        # Objects with the same content are equal, but only one of them is the object that was passed.
+        index = next((i for i, candidate in enumerate(self._objects) if candidate is obj), None)
+        idnum = (self._objects.index(obj) if index is None else index) + 1
         ref = IndirectObject(idnum, 0, self)
         assert ref.get_object() == obj
         return ref
@@ -3415,11 +3417,15 @@ class PdfWriter(PdfDocCommon):
                 f"{len(annots)} > {configuration.annotations_maximum_per_page}."
             )
         for an in annots:
-            ano = cast("DictionaryObject", an.get_object())
+            ano = an.get_object()
+            if not isinstance(ano, DictionaryObject):
+                # For example a reference to an object which does not exist.
+                continue
+            action = ano.get("/A", NullObject()).get_object()
             if (
                 ano.get("/Subtype") != "/Link"
-                or "/A" not in ano
-                or cast("DictionaryObject", ano["/A"])["/S"] != "/GoTo"  # type: ignore[comparison-overlap]
+                or not isinstance(action, DictionaryObject)
+                or action.get("/S") != "/GoTo"
                 or "/Dest" in ano
             ):
                 if (

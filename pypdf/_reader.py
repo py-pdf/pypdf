@@ -49,6 +49,7 @@ else:
 from ._configuration import apply_legacy_configuration, get_configuration
 from ._doc_common import PdfDocCommon, convert_to_int
 from ._encryption import Encryption, PasswordType
+from ._text_extraction import FontCache
 from ._utils import (
     WHITESPACES_AS_BYTES,
     StrByteType,
@@ -158,6 +159,8 @@ class PdfReader(PdfDocCommon):
 
         # Map page indirect_reference number to page number
         self._page_id2num: dict[Any, Any] | None = None
+        # The fonts that text extraction has created, see get_font_cache()
+        self._font_cache = FontCache()
 
         self._validated_root: DictionaryObject | None = None
 
@@ -243,6 +246,7 @@ class PdfReader(PdfDocCommon):
         self.xref = {}
         self.xref_free_entry = {}
         self.xref_objStm = {}
+        self._font_cache = FontCache()
 
     @property
     def root_object(self) -> DictionaryObject:
@@ -974,6 +978,11 @@ class PdfReader(PdfDocCommon):
                 if any(
                     line.strip().endswith(tr) for tr in (b"%%EO", b"%%E", b"%%", b"%")
                 ):
+                    # A complete %%EOF just above means the last line is
+                    # data appended after the marker, not a truncated one.
+                    if self._find_complete_eof_marker_above(stream):
+                        logger_warning("Ignoring data after %%EOF marker", source=__name__)
+                        break
                     # Consider the file as truncated while
                     # having enough confidence to carry on.
                     logger_warning("EOF marker seems truncated", source=__name__)
@@ -991,6 +1000,42 @@ class PdfReader(PdfDocCommon):
                 logger_warning("EOF marker not found", source=__name__)
             end_position = stream.tell()
             line = read_previous_line(stream)
+
+    # Upper bound on the number of lines _find_complete_eof_marker_above looks
+    # at above a last line that looks like a truncated %%EOF marker.
+    _MAXIMUM_LINES_AFTER_EOF_MARKER = 5
+
+    @classmethod
+    def _find_complete_eof_marker_above(cls, stream: StreamType) -> bool:
+        """
+        Look for a complete ``%%EOF`` line just above the current position.
+
+        Some producers append a few bytes after the ``%%EOF`` marker, such as
+        the start of another PDF header. If its last line ends with ``%``, it
+        looks like a truncated marker (#2853). A ``startxref`` line or an
+        offset means the marker really is truncated, so the search stops there.
+
+        Args:
+            stream: The PDF byte stream, positioned at the start of the line
+                that looks like a truncated marker.
+
+        Returns:
+            True if a complete marker was found; the stream is then positioned
+            at the start of its line. False otherwise; the stream position is
+            restored.
+
+        """
+        position = stream.tell()
+        for _ in range(cls._MAXIMUM_LINES_AFTER_EOF_MARKER):
+            if stream.tell() <= 0:
+                break
+            line = read_previous_line(stream)
+            if line.startswith(b"%%EOF"):
+                return True
+            if b"startxref" in line or cls._is_valid_startxref_value(line.strip()):
+                break
+        stream.seek(position)
+        return False
 
     def _find_startxref_pos(self, stream: StreamType) -> int:
         """
