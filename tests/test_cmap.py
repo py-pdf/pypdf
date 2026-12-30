@@ -922,6 +922,26 @@ def test_korean_cmap_encodings(cmap_name: str, python_codec: str, caplog) -> Non
     assert "Advanced encoding" not in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("cmap_name", "python_codec", "expected"),
+    [
+        ("/GBKp-EUC-H", "gb18030", "简体中文ǹ"),
+        ("/GBKp-EUC-V", "gb18030", "简体中文ǹ"),
+        ("/B5pc-H", "cp950", "繁體中文"),
+        ("/B5pc-V", "cp950", "繁體中文"),
+        ("/HKscs-B5-H", "big5hkscs", "香港嘅𨋢"),
+        ("/HKscs-B5-V", "big5hkscs", "香港嘅𨋢"),
+    ],
+)
+def test_chinese_cmap_encodings(cmap_name: str, python_codec: str, expected: str, caplog) -> None:
+    """Chinese predefined CMaps must be decoded correctly."""
+    pdf_bytes = _make_cjk_cmap_pdf(cmap_name, python_codec, expected)
+    text = PdfReader(BytesIO(pdf_bytes)).pages[0].extract_text()
+    assert expected in text
+    assert "Hello ASCII" in text
+    assert "Advanced encoding" not in caplog.text
+
+
 def test__derive_encoding_from_cff_type1_font_file_guards(caplog):
     font_file_stream = StreamObject()
     font_dict = DictionaryObject(
