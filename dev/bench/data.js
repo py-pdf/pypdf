@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798625706602,
+  "lastUpdate": 1798625826498,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -196885,6 +196885,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.027360967076399102",
             "extra": "mean: 908.5058058000186 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "guojelly123@gmail.com",
+            "name": "RayT",
+            "username": "Jelly-RayTian"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "c3d2675dcb20f81b19e52ba21ca68e536ca7456e",
+          "message": "BUG: Keep nested XMP structure fields when setting metadata (#4721)",
+          "timestamp": "2026-12-30T11:12:44+01:00",
+          "tree_id": "e109e8d392378b7069a6f3462e6e27c8f62517b0",
+          "url": "https://github.com/py-pdf/pypdf/commit/c3d2675dcb20f81b19e52ba21ca68e536ca7456e"
+        },
+        "date": 1798625812717,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 38.10149301680717,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002712962262433624",
+            "extra": "mean: 26.24569067566156 msec\nrounds: 37"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 51.77112535461751,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0033510916918335952",
+            "extra": "mean: 19.315786418593063 msec\nrounds: 43"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.4513258889244183,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0188023630863713",
+            "extra": "mean: 689.0251235999813 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 55.98672722660254,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0011285404549880955",
+            "extra": "mean: 17.86137624999166 msec\nrounds: 60"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.3291878585385852,
+            "unit": "iter/sec",
+            "range": "stddev: 0.4497402017046256",
+            "extra": "mean: 3.03777911020004 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.914377145113155,
+            "unit": "iter/sec",
+            "range": "stddev: 0.021904352171782212",
+            "extra": "mean: 522.3631104000106 msec\nrounds: 5"
           }
         ]
       }
