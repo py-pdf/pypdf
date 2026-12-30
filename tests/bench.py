@@ -86,8 +86,8 @@ def merge():
     with open(pdf_path, "rb") as fh:
         writer.append(fh)
 
-    outline_item = writer.add_outline_item("An outline item", 0)
-    writer.add_outline_item("deeper", 0, parent=outline_item)
+    outline_item = writer.add_outline_item(title="An outline item", page_number=0)
+    writer.add_outline_item(title="deeper", page_number=0, parent=outline_item)
     writer.add_metadata({"/Author": "Martin Thoma"})
     writer.add_named_destination("title", 0)
     writer.set_page_layout("/SinglePage")
@@ -160,7 +160,8 @@ def test_read_string_from_stream_performance(benchmark):
 
 def image_new_property(data):
     reader = PdfReader(data)
-    assert reader.pages[0].images.keys() == [
+    images = reader.pages[0].images
+    assert images.keys() == [
         "/I0",
         "/I1",
         "/I2",
@@ -198,19 +199,21 @@ def image_new_property(data):
         ["/TPL11", "/Image30"],
         ["/TPL12", "/Image30"],
     ]
-    assert len(reader.pages[0].images.items()) == 36
-    assert reader.pages[0].images[0].name == "I0.png"
-    assert len(reader.pages[0].images[-1].data) > 10000
-    assert reader.pages[0].images["/TPL1", "/Image5"].image.format == "JPEG"
+    assert len(images.items()) == 36
+    assert images[0].name == "I0.png"
+    for image in images:
+        _ = image.image
+    assert len(images[-1].data) > 10000
+    assert images["/TPL1", "/Image5"].image.format == "JPEG"
     assert (
-        reader.pages[0].images["/I0"].indirect_reference.get_object()
+        images["/I0"].indirect_reference.get_object()
         == reader.pages[0]["/Resources"]["/XObject"]["/I0"]
     )
-    list(reader.pages[0].images[0:2])
+    assert len(list(images[0:2])) == 2
     with pytest.raises(TypeError):
-        reader.pages[0].images[b"0"]
+        images[b"0"]
     with pytest.raises(IndexError):
-        reader.pages[0].images[9999]
+        images[9999]
     # just for test coverage:
     with pytest.raises(KeyError):
         reader.pages[0]._get_image(["test"], reader.pages[0])
@@ -229,11 +232,12 @@ def test_image_new_property_performance(benchmark):
 
 def image_extraction(data):
     reader = PdfReader(data)
-    list(reader.pages[0].images)
+    for image in reader.pages[0].images:
+        _ = image.image
 
 
 @pytest.mark.enable_socket
-@apply_configuration(disable_legacy_handling=True)
+@apply_configuration(disable_legacy_handling=True, image_maximum_buffer_size=80_000_000)
 def test_large_compressed_image_performance(benchmark):
     url = "https://github.com/py-pdf/pypdf/files/15306199/file_with_large_compressed_image.pdf"
     data = BytesIO(get_data_from_url(url=url, name="file_with_large_compressed_image.pdf"))

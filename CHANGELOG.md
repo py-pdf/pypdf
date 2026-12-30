@@ -1,5 +1,193 @@
 # CHANGELOG
 
+## Version 7.4.2, 2026-12-19
+
+### Security (SEC)
+- Fix typo in upper limit for ASCII85 filter (#4675)
+
+### Bug Fixes (BUG)
+- Include font descent when auto-sizing multi-line form fields (#4630)
+- Find the fonts of a page in layout mode as in plain mode (#4620)
+
+[Full Changelog](https://github.com/py-pdf/pypdf/compare/7.4.1...7.4.2)
+
+## Version 7.4.1, 2026-12-17
+
+### Security (SEC)
+- Limit memory for ASCII85 filter (#4661)
+- Avoid retaining decoded_self for XObject images and XMP streams (#4637)
+
+### Performance Improvements (PI)
+- Look up generation numbers once when cloning in incremental mode (#4624)s
+
+[Full Changelog](https://github.com/py-pdf/pypdf/compare/7.4.0...7.4.1)
+
+## Version 7.4.0, 2026-12-14
+
+### Security (SEC)
+- Avoid storing EncodedStreamObject data for text extraction (#4635)
+- Limit amount of allowed articles (#4634)
+
+### New Features (ENH)
+- Load image content lazily (#4614)
+
+### Bug Fixes (BUG)
+- Measure multiline form text using glyph widths (#4629)
+- Decode image masks without BitsPerComponent (#4590)
+- Apply /Predictor when decoding /LZWDecode streams (#4307)
+
+### Maintenance (MAINT)
+- Measure shown strings in one Font method for both modes (#4608)
+s
+[Full Changelog](https://github.com/py-pdf/pypdf/compare/7.3.1...7.4.0)
+
+## Version 7.3.1, 2026-12-08
+
+### Security (SEC)
+- Limit CMap work for /ToUnicode early (#4613)
+- Add missing named destinations limits (#4612)
+- Limit outline work in writer (#4610)
+
+[Full Changelog](https://github.com/py-pdf/pypdf/compare/7.3.0...7.3.1)
+
+## Version 7.3.0, 2026-12-06
+
+### Deprecations (DEP)
+- Deprecate ViewerPreferences.PRINT_SCALING (#4543)
+
+### New Features (ENH)
+- Un-premultiply soft-mask /Matte colors when extracting images (#4506)
+- Mask password field values in generated appearance streams (#4553)
+
+### Performance Improvements (PI)
+- Read hex strings in chunks instead of byte by byte (#4567)
+- Walk shared arrays of name trees only once (#4575)
+- Add a transformation to a page without parsing its content (#4571)
+- Return embedded JPEG images unchanged instead of re-encoding them (#4448)
+- Avoid copying the stream in get_stream_size() and get_stream_data() (#4378)
+
+### Bug Fixes (BUG)
+- Store the reference of a page object given to Destination (#4555)
+- Track the font through q/Q when removing text by font name (#4516)
+- Keep /Indexed images with a CMYK base as PNG (#4550)
+
+[Full Changelog](https://github.com/py-pdf/pypdf/compare/7.2.0...7.3.0)
+
+## Version 7.2.0, 2026-11-26
+
+### Security (SEC)
+- Limit memory for embedded files dictionary API (#4533)
+- Limit size of indexed color space lookup tables (#4532)
+- Avoid cmap data splitting before size validation (#4531)
+
+### Deprecations (DEP)
+- Deprecate encryption_key of ContentStream.write_to_stream (#4508)
+- Deprecate parse_filename_page_ranges (#4472)
+
+### Performance Improvements (PI)
+- Check inline image names against a set when listing page images (#4467)
+- Count duplicate form field names and radio states without rescanning (#4478)
+- Avoid copying the visited set for each nested outline item (#4455)
+- Fix cache evaluation for XMP data retrieval (#4380)
+- Stop copying the page text for every text fragment (#4463)
+- Look up PageObject.page_number in constant time (#4439)
+- Use a set for the AcroForm field check in merge() (#4447)
+
+### Bug Fixes (BUG)
+- Preserve merged content streams during encryption (#4477)
+- Escape the font name in generated text field appearances (#4489)
+- Keep the generation number of objects in incremental updates (#4484)
+- Keep the writer's state when used as a context manager (#4488)
+- Remove every part of a combined ObjectDeletionFlag (#4446)
+- Remove objects which only unreferenced objects use (#4426)
+
+### Robustness (ROB)
+- Fall back for unsupported RC4 key lengths (#4461)
+
+[Full Changelog](https://github.com/py-pdf/pypdf/compare/7.1.1...7.2.0)
+
+## Version 7.1.1, 2026-11-18
+
+### Security (SEC)
+- Limit inline image size for known-size fallback path (#4460)
+- Optimize memory usage of ASCIIHexDecode whitespace removal (#4458)
+- Limit the overall page label size before employing a fallback (#4457)
+- Restrict cross-reference stream work/memory (#4456)
+
+### Performance Improvements (PI)
+- List image identifiers only once when iterating over page images (#4452)
+- Index named destinations when appending a document (#4360)
+- Decode PDFDocEncoding strings with str.translate instead of per-character concatenation (#4429)
+
+### Bug Fixes (BUG)
+- Reject zero-step slices in PageRange (#4404)
+- Label a page that lies between the /Limits of two page label kids (#4385)
+
+[Full Changelog](https://github.com/py-pdf/pypdf/compare/7.1.0...7.1.1)
+
+## Version 7.1.0, 2026-11-13
+
+### Deprecations (DEP)
+- Deprecate passing a boolean to remove_images (#4412)
+- Make add_outline_item keyword-only (#4401)
+
+### New Features (ENH)
+- Scale a soft mask to the size of its image (#4391)
+
+### Performance Improvements (PI)
+- Do not decode streams to find identical objects (#4424)
+- Speed up the pure-Python RC4 used without a crypto library (#4396)
+- Skip per-character direction checks for left-to-right text in extract_text() (#4395)
+
+[Full Changelog](https://github.com/py-pdf/pypdf/compare/7.0.1...7.1.0)
+
+## Version 7.0.1, 2026-11-10
+
+### Security (SEC)
+- Determine image buffer sizes using the actual bytes per pixel (#4374)
+
+### Performance Improvements (PI)
+- Don't parse content streams without text operators in extract_text() (#4346)
+
+### Bug Fixes (BUG)
+- Decode UTF-8 text strings (#4348)
+- Fix page reference lookup for hierarchical page trees in PdfWriter (#4356)
+- Copy the operations in ContentStream.replicate() (#4372)
+- Deal with more rendering intents for inline images (#4383)
+
+[Full Changelog](https://github.com/py-pdf/pypdf/compare/7.0.0...7.0.1)
+
+## Version 7.0.0, 2026-11-06
+
+### Security (SEC)
+- Make file identifiers non-deterministic (#4366)
+- Block not strictly increasing offsets in object streams (#4364)
+- Limit XFA form decoding work (#4363)
+- Apply image size limits more strictly (#4361)
+
+### Deprecations (DEP)
+- Cleanup deprecations for the next major release (#4306)
+- Remove support for cryptography<43 (#4304)
+- Drop support for Python 3.9 (#4292)
+
+### New Features (ENH)
+- Allow setting border color for rectangle annotations (#4297)
+
+### Performance Improvements (PI)
+- Speed up LZW decoding for clear table markers (#4354)
+- Build right-to-left text runs with a single join (#4344)
+- Read every page label number tree once for all pages (#4321)
+- Decode the PNG Up predictor a row at a time (#4312)
+
+### Bug Fixes (BUG)
+- Fix cloning of objects that require constructor arguments (#4262)
+- Serialize XMP packets without an XML declaration (#4296)
+
+### Maintenance (MAINT)
+- Generate Symbol and ZapfDingbats encodings from Adobe sources (#4333)
+
+[Full Changelog](https://github.com/py-pdf/pypdf/compare/6.21.4...7.0.0)
+
 ## Version 6.21.4, 2026-10-28
 
 ### Security (SEC)

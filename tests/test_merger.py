@@ -5,7 +5,8 @@ from pathlib import Path
 import pytest
 
 import pypdf
-from pypdf import PdfReader, PdfWriter
+from pypdf import PdfReader, PdfWriter, apply_configuration
+from pypdf.errors import LimitReachedError
 from pypdf.generic import ArrayObject, Destination, DictionaryObject, Fit, NameObject, NullObject, TextStringObject
 
 from . import RESOURCE_ROOT, get_data_from_url
@@ -48,69 +49,81 @@ def merger_operate(merger):
     # to force to build outlines and ensure the add_outline_item is
     # at end of the list
     merger.write(BytesIO())
-    outline_item = merger.add_outline_item("An outline item", 0)
+    outline_item = merger.add_outline_item(title="An outline item", page_number=0)
     oi2 = merger.add_outline_item(
-        "deeper", 0, parent=outline_item, italic=True, bold=True
+        title="deeper", page_number=0, parent=outline_item, italic=True, bold=True
     )
     merger.add_outline_item(
-        "Let's see", 2, oi2, (255, 255, 0), True, True, Fit.fit_box_vertically(left=12)
+        title="Let's see",
+        page_number=2,
+        parent=oi2,
+        color=(255, 255, 0),
+        bold=True,
+        italic=True,
+        fit=Fit.fit_box_vertically(left=12),
     )
     merger.add_outline_item(
-        "The XYZ fit",
-        0,
-        outline_item,
-        (255, 0, 15),
-        True,
-        True,
-        Fit.xyz(left=10, top=20, zoom=3),
+        title="The XYZ fit",
+        page_number=0,
+        parent=outline_item,
+        color=(255, 0, 15),
+        bold=True,
+        italic=True,
+        fit=Fit.xyz(left=10, top=20, zoom=3),
     )
     merger.add_outline_item(
-        "The FitH fit",
-        0,
-        outline_item,
-        (255, 0, 15),
-        True,
-        True,
-        Fit.fit_horizontally(top=10),
+        title="The FitH fit",
+        page_number=0,
+        parent=outline_item,
+        color=(255, 0, 15),
+        bold=True,
+        italic=True,
+        fit=Fit.fit_horizontally(top=10),
     )
     merger.add_outline_item(
-        "The FitV fit",
-        0,
-        outline_item,
-        (255, 0, 15),
-        True,
-        True,
-        Fit.fit_vertically(left=10),
+        title="The FitV fit",
+        page_number=0,
+        parent=outline_item,
+        color=(255, 0, 15),
+        bold=True,
+        italic=True,
+        fit=Fit.fit_vertically(left=10),
     )
     merger.add_outline_item(
-        "The FitR fit",
-        0,
-        outline_item,
-        (255, 0, 15),
-        True,
-        True,
-        Fit.fit_rectangle(left=10, bottom=20, right=30, top=40),
+        title="The FitR fit",
+        page_number=0,
+        parent=outline_item,
+        color=(255, 0, 15),
+        bold=True,
+        italic=True,
+        fit=Fit.fit_rectangle(left=10, bottom=20, right=30, top=40),
     )
     merger.add_outline_item(
-        "The FitB fit", 0, outline_item, (255, 0, 15), True, True, Fit.fit_box()
+        title="The FitB fit",
+        page_number=0,
+        parent=outline_item,
+        color=(255, 0, 15),
+        bold=True,
+        italic=True,
+        fit=Fit.fit_box(),
     )
     merger.add_outline_item(
-        "The FitBH fit",
-        0,
-        outline_item,
-        (255, 0, 15),
-        True,
-        True,
-        Fit.fit_box_horizontally(top=10),
+        title="The FitBH fit",
+        page_number=0,
+        parent=outline_item,
+        color=(255, 0, 15),
+        bold=True,
+        italic=True,
+        fit=Fit.fit_box_horizontally(top=10),
     )
     merger.add_outline_item(
-        "The FitBV fit",
-        0,
-        outline_item,
-        (255, 0, 15),
-        True,
-        True,
-        Fit.fit_box_vertically(left=10),
+        title="The FitBV fit",
+        page_number=0,
+        parent=outline_item,
+        color=(255, 0, 15),
+        bold=True,
+        italic=True,
+        fit=Fit.fit_box_vertically(left=10),
     )
 
     found_oi = merger.find_outline_item("nothing here")
@@ -212,7 +225,7 @@ def test_merge_write_closed_fh_with_writer(pdf_file_path):
     merger.add_metadata({"author": "Martin Thoma"})
     merger.set_page_layout("/SinglePage")
     merger.page_mode = "/UseNone"
-    merger.add_outline_item("An outline item", 0)
+    merger.add_outline_item(title="An outline item", page_number=0)
 
 
 @pytest.mark.enable_socket
@@ -383,13 +396,13 @@ def test_iss1344_with_writer(caplog):
 def test_articles_with_writer(caplog):
     url = "https://github.com/user-attachments/files/18381699/tika-924666.pdf"
     name = "924666.pdf"
-    m = PdfWriter()
-    m.append(PdfReader(BytesIO(get_data_from_url(url=url, name=name))), (2, 10))
-    b = BytesIO()
-    m.write(b)
-    r = PdfReader(b)
-    assert len(r.threads) == 4
-    assert r.threads[0].get_object()["/F"]["/P"] == r.pages[0]
+    writer = PdfWriter()
+    writer.append(PdfReader(BytesIO(get_data_from_url(url=url, name=name))), (2, 10))
+    buf = BytesIO()
+    writer.write(buf)
+    reader = PdfReader(buf)
+    assert len(reader.threads) == 4
+    assert reader.threads[0].get_object()["/F"]["/P"] == reader.pages[0]
 
 
 @pytest.mark.skipif(not HAS_AES, reason="No AES implementation")
@@ -669,3 +682,14 @@ def test_merge_widget_with_cyclic_parent_chain():
     assert merged_second["/Kids"] == [merged_widget.raw_get("/Parent")]
     fields = [obj for obj in writer._objects if isinstance(obj, DictionaryObject) and "/T" in obj]
     assert len(fields) == 2
+
+
+@pytest.mark.enable_socket
+def test_add_articles_thread__limit(caplog):
+    url = "https://github.com/user-attachments/files/18381699/tika-924666.pdf"
+    name = "924666.pdf"
+    writer = PdfWriter()
+
+    with apply_configuration(articles_maximum_entries=10), \
+            pytest.raises(LimitReachedError, match=r"^Maximum article entry limit reached: 11 > 10\.$"):
+        writer.append(PdfReader(BytesIO(get_data_from_url(url=url, name=name))))
