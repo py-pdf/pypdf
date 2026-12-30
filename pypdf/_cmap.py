@@ -55,8 +55,21 @@ _predefined_cmap: dict[str, str] = {
     # Japanese CMaps (PDF Reference 1.7, Appendix H)
     "/90ms-RKSJ-H": "cp932",  # Shift-JIS (JIS X 0208-1990), horizontal
     "/90ms-RKSJ-V": "cp932",  # Shift-JIS (JIS X 0208-1990), vertical
+    "/90msp-RKSJ-H": "cp932",  # Same as 90ms-RKSJ, but with proportional Latin characters
+    "/90msp-RKSJ-V": "cp932",
+    "/EUC-H": "euc_jp",
+    "/EUC-V": "euc_jp",
     "/UniJIS-UTF16-H": "utf-16-be",  # Unicode UTF-16BE -> JIS, horizontal
     "/UniJIS-UTF16-V": "utf-16-be",  # Unicode UTF-16BE -> JIS, vertical
+    # Korean CMaps (ISO 32000-2:2020, Table 116)
+    "/KSC-EUC-H": "euc_kr",
+    "/KSC-EUC-V": "euc_kr",
+    "/KSCms-UHC-H": "cp949",
+    "/KSCms-UHC-V": "cp949",
+    "/KSCms-UHC-HW-H": "cp949",
+    "/KSCms-UHC-HW-V": "cp949",
+    "/UniKS-UTF16-H": "utf-16-be",
+    "/UniKS-UTF16-V": "utf-16-be",
     # UCS2 in code
 }
 

@@ -5754,6 +5754,39 @@ def test_add_annotation__invalid_page_type() -> None:
         writer.add_annotation("0", annotation)
 
 
+@pytest.mark.parametrize("reopen", [False, True], ids=["in_memory", "reopened"])
+def test_add_annotation__preserves_integer_form_flags(reopen: bool) -> None:
+    writer = PdfWriter()
+    page = writer.add_blank_page(150, 150)
+    writer.add_annotation(
+        page,
+        {
+            "/Subtype": "/Widget",
+            "/FT": "/Ch",
+            "/T": "Plan",
+            "/Rect": [10.5, 10, 140, 80],
+            "/Ff": 0,
+            "/Opt": ["Medical", "Dental"],
+        },
+    )
+    writer.reattach_fields(page)
+
+    if reopen:
+        output = BytesIO()
+        writer.write(output)
+        writer = PdfWriter(clone_from=PdfReader(output))
+        page = writer.pages[0]
+
+    writer.update_page_form_field_values(page, {"Plan": "Dental"}, auto_regenerate=False)
+
+    widget = page["/Annots"][0].get_object()
+    assert widget["/V"] == "Dental"
+    assert isinstance(widget["/Ff"], NumberObject)
+    assert widget["/Ff"] == 0
+    assert isinstance(widget["/Rect"][0], FloatObject)
+    assert widget["/Rect"][0] == 10.5
+
+
 def test_clean_page__named_destination_in_action() -> None:
     """
     clean_page() converts the name of a named destination in a go-to action to a string.

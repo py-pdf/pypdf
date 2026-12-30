@@ -49,6 +49,7 @@ else:
 from ._configuration import apply_legacy_configuration, get_configuration
 from ._doc_common import PdfDocCommon, convert_to_int
 from ._encryption import Encryption, PasswordType
+from ._text_extraction import FontCache
 from ._utils import (
     WHITESPACES_AS_BYTES,
     StrByteType,
@@ -158,6 +159,8 @@ class PdfReader(PdfDocCommon):
 
         # Map page indirect_reference number to page number
         self._page_id2num: dict[Any, Any] | None = None
+        # The fonts that text extraction has created, see get_font_cache()
+        self._font_cache = FontCache()
 
         self._validated_root: DictionaryObject | None = None
 
@@ -243,6 +246,7 @@ class PdfReader(PdfDocCommon):
         self.xref = {}
         self.xref_free_entry = {}
         self.xref_objStm = {}
+        self._font_cache = FontCache()
 
     @property
     def root_object(self) -> DictionaryObject:
@@ -1495,7 +1499,7 @@ class PdfReader(PdfDocCommon):
         # off-by-one before.
         stream.seek(-11, 1)
         tmp = stream.read(20)
-        xref_loc = tmp.find(b"xref")
+        xref_loc = cast(int, tmp.find(b"xref"))
         if xref_loc != -1:
             startxref -= 10 - xref_loc
             return startxref
