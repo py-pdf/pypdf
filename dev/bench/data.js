@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798616856405,
+  "lastUpdate": 1798617283010,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -140321,6 +140321,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0009674270542676439",
             "extra": "mean: 450.43280019999656 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "156557593+Valexander7@users.noreply.github.com",
+            "name": "John",
+            "username": "Valexander7"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "951244826fd55649024eaf08cb35399fa899eabe",
+          "message": "BUG: Decode packed samples with TIFF Predictor 2 (#4704)\n\n* BUG: Decode packed samples with TIFF Predictor 2\n\nCloses #4703\n\nAI assistance: OpenAI Codex (GPT-6).\n\n* TST: Cover a truncated last row with TIFF Predictor 2\n\nIf the last row is cut off, its last bits can belong to a sample. They must\nbe decoded then, and not be kept like padding bits.\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>\n\n* MAINT: Simplify the masks for TIFF Predictor 2 and cite the specs\n\n_decode_tiff_prediction_samples() shifted low_mask and high_mask to the right\nfor a last row that is cut off. This is not needed, the result is the same\nwith the masks for a complete row:\n\n* The masks repeat the same pattern for each sample. With 4 bits per sample,\n  high_mask is 0x888...8 and low_mask is 0x777...7.\n* The shift was always a whole number of samples: whole bytes for 1, 2 and 4\n  bits, and an even number of bytes for 16 bits, as an incomplete sample is\n  left out. So the shifted mask was the same pattern with fewer digits, which\n  is the lower end of the mask for a complete row.\n* The mask for a complete row only has additional bits above the cut-off row.\n  `current` and `previous` have no bits there, so `&` removes them. The\n  additions don't set any bits there either, as no sample has a carry.\n\nFor complete rows, the shift was 0. Decoding 6,480 random inputs with 1, 2, 4\nand 16 bits per sample, many of them cut off, gives the same bytes as before.\n\nThe new docstring names the sections of the PDF and TIFF specifications that\ndefine the predictor.\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>\n\n---------\n\nCo-authored-by: Valexander7 <Valexander7@users.noreply.github.com>\nCo-authored-by: Martin Thoma <info@martin-thoma.de>\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-30T08:52:31+01:00",
+          "tree_id": "2be924ee324c0b9e409ede180aadbf85a798f316",
+          "url": "https://github.com/py-pdf/pypdf/commit/951244826fd55649024eaf08cb35399fa899eabe"
+        },
+        "date": 1798617263402,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 10.712542987589732,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007449553787850741",
+            "extra": "mean: 93.34851688889184 msec\nrounds: 9"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 22.08618319484,
+            "unit": "iter/sec",
+            "range": "stddev: 0.021565358153897336",
+            "extra": "mean: 45.27717583333413 msec\nrounds: 30"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.5007272396186783,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00553854200500241",
+            "extra": "mean: 1.9970952663999981 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 26.01581468263556,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0011128836198610985",
+            "extra": "mean: 38.438158181817656 msec\nrounds: 22"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.16493568334495895,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0160364627497309",
+            "extra": "mean: 6.062969393399999 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.752542609848853,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0012640695652511077",
+            "extra": "mean: 570.5995360000088 msec\nrounds: 5"
           }
         ]
       }
