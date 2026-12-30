@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798534441911,
+  "lastUpdate": 1798616773327,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -140255,6 +140255,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0019776024431568165",
             "extra": "mean: 571.6810751999901 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "294632077+neconeco0306@users.noreply.github.com",
+            "name": "neconeco0306",
+            "username": "neconeco0306"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "26a4696cf4d7b017e159d7915400a532d0372424",
+          "message": "ENH: Support more predefined Japanese and Korean CMaps (#4739)\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-30T08:44:10+01:00",
+          "tree_id": "f54c07b4f256ab1126013fc2dac91a00114ad052",
+          "url": "https://github.com/py-pdf/pypdf/commit/26a4696cf4d7b017e159d7915400a532d0372424"
+        },
+        "date": 1798616758596,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 11.45845661558412,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005172897821975666",
+            "extra": "mean: 87.27178830000071 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 28.425216270487436,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007348873784277304",
+            "extra": "mean: 35.18003136666555 msec\nrounds: 30"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.5577534856063091,
+            "unit": "iter/sec",
+            "range": "stddev: 0.014502998827097843",
+            "extra": "mean: 1.7929067694000054 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 28.627097679053296,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0014532727415120968",
+            "extra": "mean: 34.93193795652254 msec\nrounds: 23"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.17524581965163336,
+            "unit": "iter/sec",
+            "range": "stddev: 0.031927310811993834",
+            "extra": "mean: 5.706270209399998 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 2.2200869909029497,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0009674270542676439",
+            "extra": "mean: 450.43280019999656 msec\nrounds: 5"
           }
         ]
       }
