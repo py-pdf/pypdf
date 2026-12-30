@@ -6007,3 +6007,25 @@ def test_clone_from_reader__with_indirect_trailer_size() -> None:
     reader = PdfReader(RESOURCE_ROOT / "toy.pdf")
     reader.trailer[NameObject("/Size")] = IndirectObject(1, 0, reader)
     assert _clone_and_count_pages(reader) == 1
+
+
+@pytest.mark.parametrize(
+    "idnum",
+    [pytest.param(0, id="free-list-head"), pytest.param(-1, id="negative")],
+)
+def test_get_object__with_an_object_number_below_one(idnum: int) -> None:
+    """An object number of 0 or less names no object.
+
+    Object number 0 always heads the cross-reference table's free list, so no
+    object carries it. `PdfWriter.get_object` took the number as an index into
+    `_objects`, where 0 and negative numbers count from the end of the list, and
+    it returned another object instead of reporting that there is none.
+    """
+    writer = PdfWriter()
+    writer.add_blank_page(100, 100)
+    writer.add_blank_page(100, 100)
+
+    with pytest.raises(PdfReadError, match="not found"):
+        writer.get_object(idnum)
+    with pytest.raises(PdfReadError, match="not found"):
+        writer.get_object(IndirectObject(idnum, 0, writer))

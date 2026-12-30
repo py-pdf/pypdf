@@ -617,11 +617,14 @@ class PdfWriter(PdfDocCommon):
         indirect_reference: int | IndirectObject,
     ) -> PdfObject:
         if isinstance(indirect_reference, int):
-            obj = self._objects[indirect_reference - 1]
+            idnum = indirect_reference
         elif indirect_reference.pdf != self:
             raise ValueError("PDF must be self")
         else:
-            obj = self._objects[indirect_reference.idnum - 1]
+            idnum = indirect_reference.idnum
+        # Object number 0 heads the free list and is never an object, so it and any
+        # negative number would index _objects from its end and return another object.
+        obj = self._objects[idnum - 1] if idnum >= 1 else None
         if obj is None:
             raise PdfReadError(f"Object {indirect_reference!r} not found!")
         return obj
