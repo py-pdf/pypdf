@@ -86,7 +86,7 @@ class MarkupAnnotation(AnnotationDictionary, ABC):
             self[NameObject("/RT")] = NameObject(f"/{reply_type}")
             if annotation_name is None:
                 annotation_name = str(uuid.uuid4())
-            self[NameObject("/NM")] = TextStringObject(annotation_name)
+            self[NameObject(AnnotationDictionaryAttributes.NM)] = TextStringObject(annotation_name)
 
 
 class Text(MarkupAnnotation):
@@ -137,8 +137,8 @@ class FreeText(MarkupAnnotation):
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
-        self[NameObject("/Subtype")] = NameObject("/FreeText")
-        self[NameObject("/Rect")] = RectangleObject(rect)
+        self[NameObject(AnnotationDictionaryAttributes.Subtype)] = NameObject("/FreeText")
+        self[NameObject(AnnotationDictionaryAttributes.Rect)] = RectangleObject(rect)
 
         # Table 225 of the 1.7 reference ("CSS2 style attributes used in rich text strings")
         font_str = "font: "
@@ -161,12 +161,12 @@ class FreeText(MarkupAnnotation):
 
         self.update(
             {
-                NameObject("/Subtype"): NameObject("/FreeText"),
-                NameObject("/Rect"): RectangleObject(rect),
-                NameObject("/Contents"): TextStringObject(text),
+                NameObject(AnnotationDictionaryAttributes.Subtype): NameObject("/FreeText"),
+                NameObject(AnnotationDictionaryAttributes.Rect): RectangleObject(rect),
+                NameObject(AnnotationDictionaryAttributes.Contents): TextStringObject(text),
                 # font size color
                 NameObject("/DS"): TextStringObject(font_str),
-                NameObject("/DA"): TextStringObject(default_appearance_string),
+                NameObject(AnnotationDictionaryAttributes.DA): TextStringObject(default_appearance_string),
             }
         )
         if border_color is None:
@@ -178,7 +178,7 @@ class FreeText(MarkupAnnotation):
                 }
             )
         if background_color is not None:
-            self[NameObject("/C")] = ArrayObject(
+            self[NameObject(AnnotationDictionaryAttributes.C)] = ArrayObject(
                 [FloatObject(n) for n in hex_to_rgb(background_color)]
             )
 
@@ -195,8 +195,8 @@ class Line(MarkupAnnotation):
         super().__init__(**kwargs)
         self.update(
             {
-                NameObject("/Subtype"): NameObject("/Line"),
-                NameObject("/Rect"): RectangleObject(rect),
+                NameObject(AnnotationDictionaryAttributes.Subtype): NameObject("/Line"),
+                NameObject(AnnotationDictionaryAttributes.Rect): RectangleObject(rect),
                 NameObject("/L"): ArrayObject(
                     [
                         FloatObject(p1[0]),
@@ -218,7 +218,7 @@ class Line(MarkupAnnotation):
                         FloatObject(0.5),
                     ]
                 ),
-                NameObject("/Contents"): TextStringObject(text),
+                NameObject(AnnotationDictionaryAttributes.Contents): TextStringObject(text),
             }
         )
 
@@ -238,9 +238,9 @@ class PolyLine(MarkupAnnotation):
             coord_list.append(NumberObject(y))
         self.update(
             {
-                NameObject("/Subtype"): NameObject("/PolyLine"),
+                NameObject(AnnotationDictionaryAttributes.Subtype): NameObject("/PolyLine"),
                 NameObject("/Vertices"): ArrayObject(coord_list),
-                NameObject("/Rect"): RectangleObject(_get_bounding_rectangle(vertices)),
+                NameObject(AnnotationDictionaryAttributes.Rect): RectangleObject(_get_bounding_rectangle(vertices)),
             }
         )
 
@@ -257,14 +257,14 @@ class Rectangle(MarkupAnnotation):
         super().__init__(**kwargs)
         self.update(
             {
-                NameObject("/Type"): NameObject("/Annot"),
-                NameObject("/Subtype"): NameObject("/Square"),
-                NameObject("/Rect"): RectangleObject(rect),
+                NameObject(AnnotationDictionaryAttributes.Type): NameObject("/Annot"),
+                NameObject(AnnotationDictionaryAttributes.Subtype): NameObject("/Square"),
+                NameObject(AnnotationDictionaryAttributes.Rect): RectangleObject(rect),
             }
         )
 
         if border_color is not None:
-            self[NameObject("/C")] = ArrayObject(
+            self[NameObject(AnnotationDictionaryAttributes.C)] = ArrayObject(
                 [FloatObject(n) for n in hex_to_rgb(border_color)]
             )
 
@@ -287,10 +287,10 @@ class Highlight(MarkupAnnotation):
         super().__init__(**kwargs)
         self.update(
             {
-                NameObject("/Subtype"): NameObject("/Highlight"),
-                NameObject("/Rect"): RectangleObject(rect),
+                NameObject(AnnotationDictionaryAttributes.Subtype): NameObject("/Highlight"),
+                NameObject(AnnotationDictionaryAttributes.Rect): RectangleObject(rect),
                 NameObject("/QuadPoints"): quad_points,
-                NameObject("/C"): ArrayObject(
+                NameObject(AnnotationDictionaryAttributes.C): ArrayObject(
                     [FloatObject(n) for n in hex_to_rgb(highlight_color)]
                 ),
             }
@@ -311,9 +311,9 @@ class Ellipse(MarkupAnnotation):
 
         self.update(
             {
-                NameObject("/Type"): NameObject("/Annot"),
-                NameObject("/Subtype"): NameObject("/Circle"),
-                NameObject("/Rect"): RectangleObject(rect),
+                NameObject(AnnotationDictionaryAttributes.Type): NameObject("/Annot"),
+                NameObject(AnnotationDictionaryAttributes.Subtype): NameObject("/Circle"),
+                NameObject(AnnotationDictionaryAttributes.Rect): RectangleObject(rect),
             }
         )
 
@@ -339,10 +339,10 @@ class Polygon(MarkupAnnotation):
             coord_list.append(NumberObject(y))
         self.update(
             {
-                NameObject("/Type"): NameObject("/Annot"),
-                NameObject("/Subtype"): NameObject("/Polygon"),
+                NameObject(AnnotationDictionaryAttributes.Type): NameObject("/Annot"),
+                NameObject(AnnotationDictionaryAttributes.Subtype): NameObject("/Polygon"),
                 NameObject("/Vertices"): ArrayObject(coord_list),
                 NameObject("/IT"): NameObject("/PolygonCloud"),
-                NameObject("/Rect"): RectangleObject(_get_bounding_rectangle(vertices)),
+                NameObject(AnnotationDictionaryAttributes.Rect): RectangleObject(_get_bounding_rectangle(vertices)),
             }
         )
