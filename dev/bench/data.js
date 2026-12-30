@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798631712064,
+  "lastUpdate": 1798631865690,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -197017,6 +197017,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.021904352171782212",
             "extra": "mean: 522.3631104000106 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "158475962+Krushil-Dhankecha@users.noreply.github.com",
+            "name": "Krushil Dhankecha",
+            "username": "Krushil-Dhankecha"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "29c549832690d8def4b68fc36b16c81e924a5b31",
+          "message": "BUG: Accept the incremental source document as clone_from (#4510)\n\nPdfWriter documents clone_from as \"identical to fileobj (for\ncompatibility)\", and the two are resolved into one another by\n_get_clone_from. That happens after the incremental branch, which reads\nfileobj alone, so PdfWriter(clone_from=..., incremental=True) opened the\ndefault empty fileobj and raised FileNotFoundError on \"\". The same\napplies to full=True, which turns incremental on for the duration of\n__init__.\n\nThe incremental branch now takes the document from clone_from when\nfileobj was left at its default, before the existing type handling, so\nthe resulting writer is the one the positional call produces. Verified\nbyte-identical output for both calls over 129 local PDFs.\n\nCo-authored-by: Martin Thoma <info@martin-thoma.de>",
+          "timestamp": "2026-12-30T12:52:52+01:00",
+          "tree_id": "a3a22a191c425e4d08192f66d72241d934cc4573",
+          "url": "https://github.com/py-pdf/pypdf/commit/29c549832690d8def4b68fc36b16c81e924a5b31"
+        },
+        "date": 1798631847186,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 39.477012252516545,
+            "unit": "iter/sec",
+            "range": "stddev: 0.010050605842018183",
+            "extra": "mean: 25.331197650000803 msec\nrounds: 40"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 31.776307150406975,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01028859216221331",
+            "extra": "mean: 31.469987851851204 msec\nrounds: 27"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.5282095830316706,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0024902596649039907",
+            "extra": "mean: 654.3605086000014 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 36.29776974429994,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01598525804430946",
+            "extra": "mean: 27.549902020000445 msec\nrounds: 50"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.23812157336608736,
+            "unit": "iter/sec",
+            "range": "stddev: 0.04770588500620368",
+            "extra": "mean: 4.199535497200008 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.1345002990374895,
+            "unit": "iter/sec",
+            "range": "stddev: 0.017890222768849176",
+            "extra": "mean: 881.445338399999 msec\nrounds: 5"
           }
         ]
       }
