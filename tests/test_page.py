@@ -1338,6 +1338,21 @@ def test_merge_page_reproducible_with_proc_set():
     assert page1[NameObject("/Resources")][NameObject("/ProcSet")] == ordered
 
 
+def test_merge_page_preserves_clip_across_writes() -> None:
+    page = PdfWriter().add_blank_page(200, 200)
+    overlay = PageObject.create_blank_page(width=120, height=80)
+    overlay[NameObject("/Contents")] = DecodedStreamObject()
+    page.merge_page(overlay)
+
+    for _ in range(2):
+        writer = PdfWriter()
+        writer.add_page(page)
+        output = BytesIO()
+        writer.write(output)
+        operations = PdfReader(output).pages[0].get_contents().operations
+        assert ([0, 0, 120, 80], b"re") in operations
+
+
 @pytest.mark.parametrize(
     ("apage1", "apage2", "expected_result", "expected_renames"),
     [
