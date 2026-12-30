@@ -125,6 +125,14 @@ class Configuration:
     named_destinations_maximum_depth: int = 100
     """The maximum allowed depth for a named destination name tree."""
 
+    structure_tree_maximum_entries: int = 1_000_000
+    """
+    The maximum allowed number of entries in the structure tree, including references to page content.
+    An entry referenced multiple times is counted once per reference.
+    """
+    structure_tree_maximum_depth: int = 100
+    """The maximum allowed depth of the structure tree."""
+
     annotations_maximum_per_page: int = 100_000
     """
     The maximum allowed number of annotations processed per page when merging
