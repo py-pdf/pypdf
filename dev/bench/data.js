@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798636004425,
+  "lastUpdate": 1798637442444,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -140981,6 +140981,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.004190298431066671",
             "extra": "mean: 553.5157861999977 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "chase.z.zhang@gmail.com",
+            "name": "Chase Zhang",
+            "username": "ChaseZhang-ai"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "966fe36afb5c0cdfb17ba10d7ada34261c487ffe",
+          "message": "MAINT: Widen outline annotations to the types the code already accepts (#4530)\n\n_build_destination() documents and implements a fallback for every value\nthat is not a valid destination array, but its \"array\" parameter is\nstill annotated as ArrayObject | None. Passing a bare number, a name or\na string therefore fails runtime type checking even though the function\nhandles them exactly as intended. The widening was explicitly left open\nin #4131.\n\n_get_outline() has the same mismatch: \"node\" and the three\ncast(DictionaryObject, ...) assignments claim that every entry of the\noutline tree is a dictionary, while the loop already checks\nisinstance(node, DictionaryObject) and logs a warning for anything else.\nUse PdfObject | None and drop the casts, which were no-ops at runtime.\n\nBehavior: none. Fixes five pre-existing pytest --typeguard-packages=pypdf\nfailures in tests/test_doc_common.py:\n\n  test_build_destination__non_array\n  test_named_destinations__non_array_value\n  test_outline__first_is_not_a_dictionary[number|string|array]\n\nThese were listed under the _build_destination item in #3689.\n\nDeveloped with assistance from an AI coding agent (ZCode,\ndeepseek-v4.1-flash-1017); reviewed and verified by the submitter.\n\nCo-authored-by: Martin Thoma <info@martin-thoma.de>",
+          "timestamp": "2026-12-30T14:28:24+01:00",
+          "tree_id": "a319258d3bb8b81e5ae033324331623b309ff22f",
+          "url": "https://github.com/py-pdf/pypdf/commit/966fe36afb5c0cdfb17ba10d7ada34261c487ffe"
+        },
+        "date": 1798637424400,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 8.546312040838552,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006477716814721087",
+            "extra": "mean: 117.00953525000024 msec\nrounds: 8"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 22.450526375334107,
+            "unit": "iter/sec",
+            "range": "stddev: 0.002184105296342291",
+            "extra": "mean: 44.54238547826112 msec\nrounds: 23"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.392290060543041,
+            "unit": "iter/sec",
+            "range": "stddev: 0.008535125878873348",
+            "extra": "mean: 2.5491341753999976 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 23.08984120740664,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0017127128177857013",
+            "extra": "mean: 43.309089526316235 msec\nrounds: 19"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.13814424379345144,
+            "unit": "iter/sec",
+            "range": "stddev: 0.04000136127972913",
+            "extra": "mean: 7.2388104820000025 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.5801350168613524,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0012239367208377388",
+            "extra": "mean: 632.8573123999973 msec\nrounds: 5"
           }
         ]
       }
