@@ -11,11 +11,13 @@ from pypdf import PdfReader, PdfWriter
 from pypdf._utils import StreamType
 from pypdf.errors import LimitReachedError, PdfReadError
 from pypdf.generic import (
+    ByteStringObject,
     FloatObject,
     IndirectObject,
     NameObject,
     NumberObject,
     PdfObject,
+    create_string_object,
     read_hex_string_from_stream,
 )
 from tests import RESOURCE_ROOT, get_data_from_url
@@ -36,6 +38,59 @@ def test_pdf_object__satisfies_protocol_without_inheriting_from_it() -> None:
 
     assert pdf_object.get_object() is pdf_object
     assert type(PdfObject) is type
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(b"Title\x00", "Title", id="even length"),
+        pytest.param(b"My title\x00", "My title", id="odd length"),
+        pytest.param(b"Title\x00\x00", "Title", id="several null bytes"),
+        pytest.param(b"na\xefve \x80\x00", "na\xefve \u2022", id="PDFDocEncoding"),
+    ],
+)
+def test_byte_string_object__str__trailing_null_byte(value: bytes, expected: str) -> None:
+    """A trailing null byte is ignored, and the bytes of the object are kept."""
+    result = create_string_object(value)
+    assert isinstance(result, ByteStringObject)
+    assert result == value
+    assert str(result) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(b"\xfe\xff\x4e\x2d\x4e\x00", "\u4e2d\u4e00", id="big endian"),
+        pytest.param(b"\xff\xfeA\x00", "A", id="little endian"),
+        pytest.param(b"A\x00B\x00", "AB", id="no byte order mark"),
+    ],
+)
+def test_byte_string_object__str__utf16_ending_in_null_byte(value: bytes, expected: str) -> None:
+    """The null byte at the end of UTF-16 text belongs to its last character."""
+    assert str(ByteStringObject(value)) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(b"Title\x00", "Title", id="text"),
+        # With an empty text, metadata.title would return the raw ByteStringObject.
+        pytest.param(b"\x00", "\x00", id="only null byte"),
+    ],
+)
+def test_byte_string_object__str__metadata_title(value: bytes, expected: str) -> None:
+    writer = PdfWriter()
+    writer.add_blank_page(100, 100)
+    writer.add_metadata({"/Title": "placeholder"})
+    assert writer._info is not None
+    writer._info[NameObject("/Title")] = ByteStringObject(value)
+    stream = BytesIO()
+    writer.write(stream)
+
+    metadata = PdfReader(stream).metadata
+    assert metadata is not None
+    assert isinstance(metadata.title, str)
+    assert metadata.title == expected
 
 
 @pytest.mark.parametrize(
