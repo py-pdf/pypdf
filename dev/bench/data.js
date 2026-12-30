@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798618535286,
+  "lastUpdate": 1798619662738,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -140387,6 +140387,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.0012640695652511077",
             "extra": "mean: 570.5995360000088 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "359562904+kaoao1993@users.noreply.github.com",
+            "name": "kaoao1993",
+            "username": "kaoao1993"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4496a4a1eeee1618304d7c2362a58fa1f9c86f50",
+          "message": "MAINT: Use existing constants in generic/_fit.py (#4723)\n\nPart of #3653.\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2026-12-30T09:32:27+01:00",
+          "tree_id": "2df1c0d4ebcf746154f34864a65f4227f4c84a1b",
+          "url": "https://github.com/py-pdf/pypdf/commit/4496a4a1eeee1618304d7c2362a58fa1f9c86f50"
+        },
+        "date": 1798619648369,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 11.52896293675352,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006169409508562931",
+            "extra": "mean: 86.7380704999988 msec\nrounds: 10"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 26.053027369683825,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01908509575972563",
+            "extra": "mean: 38.383255266665614 msec\nrounds: 30"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.571144081102271,
+            "unit": "iter/sec",
+            "range": "stddev: 0.014815518312421413",
+            "extra": "mean: 1.7508716856000064 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 28.082616513252823,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0011932950477484422",
+            "extra": "mean: 35.60921752173902 msec\nrounds: 23"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.1741703803363698,
+            "unit": "iter/sec",
+            "range": "stddev: 0.03340172312326039",
+            "extra": "mean: 5.741504371000002 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 2.2234204917100806,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0032975452738669172",
+            "extra": "mean: 449.7574812000039 msec\nrounds: 5"
           }
         ]
       }
