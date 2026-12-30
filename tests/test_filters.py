@@ -1338,7 +1338,7 @@ def test_decode_stream_data__filter_abbreviation_in_file(caplog):
 
     This test is a regression test for issue #4371
     """
-    url = "https://github.com/mozilla/pdf.js/raw/master/test/pdfs/issue10175.pdf"
+    url = "https://github.com/mozilla/pdf.js/raw/16185b478a66102281557c7a8a2b311e48c72721/test/pdfs/issue10175.pdf"
     data = get_data_from_url(url=url, name="issue-4371.pdf")
 
     reader = PdfReader(BytesIO(data))
