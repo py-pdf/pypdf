@@ -3099,11 +3099,16 @@ class PdfWriter(PdfDocCommon):
         named_destinations = _NamedDestinationIndex(
             is_enabled=len(reader._named_destinations) >= _NAMED_DESTINATION_INDEX_MINIMUM
         )
+        named_dest_collisions: dict[str, ArrayObject | None] = {}
         # Keep the destinations added before an error, as adding them one by one did.
         try:
             for dest in reader._named_destinations.values():
                 self._merge__process_named_dests(
-                    dest=dest, reader=reader, srcpages=srcpages, named_destinations=named_destinations
+                    dest=dest,
+                    reader=reader,
+                    srcpages=srcpages,
+                    named_destinations=named_destinations,
+                    named_dest_collisions=named_dest_collisions,
                 )
         finally:
             named_destinations.flush()
@@ -3127,7 +3132,7 @@ class PdfWriter(PdfDocCommon):
                 node=_ro.get(Core.OUTLINES, None), pages=srcpages, reader=reader
             )
             self._insert_filtered_outline(
-                outline, outline_item_typ, None
+                outline, outline_item_typ, None, named_dest_collisions
             )  # TODO: use before parameter
 
         if "/Annots" not in excluded_fields:
@@ -3139,6 +3144,7 @@ class PdfWriter(PdfDocCommon):
                     pages=srcpages,
                     reader=reader,
                     parent_fields=parent_fields,
+                    named_dest_collisions=named_dest_collisions,
                 )
                 if len(lst) > 0:
                     pag[NameObject("/Annots")] = lst
@@ -3198,12 +3204,15 @@ class PdfWriter(PdfDocCommon):
         reader: PdfDocCommon,
         srcpages: dict[tuple[int, int], PageObject],
         named_destinations: _NamedDestinationIndex,
+        named_dest_collisions: dict[str, ArrayObject | None],
     ) -> None:
         arr: Any = dest.dest_array
-        if "/Names" in self._root_object and named_destinations.contains(self.get_named_dest_root(), dest["/Title"]):
-            # already exists: should not duplicate it
-            pass
-        elif dest["/Page"] is None or isinstance(dest["/Page"], NullObject):
+        title = str(dest["/Title"])
+        is_collision = "/Names" in self._root_object and named_destinations.contains(
+            self.get_named_dest_root(), dest["/Title"]
+        )
+        mapped_page: Any = None
+        if dest["/Page"] is None or isinstance(dest["/Page"], NullObject):
             pass
         elif isinstance(dest["/Page"], int):
             # the page reference is a page number normally not a PDF Reference
@@ -3211,25 +3220,34 @@ class PdfWriter(PdfDocCommon):
             try:
                 p = reader.pages[dest["/Page"]]
             except IndexError:
-                return
-            assert p.indirect_reference is not None
-            source_key = (
-                p.indirect_reference.idnum,
-                p.indirect_reference.generation,
-            )
-            try:
-                arr[NumberObject(0)] = NumberObject(
-                    srcpages[source_key].page_number
-                )
-                self._add_named_destination_array_indexed(dest["/Title"], arr, named_destinations)
-            except KeyError:
                 pass
+            else:
+                assert p.indirect_reference is not None
+                source_key = (
+                    p.indirect_reference.idnum,
+                    p.indirect_reference.generation,
+                )
+                if source_key in srcpages:
+                    mapped_page = NumberObject(srcpages[source_key].page_number)
         else:
             page_reference = dest["/Page"].indirect_reference
             source_key = (page_reference.idnum, page_reference.generation)
             if source_key in srcpages:
-                arr[NumberObject(0)] = srcpages[source_key].indirect_reference
-                self._add_named_destination_array_indexed(dest["/Title"], arr, named_destinations)
+                mapped_page = srcpages[source_key].indirect_reference
+        if is_collision:
+            # A name tree must not contain duplicate keys. References in later
+            # documents must not resolve to the existing destination, so turn
+            # them into explicit destinations while cloning outlines/annotations.
+            named_dest_collisions[title] = (
+                None
+                if mapped_page is None
+                else ArrayObject([mapped_page, *arr[1:]])
+            )
+            return
+        if mapped_page is None:
+            return
+        arr[NumberObject(0)] = mapped_page
+        self._add_named_destination_array_indexed(dest["/Title"], arr, named_destinations)
 
     def _add_named_destination_array_indexed(
         self, title: Any, destination: Any, named_destinations: _NamedDestinationIndex
@@ -3406,6 +3424,7 @@ class PdfWriter(PdfDocCommon):
         pages: dict[tuple[int, int], PageObject],
         reader: PdfReader,
         parent_fields: dict[tuple[int, int], DictionaryObject] | None = None,
+        named_dest_collisions: dict[str, ArrayObject | None] | None = None,
     ) -> list[Destination]:
         outlist = ArrayObject()
         if isinstance(annots, IndirectObject):
@@ -3450,7 +3469,14 @@ class PdfWriter(PdfDocCommon):
                     d = ano["/Dest"]
                     if isinstance(d, str):
                         # it is a named dest
-                        if str(d) in self.get_named_dest_root():
+                        name = str(d)
+                        if named_dest_collisions is not None and name in named_dest_collisions:
+                            mapped_dest = named_dest_collisions[name]
+                            if mapped_dest is not None:
+                                anc = ano.clone(self, ignore_fields=("/Dest",))
+                                anc[NameObject("/Dest")] = ArrayObject(list(mapped_dest))
+                                outlist.append(self._add_object(anc))
+                        elif name in self.get_named_dest_root():
                             outlist.append(ano.clone(self).indirect_reference)
                     else:
                         if not isinstance(d, ArrayObject) or not d:
@@ -3466,7 +3492,16 @@ class PdfWriter(PdfDocCommon):
                     continue
                 if isinstance(d, str):
                     # it is a named dest
-                    if str(d) in self.get_named_dest_root():
+                    name = str(d)
+                    if named_dest_collisions is not None and name in named_dest_collisions:
+                        mapped_dest = named_dest_collisions[name]
+                        if mapped_dest is not None:
+                            anc = ano.clone(self, ignore_fields=("/D",))
+                            cast("DictionaryObject", anc["/A"])[
+                                NameObject("/D")
+                            ] = ArrayObject(list(mapped_dest))
+                            outlist.append(self._add_object(anc))
+                    elif name in self.get_named_dest_root():
                         outlist.append(ano.clone(self).indirect_reference)
                 else:
                     if not isinstance(d, ArrayObject) or not d:
@@ -3623,13 +3658,33 @@ class PdfWriter(PdfDocCommon):
                 node = node["/Next"]
         return new_outline
 
-    def _clone_outline(self, dest: Destination) -> TreeObject:
+    def _clone_outline(
+        self,
+        dest: Destination,
+        named_dest_collisions: dict[str, ArrayObject | None] | None = None,
+    ) -> TreeObject:
         n_ol = TreeObject()
         self._add_object(n_ol)
         n_ol[NameObject("/Title")] = TextStringObject(dest["/Title"])
         if not isinstance(dest["/Page"], NullObject):
             if dest.node is not None and "/A" in dest.node:
-                n_ol[NameObject("/A")] = dest.node["/A"].clone(self)
+                action = dest.node["/A"].get_object()
+                d = action.get("/D") if isinstance(action, DictionaryObject) else None
+                name = str(d) if isinstance(d, str) else None
+                if (
+                    name is not None
+                    and named_dest_collisions is not None
+                    and name in named_dest_collisions
+                ):
+                    mapped_dest = named_dest_collisions[name]
+                    if mapped_dest is not None:
+                        new_action = cast(
+                            "DictionaryObject", dest.node["/A"].get_object()
+                        ).clone(self, ignore_fields=("/D",))
+                        new_action[NameObject("/D")] = ArrayObject(list(mapped_dest))
+                        n_ol[NameObject("/A")] = new_action
+                else:
+                    n_ol[NameObject("/A")] = dest.node["/A"].clone(self)
             else:
                 n_ol[NameObject("/Dest")] = dest.dest_array
         # TODO: /SE
@@ -3646,6 +3701,7 @@ class PdfWriter(PdfDocCommon):
         outlines: list[Destination],
         parent: TreeObject | IndirectObject,
         before: IndirectObject | None = None,
+        named_dest_collisions: dict[str, ArrayObject | None] | None = None,
     ) -> None:
         for dest in outlines:
             # TODO: can be improved to keep A and SE entries (ignored for the moment)
@@ -3653,9 +3709,11 @@ class PdfWriter(PdfDocCommon):
             if dest.get("/Type", "") == "/Outlines" or "/Title" not in dest:
                 np = parent
             else:
-                np = self._clone_outline(dest)
+                np = self._clone_outline(dest, named_dest_collisions)
                 cast(TreeObject, parent.get_object()).insert_child(np, before, self)
-            self._insert_filtered_outline(dest._filtered_children, np, None)
+            self._insert_filtered_outline(
+                dest._filtered_children, np, None, named_dest_collisions
+            )
 
     def close(self) -> None:
         """Implemented for API harmonization."""

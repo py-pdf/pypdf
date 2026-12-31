@@ -1506,6 +1506,197 @@ def test_append__named_destinations_into_indirect_array():
     assert _get_named_destination_titles(writer) == _MANY_TITLES
 
 
+@pytest.mark.parametrize("target_key", ["/A", "/Dest"], ids=["action", "destination"])
+def test_append__named_destination_collision_remaps_outline_and_links(target_key):
+    def create_document(target_page: int) -> BytesIO:
+        writer = PdfWriter()
+        for _ in range(3):
+            writer.add_blank_page(100, 100)
+        writer.add_named_destination("section.1", page_number=target_page)
+        action = DictionaryObject(
+            {
+                NameObject("/S"): NameObject("/GoTo"),
+                NameObject("/D"): TextStringObject("section.1"),
+            }
+        )
+        bookmark = writer.add_outline_item(title="Section 1", page_number=0)
+        if target_key == "/A":
+            bookmark.get_object()[NameObject("/A")] = action
+        else:
+            bookmark.get_object().pop(NameObject("/A"), None)
+            bookmark.get_object()[NameObject("/Dest")] = TextStringObject("section.1")
+        link = DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Annot"),
+                NameObject("/Subtype"): NameObject("/Link"),
+                NameObject("/Rect"): writer.pages[0].mediabox,
+            }
+        )
+        if target_key == "/A":
+            link[NameObject("/A")] = action
+        else:
+            link[NameObject("/Dest")] = TextStringObject("section.1")
+        writer.add_annotation(page_number=0, annotation=link)
+        output = BytesIO()
+        writer.write(output)
+        return output
+
+    writer = PdfWriter()
+    writer.append(create_document(target_page=1))
+    writer.append(create_document(target_page=2))
+    output = BytesIO()
+    writer.write(output)
+    reader = PdfReader(output)
+
+    def destination_page(item: Any) -> int:
+        obj = item.get_object() if isinstance(item, IndirectObject) else item
+        if "/A" in obj:
+            dest = obj["/A"].get_object()["/D"].get_object()
+        else:
+            dest = obj["/Dest"].get_object()
+        if isinstance(dest, str):
+            dest = reader.named_destinations[dest].dest_array
+        return reader.get_destination_page_number(reader._build_destination("x", dest))
+
+    assert [reader.get_destination_page_number(item) for item in reader.outline] == [1, 5]
+    links = [
+        (page.page_number, destination_page(annotation))
+        for page in reader.pages
+        for annotation in page.get("/Annots", [])
+    ]
+    assert links == [(0, 1), (3, 5)]
+    assert _get_named_destination_titles(writer) == ["section.1"]
+
+
+def test_append__named_destination_by_page_index_and_missing_target():
+    def build_reader() -> PdfReader:
+        writer = PdfWriter()
+        writer.add_blank_page(100, 100)
+        page = writer.add_blank_page(100, 100)
+        names = ArrayObject(
+            [
+                TextStringObject("by_index"),
+                ArrayObject([NumberObject(1), NameObject("/Fit")]),
+                TextStringObject("by_ref"),
+                ArrayObject([page.indirect_reference, NameObject("/Fit")]),
+                TextStringObject("no_page"),
+                ArrayObject([NullObject(), NameObject("/Fit")]),
+            ]
+        )
+        writer.root_object[NameObject("/Names")] = DictionaryObject(
+            {NameObject("/Dests"): DictionaryObject({NameObject("/Names"): names})}
+        )
+        output = BytesIO()
+        writer.write(output)
+        return PdfReader(output)
+
+    writer = PdfWriter()
+    writer.append(build_reader())
+    output = BytesIO()
+    writer.write(output)
+    reader = PdfReader(output)
+    assert reader.named_destinations["by_index"]["/Page"] == 1
+    assert "by_index" in writer.named_destinations
+    assert "no_page" not in writer.named_destinations
+
+    writer = PdfWriter()
+    writer.append(build_reader(), pages=[0])
+    assert list(writer.named_destinations) == []
+
+
+@pytest.mark.parametrize("target_key", ["/A", "/Dest"], ids=["action", "destination"])
+def test_append__named_destination_collision_with_unresolved_target(target_key):
+    def create_first_document() -> BytesIO:
+        writer = PdfWriter()
+        writer.add_blank_page(100, 100)
+        writer.add_named_destination("section.1", page_number=0)
+        output = BytesIO()
+        writer.write(output)
+        return output
+
+    def create_second_document() -> BytesIO:
+        writer = PdfWriter()
+        writer.add_blank_page(100, 100)
+        writer.add_blank_page(100, 100)
+        writer.add_named_destination("section.1", page_number=1)
+        action = DictionaryObject(
+            {
+                NameObject("/S"): NameObject("/GoTo"),
+                NameObject("/D"): TextStringObject("section.1"),
+            }
+        )
+        bookmark = writer.add_outline_item(title="Section 1", page_number=0)
+        if target_key == "/A":
+            bookmark.get_object()[NameObject("/A")] = action
+        else:
+            bookmark.get_object().pop(NameObject("/A"), None)
+            bookmark.get_object()[NameObject("/Dest")] = TextStringObject("section.1")
+        link = DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Annot"),
+                NameObject("/Subtype"): NameObject("/Link"),
+                NameObject("/Rect"): writer.pages[0].mediabox,
+            }
+        )
+        if target_key == "/A":
+            link[NameObject("/A")] = action
+        else:
+            link[NameObject("/Dest")] = TextStringObject("section.1")
+        writer.add_annotation(page_number=0, annotation=link)
+        output = BytesIO()
+        writer.write(output)
+        return output
+
+    writer = PdfWriter()
+    writer.append(create_first_document())
+    writer.append(create_second_document(), pages=[0])
+    output = BytesIO()
+    writer.write(output)
+    reader = PdfReader(output)
+
+    assert _get_named_destination_titles(writer) == ["section.1"]
+    assert reader.get_destination_page_number(reader.named_destinations["section.1"]) == 0
+    assert reader.outline == []
+    assert len(reader.pages) == 2
+
+
+def test_append__unknown_named_destination_links_are_dropped():
+    source = PdfWriter()
+    source.add_blank_page(100, 100)
+    dest_link = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Annot"),
+            NameObject("/Subtype"): NameObject("/Link"),
+            NameObject("/Rect"): source.pages[0].mediabox,
+            NameObject("/Dest"): TextStringObject("missing"),
+        }
+    )
+    source.add_annotation(page_number=0, annotation=dest_link)
+    action_link = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Annot"),
+            NameObject("/Subtype"): NameObject("/Link"),
+            NameObject("/Rect"): source.pages[0].mediabox,
+            NameObject("/A"): DictionaryObject(
+                {
+                    NameObject("/S"): NameObject("/GoTo"),
+                    NameObject("/D"): TextStringObject("missing"),
+                }
+            ),
+        }
+    )
+    source.add_annotation(page_number=0, annotation=action_link)
+    source_output = BytesIO()
+    source.write(source_output)
+
+    writer = PdfWriter()
+    writer.append(PdfReader(source_output))
+    output = BytesIO()
+    writer.write(output)
+    reader = PdfReader(output)
+    assert reader.pages[0].get("/Annots", []) == []
+
+
 def test_named_destination_index__titles_which_are_not_strings():
     names = ArrayObject([TextStringObject("a"), NullObject()])
     index = _NamedDestinationIndex(is_enabled=True)
