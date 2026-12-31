@@ -3194,7 +3194,7 @@ class PdfWriter(PdfDocCommon):
         reader: PdfDocCommon,
         srcpages: dict[tuple[int, int], PageObject],
         named_destinations: _NamedDestinationIndex,
-        named_dest_collisions: dict[str, ArrayObject | None] | None = None,
+        named_dest_collisions: dict[str, ArrayObject | None],
     ) -> None:
         arr: Any = dest.dest_array
         title = str(dest["/Title"])
@@ -3228,12 +3228,11 @@ class PdfWriter(PdfDocCommon):
             # A name tree must not contain duplicate keys. References in later
             # documents must not resolve to the existing destination, so turn
             # them into explicit destinations while cloning outlines/annotations.
-            if named_dest_collisions is not None:
-                named_dest_collisions[title] = (
-                    None
-                    if mapped_page is None
-                    else ArrayObject([mapped_page, *arr[1:]])
-                )
+            named_dest_collisions[title] = (
+                None
+                if mapped_page is None
+                else ArrayObject([mapped_page, *arr[1:]])
+            )
             return
         if mapped_page is None:
             return
