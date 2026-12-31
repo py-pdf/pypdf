@@ -20,7 +20,9 @@ def is_pdfa1b_compliant(src: BytesIO) -> bool:
             return True
         if not xmp:
             return False
-        return not (meta.title and not xmp.dc_title)
+        if meta.title and not xmp.dc_title:  # noqa: SIM103
+            return False
+        return True
 
     return document_information_has_analogous_xml(src)
 
