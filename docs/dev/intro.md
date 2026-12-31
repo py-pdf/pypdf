@@ -22,6 +22,7 @@ pip install -r requirements/dev.txt
 See [testing pypdf with pytest](testing.md).
 
 ## The sample-files git submodule
+
 The reason for having the submodule `sample-files` is that we want to keep
 the size of the pypdf repository small while we also want to have an extensive
 test suite. Those two goals contradict each other.
@@ -68,8 +69,8 @@ BODY
 The `PREFIX` can be:
 
 * `SEC`: Security improvements. Typically, an infinite loop that was possible.
-  Usually only used by the maintainers - others should report possible issues in
-  this category privately first and only push a public change if told so.
+  Please see the [security page](../user/security.md) and our
+  [security policy](https://github.com/py-pdf/pypdf/security/policy) for details.
 * `BUG`: A bug was fixed. Likely there are one or multiple issues. Then write in
    the `BODY`: `Closes #123` where 123 is the issue number on GitHub.
    It would be absolutely amazing if you could write a regression test in those
@@ -85,8 +86,7 @@ The `PREFIX` can be:
 * `DOC`: A documentation change.
 * `TST`: Adding or adjusting tests.
 * `DEV`: Developer experience improvements, e.g., pre-commit or setting up CI.
-* `MAINT`: Quite a lot of different stuff. Performance improvements are, for sure,
-           the most interesting changes in here. Refactorings as well.
+* `MAINT`: Quite a lot of different stuff, including refactorings.
 * `STY`: A style change. Something that makes pypdf code more consistent.
          Typically, a small change. It could also be better error messages for
          end users.

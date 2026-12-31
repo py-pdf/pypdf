@@ -48,3 +48,9 @@ not follow the specification.
 Choosing `strict=False` means that pypdf will try to be forgiving and do
 something reasonable, but it will log a warning message. It is a best-effort
 approach.
+
+```{note}
+We try to only raise our own exceptions when retrieving data from PDF files,
+but we might not cover all edge cases. Please make sure to prepare your own code
+for this and report such issues in our issue tracker.
+```

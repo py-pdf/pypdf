@@ -8,7 +8,8 @@ Typically, you should not send e-mails. E-mails might only reach one person, and
 it could go into spam or that person might be busy. Please create issues on
 GitHub instead.
 
-Please use the templates provided.
+Please use the templates provided. We might close issues not using the existing
+templates.
 
 Keep in mind that although PDF has an official specification, there are tons of
 variations which might require special handling. Thus, please always provide a
@@ -31,7 +32,7 @@ people. That means:
 Before you make bigger changes, open an issue to make the suggestion.
 Note which interface changes you want to make.
 
-Be careful with changes for issues which have no tags assigned - this usually
+Please avoid changes for issues which have no tags assigned - this usually
 means that the maintainers did not yet have a look at it and thus the issue
 might receive further refinement.
 

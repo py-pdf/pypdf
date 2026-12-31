@@ -2,9 +2,14 @@
 
 We strive to provide a library with secure defaults.
 
+If you use an application based upon *pypdf*, you should nevertheless ensure
+that you are implementing suitable mechanisms there to avoid unexpected breakage.
+This especially covers runtime and memory usage, combined with potentially
+untrusted inputs.
+
 ## Dependencies
 
-pypdf relies on third-party dependencies for some functionality, which are
+*pypdf* relies on third-party dependencies for some functionality, which are
 installed via optional extras (see [installation](installation.md)). Our
 dependency declarations only use lower bounds. They mark the minimum version
 of the dependency which is required at the moment as far as we know. Users
@@ -100,3 +105,7 @@ For some details, see [the official documentation](https://docs.python.org/3/lib
 
 Please note that automated scanners tend to still flag any direct imports of XML modules from the Python standard library as unsafe.
 There have been discussions about this being outdated already, but they are still being flagged.
+
+### Performance issues
+
+Pure performance issues (long runtimes) are not considered security issues (anymore).
