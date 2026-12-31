@@ -2048,7 +2048,7 @@ def test_decode_pdfdocencoding_performance():
     )
 
 
-def _toy_pdf_with_length(replacement: bytes) -> bytes:
+def _create_toy_pdf_with_length(replacement: bytes) -> bytes:
     """toy.pdf with its /Length value replaced, line endings normalised to LF.
 
     The fixture is plain ASCII, so a Windows checkout with core.autocrlf writes it
@@ -2065,22 +2065,24 @@ def _toy_pdf_with_length(replacement: bytes) -> bytes:
     [b"/Length << /NotANumber true >>", b"/Length 19.0", b"/Length 19.5"],
     ids=["dict", "float-integer-value", "float-fractional-value"],
 )
-def test_stream_with_a_non_integer_length(replacement: bytes) -> None:
-    """A /Length that is not an integer is read up to the endstream marker.
+def test_stream_with_a_non_integer_length(replacement: bytes, caplog) -> None:
+    """
+    A /Length that is not an integer is read up to the endstream marker.
 
     The reader falls back to scanning for the marker when /Length is missing;
     a non-integer value takes the same path rather than raising TypeError out
     of stream.read().
     """
-    data = _toy_pdf_with_length(replacement)
+    data = _create_toy_pdf_with_length(replacement)
     reader = PdfReader(BytesIO(data))
     assert len(reader.pages) == 1
     assert isinstance(reader.pages[0].get_contents(), ContentStream)
+    assert "/Length is not an integer" in caplog.text
 
 
 def test_stream_with_a_non_integer_length_is_an_error_in_strict_mode() -> None:
     """In strict mode a non-integer /Length is reported like a missing one."""
-    data = _toy_pdf_with_length(b"/Length 19.5")
+    data = _create_toy_pdf_with_length(b"/Length 19.5")
     with pytest.raises(PdfStreamError, match=r"^Stream length is not an integer$"):
         PdfReader(BytesIO(data), strict=True).pages[0].get_contents()
 
