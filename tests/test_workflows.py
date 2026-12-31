@@ -76,8 +76,7 @@ def test_basic_features(tmp_path):
 
     # finally, write "output" to pypdf-output.pdf
     write_path = tmp_path / "pypdf-output.pdf"
-    with open(write_path, "wb") as output_stream:
-        writer.write(output_stream)
+    writer.write(write_path)
 
 
 def test_dropdown_items():
@@ -94,14 +93,13 @@ def test_pdfreader_file_load():
     Extract text of the file and compare to expected textual output. Expected
     outcome: file loads, text matches expected.
     """
-    with open(RESOURCE_ROOT / "crazyones.pdf", "rb") as inputfile:
+    with (RESOURCE_ROOT / "crazyones.pdf").open("rb") as inputfile:
         # Load PDF file from file
         reader = PdfReader(inputfile)
         page = reader.pages[0]
 
         # Retrieve the text of the PDF
-        with open(RESOURCE_ROOT / "crazyones.txt", "rb") as pdftext_file:
-            pdftext = pdftext_file.read()
+        pdftext = (RESOURCE_ROOT / "crazyones.txt").read_bytes()
 
         text = page.extract_text().encode("utf-8")
 
@@ -120,13 +118,12 @@ def test_pdfreader_jpeg_image():
 
     Expected outcome: file loads, image matches expected.
     """
-    with open(RESOURCE_ROOT / "jpeg.pdf", "rb") as inputfile:
+    with (RESOURCE_ROOT / "jpeg.pdf").open("rb") as inputfile:
         # Load PDF file from file
         reader = PdfReader(inputfile)
 
         # Retrieve the text of the image
-        with open(RESOURCE_ROOT / "jpeg.txt") as pdftext_file:
-            imagetext = pdftext_file.read()
+        imagetext = (RESOURCE_ROOT / "jpeg.txt").read_text()
 
         page = reader.pages[0]
         x_object = page[PageAttributes.RESOURCES]["/XObject"].get_object()
@@ -137,7 +134,7 @@ def test_pdfreader_jpeg_image():
 
 
 def test_decrypt():
-    with open(RESOURCE_ROOT / "libreoffice-writer-password.pdf", "rb") as inputfile:
+    with (RESOURCE_ROOT / "libreoffice-writer-password.pdf").open("rb") as inputfile:
         reader = PdfReader(inputfile)
         assert reader.is_encrypted is True
         reader.decrypt("openpassword")
@@ -166,14 +163,14 @@ def test_text_extraction_encrypted():
 
 @pytest.mark.parametrize("degree", [0, 90, 180, 270, 360, -90])
 def test_rotate(degree):
-    with open(RESOURCE_ROOT / "crazyones.pdf", "rb") as inputfile:
+    with (RESOURCE_ROOT / "crazyones.pdf").open("rb") as inputfile:
         reader = PdfReader(inputfile)
         page = reader.pages[0]
         page.rotate(degree)
 
 
 def test_rotate_45():
-    with open(RESOURCE_ROOT / "crazyones.pdf", "rb") as inputfile:
+    with (RESOURCE_ROOT / "crazyones.pdf").open("rb") as inputfile:
         reader = PdfReader(inputfile)
         page = reader.pages[0]
         with pytest.raises(ValueError, match=r"^Rotation angle must be a multiple of 90$") as exc:
@@ -342,8 +339,7 @@ def test_overlay(pdf_file_path, base_path, overlay_path):
 
     for page in writer.pages:
         page.merge_page(overlay)
-    with open(pdf_file_path, "wb") as fp:
-        writer.write(fp)
+    writer.write(pdf_file_path)
 
 
 @pytest.mark.enable_socket
@@ -548,7 +544,7 @@ def test_get_fields_warns(tmp_path, caplog, url, name):
     data = BytesIO(get_data_from_url(url=url, name=name))
     reader = PdfReader(data)
     write_path = tmp_path / "tmp.txt"
-    with open(write_path, "w") as fp:
+    with write_path.open("w") as fp:
         retrieved_fields = reader.get_fields(fileobj=fp)
 
     assert retrieved_fields == {}
@@ -573,7 +569,7 @@ def test_get_fields_no_warning(tmp_path, url, name):
     data = BytesIO(get_data_from_url(url=url, name=name))
     reader = PdfReader(data)
     write_path = tmp_path / "tmp.txt"
-    with open(write_path, "w") as fp:
+    with write_path.open("w") as fp:
         retrieved_fields = reader.get_fields(fileobj=fp)
 
     assert len(retrieved_fields) == 10
@@ -606,8 +602,7 @@ def test_merge_output(caplog):
     # Assert
     stream.seek(0)
     actual = stream.read()
-    with open(expected, "rb") as fp:
-        expected_data = fp.read()
+    expected_data = expected.read_bytes()
     if actual != expected_data:
         # See https://github.com/pytest-dev/pytest/issues/9124
         pytest.fail(

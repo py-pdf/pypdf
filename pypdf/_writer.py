@@ -403,7 +403,7 @@ class PdfWriter(PdfDocCommon):
             if clone_from is not None and isinstance(fileobj, str) and fileobj == "":
                 fileobj = clone_from
             if isinstance(fileobj, (str, Path)):
-                with open(fileobj, "rb") as f:
+                with open(fileobj, "rb") as f:  # noqa: PTH123 - reuse the low-level stream reader
                     fileobj = BytesIO(f.read(-1))
             if isinstance(fileobj, BytesIO):
                 fileobj = PdfReader(fileobj)
@@ -1656,7 +1656,12 @@ class PdfWriter(PdfDocCommon):
             stream = FileIO(stream, "wb")
             my_file = True
 
-        self.write_stream(stream)
+        try:
+            self.write_stream(stream)
+        except BaseException:
+            if my_file:
+                stream.close()
+            raise
 
         if my_file:
             stream.close()

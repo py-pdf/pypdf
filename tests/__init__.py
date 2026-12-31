@@ -171,8 +171,7 @@ def is_sublist(child_list: list[int], parent_list: list[int]) -> bool:
 
 
 def read_yaml_to_list_of_dicts(yaml_file: Path) -> list[dict[str, str]]:
-    with open(yaml_file) as yaml_input:
-        return yaml.safe_load(yaml_input)
+    return yaml.safe_load(yaml_file.read_text())
 
 
 def download_test_pdfs() -> None:

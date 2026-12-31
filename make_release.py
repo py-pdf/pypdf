@@ -5,6 +5,7 @@ import subprocess
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 
 GH_ORG = "py-pdf"
 GH_PROJECT = "pypdf"
@@ -74,8 +75,7 @@ def print_instructions(new_version: str) -> None:
 
 def adjust_version_py(version: str) -> None:
     """Adjust the __version__ string."""
-    with open(VERSION_FILE_PATH, "w") as fp:
-        fp.write(f'__version__ = "{version}"\n')
+    Path(VERSION_FILE_PATH).write_text(f'__version__ = "{version}"\n', encoding="utf-8")
 
 
 def get_version_interactive(new_version: str, changes: str) -> str:
@@ -113,10 +113,10 @@ def write_commit_msg_file(new_version: str, commit_changes: str) -> None:
 
         git commit -eF RELEASE_COMMIT_MSG.md && git push
     """
-    with open("RELEASE_COMMIT_MSG.md", "w") as fp:
-        fp.write(f"REL: {new_version}\n\n")
-        fp.write("## What's new\n")
-        fp.write(commit_changes)
+    Path("RELEASE_COMMIT_MSG.md").write_text(
+        f"REL: {new_version}\n\n## What's new\n{commit_changes}",
+        encoding="utf-8",
+    )
 
 
 def write_release_msg_file(
@@ -129,10 +129,10 @@ def write_release_msg_file(
 
         git tag -eF RELEASE_TAG_MSG.md && git push
     """
-    with open("RELEASE_TAG_MSG.md", "w") as fp:
-        fp.write(f"Version {new_version}, {today:%Y-%m-%d}\n\n")
-        fp.write("## What's new\n")
-        fp.write(commit_changes)
+    Path("RELEASE_TAG_MSG.md").write_text(
+        f"Version {new_version}, {today:%Y-%m-%d}\n\n## What's new\n{commit_changes}",
+        encoding="utf-8",
+    )
 
 
 def strip_header(md: str) -> str:
@@ -194,8 +194,7 @@ def get_changelog(changelog_path: str) -> str:
         Data of the CHANGELOG
 
     """
-    with open(changelog_path, encoding="utf-8") as fh:
-        return fh.read()
+    return Path(changelog_path).read_text(encoding="utf-8")
 
 
 def write_changelog(new_changelog: str, changelog_path: str) -> None:
@@ -207,8 +206,7 @@ def write_changelog(new_changelog: str, changelog_path: str) -> None:
         changelog_path: Path where the CHANGELOG file is
 
     """
-    with open(changelog_path, "w", encoding="utf-8") as fh:
-        fh.write(new_changelog)
+    Path(changelog_path).write_text(new_changelog, encoding="utf-8")
 
 
 def get_formatted_changes(git_tag: str) -> tuple[str, str]:

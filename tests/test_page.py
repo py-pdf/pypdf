@@ -8,7 +8,6 @@ import sys
 from collections.abc import Callable
 from copy import deepcopy
 from io import BytesIO
-from pathlib import Path
 from random import shuffle
 from typing import Any, cast
 from unittest import mock
@@ -43,11 +42,9 @@ GHOSTSCRIPT_BINARY = shutil.which("gs")
 
 def get_all_sample_files():
     meta_file = SAMPLE_ROOT / "files.json"
-    if not Path(meta_file).is_file():
+    if not meta_file.is_file():
         return {"data": []}
-    with open(meta_file) as fp:
-        data = fp.read()
-    return json.loads(data)
+    return json.loads(meta_file.read_text())
 
 
 all_files_meta = get_all_sample_files()
@@ -1046,8 +1043,7 @@ def test_annotation_setter(pdf_file_path):
     arr.append(ind_obj)
 
     # Assert manually
-    with open(pdf_file_path, "wb") as fp:
-        writer.write(fp)
+    writer.write(pdf_file_path)
 
 
 @pytest.mark.enable_socket
