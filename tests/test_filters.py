@@ -1359,7 +1359,13 @@ def test_decode_stream_data__filter_abbreviation_in_file(caplog):
         reader.pages[0].extract_text()
 
 
-@pytest.mark.parametrize("filter_entry", [ArrayObject(), DictionaryObject()])
+@pytest.mark.parametrize(
+    "filter_entry",
+    [
+        pytest.param(ArrayObject(), id="array"),
+        pytest.param(DictionaryObject(), id="dictionary"),
+    ]
+)
 def test_decode_stream_data__filter_abbreviation_in_file__malformed_entry(filter_entry):
     """A filter entry that is not a name still gives the unsupported filter error."""
     stream = EncodedStreamObject()
