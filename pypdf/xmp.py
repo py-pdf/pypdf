@@ -333,8 +333,7 @@ class XmpInformation(PdfObject):
         retval: list[str] = []
         for element in self.get_element("", namespace, name):
             if element.nodeType == element.ATTRIBUTE_NODE:
-                if element.nodeValue is not None:
-                    retval.append(element.nodeValue)
+                retval.append(element.nodeValue)
             elif (bags := _generic_get(element, self, list_type="Bag")) is not None:
                 retval.extend(bags)
             else:
@@ -358,8 +357,7 @@ class XmpInformation(PdfObject):
         retval: list[Any] = []
         for element in self.get_element("", namespace, name):
             if element.nodeType == element.ATTRIBUTE_NODE:
-                if element.nodeValue is not None:
-                    retval.append(converter(element.nodeValue))
+                retval.append(converter(element.nodeValue))
             elif (seqs := _generic_get(element, self, list_type="Seq", converter=converter)) is not None:
                 retval.extend(seqs)
             elif (bags := _generic_get(element, self, list_type="Bag")) is not None:
@@ -387,17 +385,16 @@ class XmpInformation(PdfObject):
         retval: dict[Any, Any] = {}
         for element in self.get_element("", namespace, name):
             if element.nodeType == element.ATTRIBUTE_NODE:
-                if element.nodeValue is not None:
-                    retval["x-default"] = element.nodeValue
-                continue
-            alts = element.getElementsByTagNameNS(RDF_NAMESPACE, "Alt")
-            if len(alts):
-                for alt in alts:
-                    for item in alt.getElementsByTagNameNS(RDF_NAMESPACE, "li"):
-                        value = self._get_text(item)
-                        retval[item.getAttribute("xml:lang")] = value
+                retval["x-default"] = element.nodeValue
             else:
-                retval["x-default"] = self._get_text(element)
+                alts = element.getElementsByTagNameNS(RDF_NAMESPACE, "Alt")
+                if len(alts):
+                    for alt in alts:
+                        for item in alt.getElementsByTagNameNS(RDF_NAMESPACE, "li"):
+                            value = self._get_text(item)
+                            retval[item.getAttribute("xml:lang")] = value
+                else:
+                    retval["x-default"] = self._get_text(element)
 
         ns_cache[name] = retval
         return retval
