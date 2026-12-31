@@ -294,7 +294,11 @@ def index2label(reader: PdfCommonDocProtocol, index: int) -> str:
                     )
                     continue
                 limits = kid.get("/Limits", NullObject()).get_object()
-                if not isinstance(limits, list) or len(limits) < 2:
+                if (
+                    not isinstance(limits, list)
+                    or len(limits) < 2
+                    or not all(isinstance(limit, (int, float)) for limit in limits[:2])
+                ):
                     # Skip kids whose /Limits range is missing or malformed.
                     logger_warning(
                         "Ignoring kid with missing or malformed /Limits in /PageLabels.",
