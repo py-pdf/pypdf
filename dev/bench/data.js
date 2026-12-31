@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798708068437,
+  "lastUpdate": 1798709392063,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -141245,6 +141245,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.005362044369308884",
             "extra": "mean: 427.73415859999204 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "48965172+Niass@users.noreply.github.com",
+            "name": "Ibrahima Niass",
+            "username": "Niass"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "d203d848c338aecf70806b852a69a1d2096dc7e1",
+          "message": "ROB: Map filter abbreviations of streams read in non-strict mode (#4622)\n\n* ROB: Map filter abbreviations of streams read in non-strict mode\n\nCloses #4371.\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>\n\n* TST: Cover filter arrays and indirect /Filter with abbreviations\n\n* ROB: Use the full filter names when extracting images with abbreviations\n\nImage extraction read the raw /Filter entry, so an image XObject with /DCT\nor /Fl decoded its data but was converted with the wrong handler.\n\nCo-authored-by: Claude <noreply@anthropic.com>\n\n* ROB: Map filter abbreviations inside decode_stream_data\n\nDrop the shallow stream copy: decode_stream_data maps the abbreviation\nitself when the stream was read in non-strict mode.\n\n* ROB: Keep the unsupported filter error for filter entries that are not names\n\n* MAINT: Declare the filter abbreviations once and expand them with one helper\n\n* TST: Use existing PDF files for the filter abbreviation tests\n\nRead issue10175.pdf from pdf.js and two files of resources/ instead of\nbuilding PDF files in the tests, and drop the tests of internal details.\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>\n\n* TST: Pin the pdf.js test file to a fixed revision\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>\n\n* add docstring\n\n* use parameter ids\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>\nCo-authored-by: Stefan <96178532+stefan6419846@users.noreply.github.com>",
+          "timestamp": "2026-12-31T10:27:35+01:00",
+          "tree_id": "0e5ee54b5a54eab1196674adb55fd68a4b5d71ee",
+          "url": "https://github.com/py-pdf/pypdf/commit/d203d848c338aecf70806b852a69a1d2096dc7e1"
+        },
+        "date": 1798709370243,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 10.672355022406965,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00790249780728401",
+            "extra": "mean: 93.70003133333427 msec\nrounds: 9"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 27.654064767623098,
+            "unit": "iter/sec",
+            "range": "stddev: 0.011246096559020619",
+            "extra": "mean: 36.16104932142861 msec\nrounds: 28"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.4949260716133004,
+            "unit": "iter/sec",
+            "range": "stddev: 0.013209565593172564",
+            "extra": "mean: 2.0205037829999952 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 26.92734111704505,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0015131427078959752",
+            "extra": "mean: 37.13697522727182 msec\nrounds: 22"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.16362784138370048,
+            "unit": "iter/sec",
+            "range": "stddev: 0.014400501085397404",
+            "extra": "mean: 6.1114293969999975 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.7342192146381372,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001134949220420679",
+            "extra": "mean: 576.6283705999996 msec\nrounds: 5"
           }
         ]
       }
