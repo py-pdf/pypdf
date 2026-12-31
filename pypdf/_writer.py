@@ -3067,6 +3067,7 @@ class PdfWriter(PdfDocCommon):
             )
 
         srcpages: dict[tuple[int, int], PageObject] = {}
+        merged_pages: list[PageObject] = []
         for page in pages:
             if isinstance(page, PageObject):
                 pg = page
@@ -3089,6 +3090,7 @@ class PdfWriter(PdfDocCommon):
                 )
                 position += 1
             srcpages[source_key].original_page = pg
+            merged_pages.append(srcpages[source_key])
 
         reader._named_destinations = (
             reader.named_destinations
@@ -3130,6 +3132,7 @@ class PdfWriter(PdfDocCommon):
                 outline, outline_item_typ, None
             )  # TODO: use before parameter
 
+        repeated_clones: dict[IndirectObject, list[int]] = {}
         if "/Annots" not in excluded_fields:
             parent_fields: dict[tuple[int, int], DictionaryObject] = {}
             for pag in srcpages.values():
@@ -3143,7 +3146,8 @@ class PdfWriter(PdfDocCommon):
                 if len(lst) > 0:
                     pag[NameObject("/Annots")] = lst
                 self.clean_page(pag)
-            self._set_cloned_kids(parent_fields, reader)
+            repeated_clones = self._insert_repeated_annotations(merged_pages, srcpages, reader, parent_fields)
+            self._set_cloned_kids(parent_fields, reader, repeated_clones)
 
         acro_form = _ro.get("/AcroForm")
         if acro_form is not None:
@@ -3173,18 +3177,17 @@ class PdfWriter(PdfDocCommon):
                     fields=fields,
                 )
                 fields = ArrayObject()
-            trslat = self._id_translated[id(reader)]
             known = {
                 x.idnum for x in arr if isinstance(x, IndirectObject) and x.generation == 0 and x.pdf is self
             }
             for f in fields:
-                # trslat only knows the fields which have been copied through the pages
                 if not isinstance(f, IndirectObject):
                     continue
-                field_key = (f.idnum, f.generation)
-                if field_key in trslat and trslat[field_key] not in known:
-                    known.add(trslat[field_key])
-                    arr.append(IndirectObject(trslat[field_key], 0, self))
+                # Only the fields which have been copied through the pages have clones.
+                for clone in self._get_clones(f, repeated_clones):
+                    if clone.idnum not in known:
+                        known.add(clone.idnum)
+                        arr.append(clone)
             cast(DictionaryObject, self._root_object["/AcroForm"])[
                 NameObject("/Fields")
             ] = arr
@@ -3480,6 +3483,85 @@ class PdfWriter(PdfDocCommon):
                         outlist.append(self._add_object(anc))
         return outlist
 
+    def _insert_repeated_annotations(
+        self,
+        merged_pages: list[PageObject],
+        pages: dict[tuple[int, int], PageObject],
+        reader: PdfReader,
+        parent_fields: dict[tuple[int, int], DictionaryObject],
+    ) -> dict[IndirectObject, list[int]]:
+        """
+        Insert the annotations into the copies of repeated pages which are not part of ``pages``.
+
+        Cloning an object again returns the existing clone. As every copy needs its own
+        annotations, the existing clones are hidden while cloning them.
+
+        Returns:
+            The object numbers of the additional clones for each source annotation.
+
+        """
+        repeated_clones: dict[IndirectObject, list[int]] = {}
+        for page in merged_pages:
+            source = cast(IndirectObject, page.original_page.indirect_reference)
+            if pages[(source.idnum, source.generation)] is page:
+                continue
+            annotations = page.original_page.get("/Annots", NullObject()).get_object()
+            if not isinstance(annotations, ArrayObject):
+                continue
+            translated = self._id_translated.get(id(source.pdf), {})
+            keys: dict[IndirectObject, tuple[int, int]] = {}
+            for annotation in annotations:
+                if isinstance(annotation, IndirectObject):
+                    keys[annotation] = (annotation.idnum, annotation.generation)
+                annotation_object = annotation.get_object()
+                if isinstance(annotation_object, DictionaryObject):
+                    # Filling a form field replaces its appearance stream in place.
+                    for reference in self._get_appearance_references(annotation_object):
+                        keys[reference] = (reference.idnum, reference.generation)
+            existing = [(key, translated.pop(key)) for key in keys.values() if key in translated]
+            clones = self._insert_filtered_annotations(
+                annots=annotations, page=page, pages=pages, reader=reader, parent_fields=parent_fields
+            )
+            for clone in clones:
+                cloned_annotation = cast(DictionaryObject, clone.get_object())
+                if "/P" in cloned_annotation:
+                    cloned_annotation[NameObject("/P")] = cast(IndirectObject, page.indirect_reference)
+            for source_annotation, key in keys.items():
+                if key in translated:
+                    repeated_clones.setdefault(source_annotation, []).append(translated[key])
+            translated.update(existing)
+            if clones:
+                page[NameObject("/Annots")] = clones
+            self.clean_page(page)
+        return repeated_clones
+
+    @staticmethod
+    def _get_appearance_references(annotation: DictionaryObject) -> set[IndirectObject]:
+        references: set[IndirectObject] = set()
+        pending: list[PdfObject] = [annotation.raw_get("/AP")] if "/AP" in annotation else []
+        while pending:
+            value = pending.pop()
+            if isinstance(value, IndirectObject):
+                if value in references:
+                    continue
+                references.add(value)
+                value = value.get_object() or NullObject()
+            if isinstance(value, DictionaryObject) and not isinstance(value, StreamObject):
+                pending.extend(value.values())
+        return references
+
+    def _get_clones(
+        self, source: IndirectObject, repeated_clones: dict[IndirectObject, list[int]]
+    ) -> list[IndirectObject]:
+        translated = self._id_translated.get(id(source.pdf), {})
+        key = (source.idnum, source.generation)
+        if key not in translated:
+            return []
+        return [
+            IndirectObject(idnum, 0, self)
+            for idnum in (translated[key], *repeated_clones.get(source, ()))
+        ]
+
     def _clone_widget_annotation(
         self,
         annotation: DictionaryObject,
@@ -3516,18 +3598,23 @@ class PdfWriter(PdfDocCommon):
         self,
         parent_fields: dict[tuple[int, int], DictionaryObject],
         reader: PdfReader,
+        repeated_clones: dict[IndirectObject, list[int]],
     ) -> None:
         """Set the ``/Kids`` of the cloned parent fields to the cloned kids, in their original order."""
         translated = self._id_translated.get(id(reader), {})
         for parent_key, source_parent in parent_fields.items():
             kids = source_parent.get("/Kids", ArrayObject())
             parent = cast(DictionaryObject, self.get_object(translated[parent_key]))
-            parent[NameObject("/Kids")] = ArrayObject(
-                IndirectObject(translated[(kid.idnum, kid.generation)], 0, self)
+            clones = [
+                clone
                 for kid in cast(ArrayObject, kids)
                 if isinstance(kid, IndirectObject)
-                and (kid.idnum, kid.generation) in translated
-            )
+                for clone in self._get_clones(kid, repeated_clones)
+            ]
+            # A previous merge might have set further clones of a repeated page.
+            known = set(clones)
+            clones.extend(kid for kid in parent.get("/Kids", ()) if kid not in known)
+            parent[NameObject("/Kids")] = ArrayObject(clones)
 
     def _get_filtered_outline(
         self,
