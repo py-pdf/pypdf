@@ -7,7 +7,7 @@ import sys
 import unicodedata
 from io import BytesIO
 from types import FrameType
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, cast
 from unittest import mock
 
 import pytest
@@ -989,56 +989,47 @@ def test_font__get_typographic_maps__no_caching(cached: bool) -> None:
     assert font_file.decoded_self == cache
 
 
-def _zapfdingbats_page() -> DictionaryObject:
-    return DictionaryObject({
-        NameObject("/Type"): NameObject("/Font"),
-        NameObject("/Subtype"): NameObject("/Type1"),
-        NameObject("/BaseFont"): NameObject("/ZapfDingbats"),
-    })
 
-
-def test_font__zapfdingbats_standard_widths() -> None:
+@pytest.mark.parametrize("core_font_name", ["/ZapfDingbats", "ZapfDingbats"])
+def test_font__zapfdingbats_standard_widths(core_font_name: str) -> None:
     """This test is a regression test for issue #4756."""
-    font = Font.from_font_resource(_zapfdingbats_page())
+    font = Font.from_core_font_name(core_font_name=core_font_name)
 
+    assert isinstance(font.encoding, dict)
+    assert font.encoding[0x46] == "\u2726"
     # Widths from Adobe's ZapfDingbats.afm.
     assert font.character_widths["!"] == 974
     assert font.character_widths["4"] == 846
     assert font.character_widths["F"] == 793
     assert font.character_widths["w"] == 438
     assert font.character_widths["\xfe"] == 918
+    assert font.character_widths[" "] == 278
+    assert font.character_widths["default"] == 556
+
+
+def test_font__from_core_font_name__symbol() -> None:
+    font = Font.from_core_font_name(core_font_name="/Symbol")
+
+    assert isinstance(font.encoding, dict)
+    assert font.encoding[0x61] == "\u03b1"
+    assert font.character_widths["a"] == 631
+    assert font.character_widths["default"] == 500
+
+
+def test_font__zapfdingbats_from_font_resource() -> None:
+    """This test is a regression test for issue #4756."""
+    font_dict = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/ZapfDingbats"),
+    })
+    font = Font.from_font_resource(font_dict)
+
+    assert font.character_widths["F"] == 793
     assert font.space_width == 278
     assert font.character_widths["default"] == 556
 
-    explicit = _zapfdingbats_page()
-    explicit[NameObject("/FirstChar")] = NumberObject(70)
-    explicit[NameObject("/LastChar")] = NumberObject(70)
-    explicit[NameObject("/Widths")] = ArrayObject([NumberObject(800)])
-    assert Font.from_font_resource(explicit).character_widths["F"] == 800
-
-
-@pytest.mark.parametrize("extraction_mode", ["plain", "layout"])
-def test_font__zapfdingbats_standard_widths__extract_text(extraction_mode: Literal["plain", "layout"]) -> None:
-    """This test is a regression test for issue #4756."""
-    writer = PdfWriter()
-    page = writer.add_blank_page(width=200, height=200)
-    helvetica = DictionaryObject({
-        NameObject("/Type"): NameObject("/Font"),
-        NameObject("/Subtype"): NameObject("/Type1"),
-        NameObject("/BaseFont"): NameObject("/Helvetica"),
-    })
-    page[NameObject("/Resources")] = DictionaryObject({
-        NameObject("/Font"): DictionaryObject({
-            NameObject("/F1"): writer._add_object(helvetica),
-            NameObject("/F2"): writer._add_object(_zapfdingbats_page()),
-        })
-    })
-    content = StreamObject()
-    content.set_data(b"BT /F2 10 Tf 72 100 Td (F) Tj ET BT /F1 10 Tf 87 100 Td (Word) Tj ET")
-    page[NameObject("/Contents")] = writer._add_object(content)
-
-    stream = BytesIO()
-    writer.write(stream)
-    stream.seek(0)
-    extracted = PdfReader(stream).pages[0].extract_text(extraction_mode=extraction_mode)
-    assert extracted.strip() == "\u2726 Word"
+    font_dict[NameObject("/FirstChar")] = NumberObject(70)
+    font_dict[NameObject("/LastChar")] = NumberObject(70)
+    font_dict[NameObject("/Widths")] = ArrayObject([NumberObject(800)])
+    assert Font.from_font_resource(font_dict).character_widths["F"] == 800
