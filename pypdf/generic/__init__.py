@@ -60,6 +60,7 @@ from ._fit import Fit
 from ._link import DirectReferenceLink, NamedReferenceLink, ReferenceLink, extract_links
 from ._outline import OutlineItem
 from ._rectangle import RectangleObject
+from ._structure import StructElement, StructTree
 from ._utils import (
     StreamParsingBudget,
     create_string_object,
@@ -100,6 +101,8 @@ __all__ = [
     "ReferenceLink",
     "StreamObject",
     "StreamParsingBudget",
+    "StructElement",
+    "StructTree",
     "TextStringObject",
     "TreeObject",
     "ViewerPreferences",
