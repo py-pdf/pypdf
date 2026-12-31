@@ -49,7 +49,11 @@ class NamedReferenceLink:
 
     def find_referenced_page(self) -> IndirectObject | None:
         destination = self._source_pdf.named_destinations.get(str(self._reference))
-        return destination.page if destination else None
+        if not destination:
+            return None
+        page = destination.page
+        # A page number or null can never be one of the pages merged into the writer.
+        return page if isinstance(page, IndirectObject) else None
 
     def patch_reference(
         self,
@@ -111,11 +115,13 @@ def extract_links(new_page: "PageObject", old_page: "PageObject") -> list[tuple[
     if is_null_or_none(old_annotations):
         old_annotations = ArrayObject()
     if not isinstance(new_annotations, ArrayObject) or not isinstance(old_annotations, ArrayObject):
+        malformed = new_annotations if isinstance(old_annotations, ArrayObject) else old_annotations
+        page_index = old_page.page_number
         logger_warning(
-            "Expected annotation arrays: %(old_annotations)s %(new_annotations)s. Ignoring annotations.",
+            "Ignoring the links on %(page)s: its /Annots is a %(annotations_type)s, not an array.",
             source=__name__,
-            old_annotations=old_annotations,
-            new_annotations=new_annotations,
+            page="a page" if page_index is None else f"the page with index {page_index}",
+            annotations_type=type(malformed).__name__,
         )
         return []
     new_links = [
@@ -137,7 +143,7 @@ def extract_links(new_page: "PageObject", old_page: "PageObject") -> list[tuple[
             new_count=len(new_links),
         )
 
-    return list(zip(new_links, old_links))
+    return list(zip(new_links, old_links, strict=False))
 
 
 def _build_link(indirect_object: IndirectObject, page: "PageObject") -> ReferenceLink | None:

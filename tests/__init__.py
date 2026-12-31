@@ -54,6 +54,8 @@ def _get_data_from_url(url: str) -> bytes:
             with urllib.request.urlopen(request, timeout=_DOWNLOAD_TIMEOUT) as response:  # noqa: S310
                 return response.read()
         except HTTPError as error:
+            # Left open, its body is garbage-collected during a later test, which then fails on the ResourceWarning.
+            error.close()
             if error.code in _PERMANENT_HTTP_STATUS_CODES or attempt == _DOWNLOAD_ATTEMPTS:
                 raise
             reason = f"HTTP {error.code}"
@@ -231,7 +233,11 @@ class PILContext:
 
 def get_subprocess_environment() -> dict[str, str]:
     environment = os.environ.copy()
-    environment["COVERAGE_PROCESS_START"] = "pyproject.toml"
+    # Measuring the coverage of a subprocess adds more than a second to its runtime,
+    # thus only do so if the coverage of the tests themselves is measured.
+    coverage = sys.modules.get("coverage")
+    if coverage is not None and coverage.Coverage.current() is not None:
+        environment["COVERAGE_PROCESS_START"] = "pyproject.toml"
 
     if "PYTHONPATH" in environment:
         environment["PYTHONPATH"] = "." + os.pathsep + environment["PYTHONPATH"]

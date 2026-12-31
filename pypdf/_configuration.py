@@ -72,6 +72,8 @@ class Configuration:
     The maximum allowed number of uncompressed bytes during decompression when using the ``/BrotliDecode`` filter
     (Brotli compression).
     """
+    ascii85_maximum_output_length: int = 75_000_000
+    """The maximum allowed number of decoded bytes when using the ``/ASCII85Decode`` filter."""
 
     flate_maximum_columns: int = 250_000
     """The maximum allowed number of columns when using the ``/FlateDecode`` filter."""
@@ -95,6 +97,8 @@ class Configuration:
     """The maximum allowed actual decompressed stream length in bytes for XMP data."""
     xmp_maximum_element_count: int = 100_000
     """The maximum allowed number of elements for XMP data."""
+    xmp_maximum_nesting_depth: int = 100
+    """The maximum allowed nesting depth for XMP XML elements."""
 
     outline_maximum_entries: int = 100_000
     """The maximum allowed number of outline entries."""
@@ -116,8 +120,30 @@ class Configuration:
     form_fields_maximum_depth: int = 100
     """The maximum allowed depth for form fields."""
 
+    named_destinations_maximum_entries: int = 100_000
+    """The maximum allowed number of named destination name tree nodes."""
+    named_destinations_maximum_depth: int = 100
+    """The maximum allowed depth for a named destination name tree."""
+
+    annotations_maximum_per_page: int = 100_000
+    """
+    The maximum allowed number of annotations processed per page when merging
+    or appending pages.
+    """
+
+    articles_maximum_entries: int = 10_000
+    """The maximum allowed number of articles per call."""
+
+    embedded_files_maximum_count: int = 1000
+    """The maximum allowed number of embedded files."""
+    embedded_files_maximum_output_length: int = 250_000_000
+    """The maximum allowed number of aggregated content bytes for the dictionary-based attachment API."""
+
     xform_maximum_invocations_per_extraction: int = 5_000
     """The maximum allowed number of ``/XObject`` forms per page during text extraction."""
+
+    xfa_decoding_work_maximum_length: int = 300_000_000
+    """The maximum allowed accumulated decoding work in bytes for the XFA form."""
 
     jbig2dec_binary: str | None = dataclasses.field(default_factory=_determine_jbig2dec_binary)
     """

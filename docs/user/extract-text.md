@@ -58,52 +58,25 @@ written down from top
 written down from top
 (L) This is box text on left written vertically to starboard
 
- (B)
-
-This is box text at bottom
- from bottom upwritten
-
-
-
+(T) This is box text at top
+written down from top
 
 (T) This is box text at top
 written down from top
- (B)
-This is box text at bottom
- from bottom upwritten
-(T) This is box text at top
-written down from top
- (B)
-
-This is box text at bottom
- from bottom upwritten
-
-
-
 
 (T) This is box text at top
 written down from top
- (B)
 
-This is box text at bottom
- from bottom upwritten
-
-(L) This is box textwritten vertically to starboard
-
-
- on righy
-
-
-on left
-
- ) This is box text
+(T) This is box text at top
+written down from top
 written vertically to port (R
-
-
-
-
-(T) This is box text at top
-written down from top
+) This is box text
+on left
+on righy
+(L) This is box text written vertically to starboard
+from bottom up written
+This is box text at bottom
+(B)
 
 ```
 
@@ -288,7 +261,7 @@ print("".join(parts))
 ```{testoutput}
 :options: +NORMALIZE_WHITESPACE
 
-x² = 9 means x∈{ 3,−3}.
+x² = 9 means x ∈{3, −3}.
 ```
 
 Subscripts work the same way with the opposite vertical direction and the Unicode subscript characters.
