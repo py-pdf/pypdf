@@ -738,31 +738,26 @@ class PageObject(DictionaryObject):
         # Traverse iteratively in DFS pre-order so deeply nested form XObjects
         # cannot hit RecursionError and shared /Resources or /XObject dicts are
         # scanned only once.
-        stack: list[tuple[PdfObject, list[str], bool]] = [(root_obj, root_ancest, False)]
+        stack: list[tuple[DictionaryObject, list[str], bool]] = [(root_obj, root_ancest, False)]
 
         while stack:
             cur_obj, cur_ancest, is_child_entry = stack.pop()
-            if is_child_entry:
-                if not isinstance(cur_obj, StreamObject):
-                    continue
-                if cur_obj.get(ImageAttributes.SUBTYPE, "") == "/Image":
-                    lst.append(cur_ancest[0] if len(cur_ancest) == 1 else cur_ancest)
-                    continue
+            if is_child_entry and cur_obj.get(ImageAttributes.SUBTYPE, "") == "/Image":
+                lst.append(cur_ancest[0] if len(cur_ancest) == 1 else cur_ancest)
+                continue
 
             obj_ref = getattr(cur_obj, "indirect_reference", None)
             obj_key: Any = obj_ref if obj_ref is not None else id(cur_obj)
             if obj_key in seen_objects:
                 continue
             seen_objects.add(obj_key)
-            if not isinstance(cur_obj, DictionaryObject):
-                continue
 
-            raw_resources: PdfObject = (
+            raw_resources = (
                 cur_obj.raw_get(PageAttributes.RESOURCES)
                 if PageAttributes.RESOURCES in cur_obj
                 else NullObject()
             )
-            resources = raw_resources.get_object() if raw_resources is not None else NullObject()
+            resources = raw_resources.get_object()
             if not isinstance(resources, DictionaryObject):
                 if not is_null_or_none(resources):
                     logger_warning(
@@ -775,7 +770,7 @@ class PageObject(DictionaryObject):
                 continue
 
             raw_x_object = resources.raw_get(Resources.XOBJECT)
-            x_object = raw_x_object.get_object() if raw_x_object is not None else NullObject()
+            x_object = raw_x_object.get_object()
             if not isinstance(x_object, DictionaryObject):
                 logger_warning(
                     "XObject resources are not a dictionary: %(x_object)s",
@@ -797,7 +792,7 @@ class PageObject(DictionaryObject):
             seen_xobjects.add(x_object_key)
 
             # Push in reverse order so popping visits entries in dictionary order.
-            children: list[tuple[PdfObject, list[str], bool]] = []
+            children: list[tuple[DictionaryObject, list[str], bool]] = []
             for o in x_object:
                 entry = x_object[o]
                 if not isinstance(entry, StreamObject):
