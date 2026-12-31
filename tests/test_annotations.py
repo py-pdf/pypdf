@@ -254,6 +254,16 @@ def test_polyline(pdf_file_path: Path) -> None:
         writer.write(fp)
 
 
+def test_decimal_accounted_poly() -> None:
+    point_list = [(21.4, 32.6), (53.2, 63.2), (64.2, 68.2)]
+    polygon = Polygon(point_list)
+    polyline = PolyLine(point_list)
+
+    assert polygon["/Vertices"] == [21.4, 32.6, 53.2, 63.2, 64.2, 68.2]
+
+    assert polyline["/Vertices"] == [21.4, 32.6, 53.2, 63.2, 64.2, 68.2]
+
+
 def test_line(pdf_file_path: Path) -> None:
     # Arrange
     pdf_path = RESOURCE_ROOT / "crazyones.pdf"
