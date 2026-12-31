@@ -858,18 +858,21 @@ class JBIG2Decode:
 
             environment = os.environ.copy()
             environment["LC_ALL"] = "C"
-            result = subprocess.run(  # noqa: S603
-                [
-                    configuration.jbig2dec_binary,
-                    "--embedded",
-                    "--format", "png",
-                    "--output", "-",
-                    "-M", str(configuration.jbig2_maximum_output_length),
-                    *paths
-                ],
-                capture_output=True,
-                env=environment,
-            )
+            try:
+                result = subprocess.run(  # noqa: S603
+                    [
+                        configuration.jbig2dec_binary,
+                        "--embedded",
+                        "--format", "png",
+                        "--output", "-",
+                        "-M", str(configuration.jbig2_maximum_output_length),
+                        *paths
+                    ],
+                    capture_output=True,
+                    env=environment,
+                )
+            except FileNotFoundError as exc:
+                raise DependencyError("jbig2dec binary is not available.") from exc
             if b"unrecognized option '--embedded'" in result.stderr or b"unrecognized option '-M'" in result.stderr:
                 raise DependencyError("jbig2dec>=0.19 is required.")
             if b"FATAL ERROR failed to allocate image data buffer" in result.stderr:
