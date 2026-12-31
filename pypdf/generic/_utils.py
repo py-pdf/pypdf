@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Union
 
 from .._codecs import _pdfdoc_encoding
-from .._utils import WHITESPACES_AS_BYTES, StreamType, logger_warning
+from .._utils import WHITESPACES_AS_BYTES, StreamType
 from ..errors import STREAM_TRUNCATED_PREMATURELY, PdfStreamError
 from ._base import ByteStringObject, TextStringObject
 
@@ -57,20 +57,8 @@ __ESCAPE_DICT__ = {
     b"f": ord(b"\f"),
     b"(": ord(b"("),
     b")": ord(b")"),
-    b"/": ord(b"/"),
     b"\\": ord(b"\\"),
-    b" ": ord(b" "),
-    b"%": ord(b"%"),
-    b"<": ord(b"<"),
-    b">": ord(b">"),
-    b"[": ord(b"["),
-    b"]": ord(b"]"),
-    b"#": ord(b"#"),
-    b"_": ord(b"_"),
-    b"&": ord(b"&"),
-    b"$": ord(b"$"),
 }
-__BACKSLASH_CODE__ = 92
 
 
 def read_string_from_stream(
@@ -92,6 +80,8 @@ def read_string_from_stream(
                 break
         elif tok == b"\\":
             tok = stream.read(1)
+            if not tok:
+                raise PdfStreamError(STREAM_TRUNCATED_PREMATURELY)
             try:
                 txt.append(__ESCAPE_DICT__[tok])
                 continue
@@ -102,7 +92,6 @@ def read_string_from_stream(
                     # Three octal digits shall be used, with leading zeros
                     # as needed, if the next character of the string is also
                     # a digit." (PDF reference 7.3.4.2, p 16)
-                    sav = stream.tell() - 1
                     for _ in range(2):
                         ntok = stream.read(1)
                         if b"0" <= ntok <= b"7":
@@ -110,14 +99,12 @@ def read_string_from_stream(
                         else:
                             stream.seek(-1, 1)  # ntok has to be analyzed
                             break
-                    i = int(tok, base=8)
-                    if i > 255:
-                        txt.append(__BACKSLASH_CODE__)
-                        stream.seek(sav)
-                    else:
-                        txt.append(i)
+                    # Ignore the high-order overflow, as quoted above:
+                    # \400 is a NUL byte and \777 is 0xFF, not the
+                    # literal characters "\400" / "\777".
+                    txt.append(int(tok, base=8) & 0xFF)
                     continue
-                if tok in b"\n\r":
+                if tok in (b"\n", b"\r"):
                     # This case is hit when a backslash followed by a line
                     # break occurs. If it's a multi-char EOL, consume the
                     # second character:
@@ -127,12 +114,10 @@ def read_string_from_stream(
                     # Then don't add anything to the actual string, since this
                     # line break was escaped:
                     continue
-                logger_warning(
-                    "Unexpected escaped string: %(token)s",
-                    source=__name__,
-                    token=tok.decode("utf-8", "ignore"),
-                )
-                txt.append(__BACKSLASH_CODE__)
+                # "If the character following the backslash is not one of
+                # those shown in the table, the backslash shall be
+                # ignored." (PDF reference 7.3.4.2) Fall through and
+                # append the character itself, without the backslash.
         txt.append(ord(tok))
     return create_string_object(bytes(txt), forced_encoding)
 
