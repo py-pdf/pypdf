@@ -1415,6 +1415,188 @@ def test_images__inline_image_names_are_not_compared_one_by_one():
     assert comparisons_while_listing < 200
 
 
+@pytest.mark.timeout(5)
+def test_images__shared_resources_across_form_xobjects():
+    """Form XObjects sharing one indirect /Resources dict are traversed without exponential blowup."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=72, height=72)
+    x_objects = DictionaryObject({NameObject("/Im0"): _add_gray_image(writer, 0x42)})
+    resources_ref = writer._add_object(DictionaryObject({NameObject("/XObject"): x_objects}))
+    for i in range(200):
+        form = DecodedStreamObject()
+        form.set_data(b"")
+        form.update({
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Form"),
+            NameObject("/Resources"): resources_ref,
+        })
+        x_objects[NameObject(f"/Fm{i}")] = writer._add_object(form)
+    page[NameObject("/Resources")] = resources_ref
+    stream = BytesIO()
+    writer.write(stream)
+    stream.seek(0)
+
+    loaded_page = PdfReader(stream).pages[0]
+    assert loaded_page.images.keys() == ["/Im0"]
+    assert loaded_page.images[0].image.tobytes() == b"\x42"
+
+
+@pytest.mark.timeout(5)
+def test_images__shared_xobject_dict_across_form_xobjects():
+    """Distinct /Resources dicts sharing one indirect /XObject dict are scanned only once."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=72, height=72)
+    x_objects = DictionaryObject({NameObject("/Im0"): _add_gray_image(writer, 0x24)})
+    x_objects_ref = writer._add_object(x_objects)
+    for i in range(100):
+        form = DecodedStreamObject()
+        form.set_data(b"")
+        form.update({
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Form"),
+            NameObject("/Resources"): DictionaryObject({NameObject("/XObject"): x_objects_ref}),
+        })
+        x_objects[NameObject(f"/Fm{i}")] = writer._add_object(form)
+    page[NameObject("/Resources")] = DictionaryObject({NameObject("/XObject"): x_objects_ref})
+    stream = BytesIO()
+    writer.write(stream)
+    stream.seek(0)
+
+    loaded_page = PdfReader(stream).pages[0]
+    assert loaded_page.images.keys() == ["/Im0"]
+    assert loaded_page.images[0].image.tobytes() == b"\x24"
+
+
+@pytest.mark.timeout(5)
+def test_images__deeply_nested_form_xobjects():
+    """A chain of Form XObjects deeper than Python's recursion limit does not raise RecursionError."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=72, height=72)
+    child = _add_gray_image(writer, 0x7F)
+    child_name = NameObject("/Im0")
+    depth = 1200
+    for i in range(depth):
+        form_ref = _add_form(writer, b"", DictionaryObject({child_name: child}))
+        child = form_ref
+        child_name = NameObject(f"/Fm{i}")
+    page[NameObject("/Resources")] = DictionaryObject({NameObject("/XObject"): DictionaryObject({child_name: child})})
+    stream = BytesIO()
+    writer.write(stream)
+    stream.seek(0)
+
+    loaded_page = PdfReader(stream).pages[0]
+    assert len(loaded_page.images) == 1
+    assert loaded_page.images[0].image.tobytes() == b"\x7f"
+
+
+def test_images__direct_form_xobject():
+    """Images inside a direct (non-indirect) Form XObject are still discovered."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=72, height=72)
+    image_ref = _add_gray_image(writer, 0x42)
+    form = DecodedStreamObject()
+    form.set_data(b"q /Im0 Do Q")
+    form.update({
+        NameObject("/Type"): NameObject("/XObject"),
+        NameObject("/Subtype"): NameObject("/Form"),
+        NameObject("/Resources"): DictionaryObject({
+            NameObject("/XObject"): DictionaryObject({NameObject("/Im0"): image_ref})
+        }),
+    })
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/XObject"): DictionaryObject({NameObject("/Fm0"): form})
+    })
+    stream = BytesIO()
+    writer.write(stream)
+    stream.seek(0)
+
+    loaded_page = PdfReader(stream).pages[0]
+    assert loaded_page.images.keys() == [["/Fm0", "/Im0"]]
+    assert loaded_page.images[0].image.tobytes() == b"\x42"
+
+
+def test_images__form_xobject_with_invalid_xobject_dict_keeps_siblings(caplog):
+    """A form with a non-dict /XObject logs a warning and does not drop sibling images."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=72, height=72)
+    bad_form = DecodedStreamObject()
+    bad_form.set_data(b"")
+    bad_form.update({
+        NameObject("/Type"): NameObject("/XObject"),
+        NameObject("/Subtype"): NameObject("/Form"),
+        NameObject("/Resources"): DictionaryObject({NameObject("/XObject"): NumberObject(1)}),
+    })
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/XObject"): DictionaryObject({
+            NameObject("/Bad"): writer._add_object(bad_form),
+            NameObject("/Null"): NullObject(),
+            NameObject("/Im0"): _add_gray_image(writer, 0x33),
+        })
+    })
+    stream = BytesIO()
+    writer.write(stream)
+    stream.seek(0)
+
+    loaded_page = PdfReader(stream).pages[0]
+    assert loaded_page.images.keys() == ["/Im0"]
+    assert "XObject resources are not a dictionary: 1" in caplog.text
+
+
+@pytest.mark.timeout(5)
+def test_images__cyclic_form_xobjects():
+    """Cyclic Form XObjects with distinct /Resources dicts terminate cleanly."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=72, height=72)
+    fm0 = DecodedStreamObject()
+    fm0.set_data(b"")
+    fm0.update({NameObject("/Type"): NameObject("/XObject"), NameObject("/Subtype"): NameObject("/Form")})
+    fm0_ref = writer._add_object(fm0)
+
+    fm1 = DecodedStreamObject()
+    fm1.set_data(b"")
+    fm1.update({
+        NameObject("/Type"): NameObject("/XObject"),
+        NameObject("/Subtype"): NameObject("/Form"),
+        NameObject("/Resources"): DictionaryObject({
+            NameObject("/XObject"): DictionaryObject({NameObject("/Fm0"): fm0_ref})
+        }),
+    })
+    fm1_ref = writer._add_object(fm1)
+    fm0[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/XObject"): DictionaryObject({
+            NameObject("/Fm1"): fm1_ref,
+            NameObject("/Im0"): _add_gray_image(writer, 0x55),
+        })
+    })
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/XObject"): DictionaryObject({NameObject("/Fm0"): fm0_ref})
+    })
+    stream = BytesIO()
+    writer.write(stream)
+    stream.seek(0)
+
+    loaded_page = PdfReader(stream).pages[0]
+    assert loaded_page.images.keys() == [["/Fm0", "/Im0"]]
+    assert loaded_page.images[0].image.tobytes() == b"\x55"
+
+
+def test_images__get_ids_image_with_explicit_ancestor_and_call_stack():
+    """Calling _get_ids_image directly with ancest and call_stack returns prefixed IDs."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=72, height=72)
+    form_ref = _add_form(writer, b"", DictionaryObject({NameObject("/Im0"): _add_gray_image(writer, 0x11)}))
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/XObject"): DictionaryObject({NameObject("/Fm0"): form_ref})
+    })
+    stream = BytesIO()
+    writer.write(stream)
+    stream.seek(0)
+
+    loaded_page = PdfReader(stream).pages[0]
+    form_obj = loaded_page["/Resources"]["/XObject"]["/Fm0"]
+    assert loaded_page._get_ids_image(form_obj, ancest=["/Fm0"], call_stack=[]) == [["/Fm0", "/Im0"]]
+
+
 def test_image_file__stream__error_cases() -> None:
     image_file = ImageFile(_is_inline=True)
     with pytest.raises(ValueError, match=r"^Inline image data is missing\.$"):

@@ -728,63 +728,84 @@ class PageObject(DictionaryObject):
         ancest: list[str] | None = None,
         call_stack: list[Any] | None = None,
     ) -> list[str | list[str]]:
-        if call_stack is None:
-            call_stack = []
-        _i = getattr(obj, "indirect_reference", None)
-        if _i in call_stack:
-            return []
-        call_stack.append(_i)
         if self._content_stream_images is None:
             self._content_stream_images = self._parse_images_from_content_stream()
-        if obj is None:
-            obj = self
-        if ancest is None:
-            ancest = []
+        root_obj: DictionaryObject = self if obj is None else obj
+        root_ancest: list[str] = [] if ancest is None else ancest
+        seen_objects: set[Any] = set(call_stack) if call_stack is not None else set()
+        seen_xobjects: set[Any] = set()
         lst: list[str | list[str]] = []
-        resources = obj.get(PageAttributes.RESOURCES, NullObject()).get_object()
-        if not isinstance(resources, DictionaryObject):
-            if not is_null_or_none(resources):
-                logger_warning(
-                    "Resources are not a dictionary: %(resources)s",
-                    source=__name__,
-                    resources=resources,
-                )
-            resources = DictionaryObject()
-        if Resources.XOBJECT not in resources:
-            # Forms without XObject resources have no images inside them
-            if len(ancest) > 0:
-                return []
-            # for inline images, cache dict entries are not None
-            return [image_name for image_name, image_value in self._content_stream_images.items() if image_value]
+        # Traverse iteratively in DFS pre-order so deeply nested form XObjects
+        # cannot hit RecursionError and shared /Resources or /XObject dicts are
+        # scanned only once.
+        stack: list[tuple[DictionaryObject, list[str], bool]] = [(root_obj, root_ancest, False)]
 
-        x_object = resources[Resources.XOBJECT].get_object()
-        if not isinstance(x_object, DictionaryObject):
-            logger_warning(
-                "XObject resources are not a dictionary: %(x_object)s",
-                source=__name__,
-                x_object=x_object,
-            )
-            return []
-
-        # Iterate through all XObject resources
-        for o in x_object:
-            entry = x_object[o]
-            # Skip non-stream objects (only process StreamObject)
-            if not isinstance(entry, StreamObject):
+        while stack:
+            cur_obj, cur_ancest, is_child_entry = stack.pop()
+            if is_child_entry and cur_obj.get(ImageAttributes.SUBTYPE, "") == "/Image":
+                lst.append(cur_ancest[0] if len(cur_ancest) == 1 else cur_ancest)
                 continue
-            if entry.get(ImageAttributes.SUBTYPE, "") == "/Image":
-                # If it's an image, add it to lst for further processing
-                lst.append(o if len(ancest) == 0 else [*ancest, o])
+
+            obj_ref = getattr(cur_obj, "indirect_reference", None)
+            obj_key: Any = obj_ref if obj_ref is not None else id(cur_obj)
+            if obj_key in seen_objects:
+                continue
+            seen_objects.add(obj_key)
+
+            raw_resources = (
+                cur_obj.raw_get(PageAttributes.RESOURCES)
+                if PageAttributes.RESOURCES in cur_obj
+                else NullObject()
+            )
+            resources = raw_resources.get_object()
+            if not isinstance(resources, DictionaryObject):
+                if not is_null_or_none(resources):
+                    logger_warning(
+                        "Resources are not a dictionary: %(resources)s",
+                        source=__name__,
+                        resources=resources,
+                    )
+                continue
+            if Resources.XOBJECT not in resources:
+                continue
+
+            raw_x_object = resources.raw_get(Resources.XOBJECT)
+            x_object = raw_x_object.get_object()
+            if not isinstance(x_object, DictionaryObject):
+                logger_warning(
+                    "XObject resources are not a dictionary: %(x_object)s",
+                    source=__name__,
+                    x_object=x_object,
+                )
+                if len(cur_ancest) == 0:
+                    return []
+                continue
+
+            if isinstance(raw_x_object, IndirectObject):
+                x_object_key: Any = ("x", raw_x_object)
+            elif isinstance(raw_resources, IndirectObject):
+                x_object_key = ("r", raw_resources)
             else:
-                # If it's a form, recursively search for images inside it
-                # Forms may contain images that are Do-referenced in their content stream
-                lst.extend(self._get_ids_image(entry, [*ancest, o], call_stack))
+                x_object_key = ("id", id(x_object))
+            if x_object_key in seen_xobjects:
+                continue
+            seen_xobjects.add(x_object_key)
+
+            # Push in reverse order so popping visits entries in dictionary order.
+            children: list[tuple[DictionaryObject, list[str], bool]] = []
+            for o in x_object:
+                entry = x_object[o]
+                if not isinstance(entry, StreamObject):
+                    continue
+                children.append((entry, [*cur_ancest, o], True))
+            stack.extend(reversed(children))
+
+        if len(root_ancest) > 0:
+            return lst
 
         # Removes duplicates and preserves order
         deduplicated = lst.copy()
         # A set for the membership check below; a list makes it O(n) per image.
-        # lst can already hold inline image names: a form XObject with its own
-        # /XObject resources returns them from the recursive call.
         # The lists in lst are images inside forms. They are unhashable and
         # never equal an inline image name, so they are left out.
         seen = {name for name in lst if isinstance(name, str)}
@@ -803,53 +824,59 @@ class PageObject(DictionaryObject):
         image_id: str | list[str] | tuple[str],
         obj: DictionaryObject | None = None,
     ) -> ImageFile:
-        if obj is None:
-            obj = cast(DictionaryObject, self)
-        if isinstance(image_id, tuple):
-            image_id = list(image_id)
-        if isinstance(image_id, list) and len(image_id) == 1:
-            image_id = image_id[0]
-        xobjs: DictionaryObject | None = None
-        resources = obj.get(PageAttributes.RESOURCES, NullObject()).get_object()
-        if isinstance(resources, DictionaryObject) and Resources.XOBJECT in resources:
-            xobjs = cast(DictionaryObject, resources[Resources.XOBJECT])
-        elif not (image_id[0] == "~" and image_id[-1] == "~"):
-            raise KeyError(
-                f"Cannot access image object {image_id} without XObject resources"
-            )
-        if isinstance(image_id, str):
-            if image_id[0] == "~" and image_id[-1] == "~":
-                if self._content_stream_images is None:
-                    self._content_stream_images = self._parse_images_from_content_stream()
-                if image_id not in self._content_stream_images:
-                    raise KeyError(f"Image {image_id} not found")
-                image_file = self._content_stream_images[image_id]
-                assert image_file is not None
+        cur_obj: DictionaryObject = cast(DictionaryObject, self) if obj is None else obj
+        path: list[str] | None = list(image_id) if isinstance(image_id, (list, tuple)) else None
+        pos = 0
+        while True:
+            cur_id: str | list[str]
+            if path is None:
+                cur_id = cast(str, image_id)
+            elif len(path) - pos == 1:
+                cur_id = path[pos]
+            else:
+                cur_id = path[pos:]
+            xobjs: DictionaryObject | None = None
+            resources = cur_obj.get(PageAttributes.RESOURCES, NullObject()).get_object()
+            if isinstance(resources, DictionaryObject) and Resources.XOBJECT in resources:
+                xobjs = cast(DictionaryObject, resources[Resources.XOBJECT])
+            elif not (cur_id[0] == "~" and cur_id[-1] == "~"):
+                raise KeyError(
+                    f"Cannot access image object {cur_id} without XObject resources"
+                )
+            if isinstance(cur_id, str):
+                if cur_id[0] == "~" and cur_id[-1] == "~":
+                    if self._content_stream_images is None:
+                        self._content_stream_images = self._parse_images_from_content_stream()
+                    if cur_id not in self._content_stream_images:
+                        raise KeyError(f"Image {cur_id} not found")
+                    image_file = self._content_stream_images[cur_id]
+                    assert image_file is not None
+                    return image_file
+
+                # Do-referenced image name (non-inline string keys like /Im0)
+                assert xobjs is not None
+                if cur_id not in xobjs:
+                    raise KeyError(f"Image {cur_id} not found")
+                xobj = cast(DictionaryObject, xobjs[cur_id])
+                if xobj.get(ImageAttributes.SUBTYPE, "") != "/Image":
+                    raise KeyError(f"XObject {cur_id} is not an image")
+
+                # Check if displayed (in content stream)
+                is_displayed = self._content_stream_images is not None and cur_id in self._content_stream_images
+
+                image_file = ImageFile(
+                    _indirect_reference=xobj.indirect_reference,
+                    _is_inline=False,
+                    _is_displayed=is_displayed
+                )
+                image_file._name_stem = cur_id[1:]
                 return image_file
 
-            # Do-referenced image name (non-inline string keys like /Im0)
+            # in a subobject
             assert xobjs is not None
-            if image_id not in xobjs:
-                raise KeyError(f"Image {image_id} not found")
-            xobj = cast(DictionaryObject, xobjs[image_id])
-            if xobj.get(ImageAttributes.SUBTYPE, "") != "/Image":
-                raise KeyError(f"XObject {image_id} is not an image")
-
-            # Check if displayed (in content stream)
-            is_displayed = self._content_stream_images is not None and image_id in self._content_stream_images
-
-            image_file = ImageFile(
-                _indirect_reference=xobj.indirect_reference,
-                _is_inline=False,
-                _is_displayed=is_displayed
-            )
-            image_file._name_stem = image_id[1:]
-            return image_file
-
-        # in a subobject
-        assert xobjs is not None
-        ids = image_id[1:]
-        return self._get_image(ids, cast(DictionaryObject, xobjs[image_id[0]]))
+            assert path is not None
+            cur_obj = cast(DictionaryObject, xobjs[path[pos]])
+            pos += 1
 
     @property
     def images(self) -> VirtualListImages:
