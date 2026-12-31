@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798709488284,
+  "lastUpdate": 1798710615992,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -141311,6 +141311,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.001134949220420679",
             "extra": "mean: 576.6283705999996 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "81820343+phanindrasai27@users.noreply.github.com",
+            "name": "Looper",
+            "username": "phanindrasai27"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4fcd75e0010de3770d3f0b12f0eab0ea0e19e389",
+          "message": "ROB: Fall back to the endstream scan when /Length is not a number (#4653)\n\n* ROB: fall back to endstream scan when /Length is not a number\n\nAdd additional check for length type in PDF processing.\n\n* TST: cover a stream whose /Length is not a number\n\nAdd test for PDF stream with non-numeric length to ensure no TypeError is raised.\n\n* fix(generic): require an integer stream Length\n\nUpdated length check to ensure it is an integer instead of a numeric type, improving error handling for damaged PDFs.\n\n* test: cover float /Length values\n\nRefactor test to parameterize non-numeric stream length cases.\n\n* ROB: Report a non-integer /Length in strict mode too\n\nA missing /Length already raises in strict mode and only warns otherwise. A non-integer one is the same damage, so it now takes the same path, and the test uses resources/toy.pdf instead of a hand-built file.\n\n* TST: Use a raw string for the strict-mode match pattern\n\n* TST: normalise the toy.pdf fixture line endings before parsing\n\nThe fixture is plain ASCII, so a Windows checkout with core.autocrlf writes it\nwith CRLF endings and every offset in its xref table is then wrong: the strict\nreader reports a broken xref instead of reaching the non-integer /Length the test\nis about. Reading it back to LF restores the bytes the xref was built for.\n\nReproduced by converting the fixture to CRLF locally: broken xref before the\nchange, the expected PdfStreamError after it.\n\n* adapt to contribution guidelines\n\n---------\n\nCo-authored-by: Stefan <96178532+stefan6419846@users.noreply.github.com>\nCo-authored-by: Martin Thoma <info@martin-thoma.de>",
+          "timestamp": "2026-12-31T10:48:37+01:00",
+          "tree_id": "77091afbc013e2bdde9524178910c88991cd1133",
+          "url": "https://github.com/py-pdf/pypdf/commit/4fcd75e0010de3770d3f0b12f0eab0ea0e19e389"
+        },
+        "date": 1798710603875,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 13.686556609818245,
+            "unit": "iter/sec",
+            "range": "stddev: 0.014452023959675537",
+            "extra": "mean: 73.06439658333315 msec\nrounds: 12"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 31.95618230258276,
+            "unit": "iter/sec",
+            "range": "stddev: 0.009599191201079785",
+            "extra": "mean: 31.292849393939594 msec\nrounds: 33"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.6148707906056662,
+            "unit": "iter/sec",
+            "range": "stddev: 0.014158352145382523",
+            "extra": "mean: 1.6263579523999994 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 42.00362301200208,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0012939805973342783",
+            "extra": "mean: 23.807470124999952 msec\nrounds: 32"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.23878495132559124,
+            "unit": "iter/sec",
+            "range": "stddev: 0.028716708039819877",
+            "extra": "mean: 4.1878686008 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 2.775463673263215,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004515423294712835",
+            "extra": "mean: 360.30015800000115 msec\nrounds: 5"
           }
         ]
       }
