@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798713859948,
+  "lastUpdate": 1798714147122,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -198073,6 +198073,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.007662884483196255",
             "extra": "mean: 677.3881194000069 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "marktelschow@gmail.com",
+            "name": "tshow",
+            "username": "tshow"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "3d75d3a5dc53be1e665dcdd8de8d7f1ea5d886ef",
+          "message": "ROB: Raise DependencyError when the configured jbig2dec executable is missing (#4761)\n\n* BUG: Raise DependencyError when the configured jbig2dec executable is missing\n\nRefs #4760\n\nAssisted-by: OpenAI Codex (GPT-6)\n\n* Apply suggestion from @MartinThoma\n\nCo-authored-by: Martin Thoma <info@martin-thoma.de>\n\n* fix indentation\n\n---------\n\nCo-authored-by: tshow <6439829+tshow@users.noreply.github.com>\nCo-authored-by: Stefan <96178532+stefan6419846@users.noreply.github.com>\nCo-authored-by: Martin Thoma <info@martin-thoma.de>",
+          "timestamp": "2026-12-31T11:37:59+01:00",
+          "tree_id": "a790bed99e832b2cdc8f90b2e7c6e278e8d44765",
+          "url": "https://github.com/py-pdf/pypdf/commit/3d75d3a5dc53be1e665dcdd8de8d7f1ea5d886ef"
+        },
+        "date": 1798714128367,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 36.1926867153059,
+            "unit": "iter/sec",
+            "range": "stddev: 0.011686502824759583",
+            "extra": "mean: 27.62989130555758 msec\nrounds: 36"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 26.90575313219123,
+            "unit": "iter/sec",
+            "range": "stddev: 0.010779246793829083",
+            "extra": "mean: 37.16677229166857 msec\nrounds: 24"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.4298669018746704,
+            "unit": "iter/sec",
+            "range": "stddev: 0.026581015434342277",
+            "extra": "mean: 699.3657931999962 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 35.83894786351479,
+            "unit": "iter/sec",
+            "range": "stddev: 0.01708351421482324",
+            "extra": "mean: 27.902604836734966 msec\nrounds: 49"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.23317952507482367,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0300878152193795",
+            "extra": "mean: 4.288541198800004 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 1.2154423067164637,
+            "unit": "iter/sec",
+            "range": "stddev: 0.025816841905352175",
+            "extra": "mean: 822.7457564000019 msec\nrounds: 5"
           }
         ]
       }
