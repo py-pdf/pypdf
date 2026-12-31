@@ -162,6 +162,17 @@ class PageRange:
         a = self._slice.start, self._slice.stop
         b = other._slice.start, other._slice.stop
 
+        # A negative index counts from the end, so comparing it to a non-negative
+        # one is only possible if the number of pages is known.
+        def _check_comparable(x: int | None, y: int | None) -> None:
+            if x is not None and y is not None and (x < 0) != (y < 0):
+                raise ValueError(
+                    "Can't add PageRanges: negative and non-negative indices can't be compared"
+                )
+
+        _check_comparable(a[0], b[0])
+        _check_comparable(a[1], b[1])
+
         # None start means "beginning" (-inf for ordering); None stop means "end" (+inf).
         def _start_key(v: int | None) -> float:
             return float("-inf") if v is None else v
@@ -175,6 +186,7 @@ class PageRange:
             a, b = b, a
 
         # Now `a` has the smaller start (and the larger stop on equal starts).
+        _check_comparable(b[0], a[1])
         if _start_key(b[0]) > _stop_key(a[1]):
             # There is a gap between a and b.
             raise ValueError("Can't add PageRanges with gap")
