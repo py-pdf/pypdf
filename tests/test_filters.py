@@ -892,11 +892,11 @@ def test_flate_decode__not_rectangular(caplog):
 
 
 def test_jbig2decode__missing_configured_binary(tmp_path):
-   """
-   A configured jbig2dec path that does not exist raises a DependencyError.
+    """
+    A configured jbig2dec path that does not exist raises a DependencyError.
 
-   This is a regression test for issue #4760.
-   """
+    This is a regression test for issue #4760.
+    """
     with apply_configuration(jbig2dec_binary=str(tmp_path / "jbig2dec")), \
             pytest.raises(DependencyError, match=r"jbig2dec binary is not available\.") as exc:
         JBIG2Decode.decode(b"dummy")
