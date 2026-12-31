@@ -337,6 +337,17 @@ class ImageAttributes:
     MATTE = "/Matte"  # array of floats, optional (soft-mask image dictionary, §11.6.5.3)
 
 
+class FunctionDictionaryAttributes:
+    """§7.10 of the 1.7 and 2.0 references."""
+
+    FUNCTION_TYPE = "/FunctionType"  # integer, required
+    DOMAIN = "/Domain"  # array of numbers, required
+    RANGE = "/Range"  # array of numbers, required for type 0 and type 4, optional otherwise
+    C0 = "/C0"  # array of numbers, optional; only for type 2
+    C1 = "/C1"  # array of numbers, optional; only for type 2
+    N = "/N"  # number, required; only for type 2
+
+
 class ColorSpaces:
     DEVICE_RGB = "/DeviceRGB"
     DEVICE_CMYK = "/DeviceCMYK"
@@ -706,6 +717,7 @@ PDF_KEYS = (
     FileSpecificationDictionaryEntries,
     FilterTypeAbbreviations,
     FilterTypes,
+    FunctionDictionaryAttributes,
     GoToActionArguments,
     GraphicsStateParameters,
     ImageAttributes,
