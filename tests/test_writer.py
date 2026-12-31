@@ -801,6 +801,109 @@ def test_remove_images_sub_level():
 
 
 @pytest.mark.parametrize(
+    "nesting",
+    ["tiling-pattern", "soft-mask-group"],
+)
+def test_remove_images__nested_content_streams(nesting):
+    """remove_images() removes the images a tiling pattern or a soft-mask group draws."""
+    samples = b"\xde\xad\xbe\xef" * 8
+    writer = PdfWriter()
+    page = writer.add_blank_page(100, 100)
+
+    image = DecodedStreamObject()
+    image.set_data(samples)
+    image.update({
+        NameObject("/Type"): NameObject("/XObject"),
+        NameObject("/Subtype"): NameObject("/Image"),
+        NameObject("/Width"): NumberObject(4),
+        NameObject("/Height"): NumberObject(8),
+        NameObject("/ColorSpace"): NameObject("/DeviceGray"),
+        NameObject("/BitsPerComponent"): NumberObject(8),
+    })
+    nested = DecodedStreamObject()
+    nested.set_data(b"q 4 0 0 8 0 0 cm /Im0 Do Q\n")
+    nested.update({
+        NameObject("/BBox"): ArrayObject([NumberObject(value) for value in (0, 0, 100, 100)]),
+        NameObject("/Resources"): DictionaryObject({
+            NameObject("/XObject"): DictionaryObject({NameObject("/Im0"): writer._add_object(image)}),
+        }),
+    })
+
+    if nesting == "tiling-pattern":
+        nested.update({
+            NameObject("/PatternType"): NumberObject(1),
+            NameObject("/PaintType"): NumberObject(1),
+            NameObject("/TilingType"): NumberObject(1),
+            NameObject("/XStep"): NumberObject(4),
+            NameObject("/YStep"): NumberObject(8),
+        })
+        page[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/Pattern"): DictionaryObject({NameObject("/P0"): writer._add_object(nested)}),
+        })
+        writer._merge_content_stream_to_page(page, b"/Pattern cs /P0 scn 0 0 100 100 re f")
+    else:
+        nested.update({
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Form"),
+        })
+        graphics_state = DictionaryObject({
+            NameObject("/Type"): NameObject("/ExtGState"),
+            NameObject("/SMask"): DictionaryObject({
+                NameObject("/S"): NameObject("/Luminosity"),
+                NameObject("/G"): writer._add_object(nested),
+            }),
+        })
+        page[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/ExtGState"): DictionaryObject({
+                NameObject("/GS0"): writer._add_object(graphics_state),
+            }),
+        })
+        writer._merge_content_stream_to_page(page, b"/GS0 gs 0 0 100 100 re f")
+
+    writer.remove_images(ImageType.XOBJECT_IMAGES)
+
+    output = BytesIO()
+    writer.write(output)
+    written = output.getvalue()
+    assert samples not in written
+    assert b"/Im0" not in written
+
+
+def test_remove_images__nested_content_streams__without_streams():
+    """Resource entries which are not content streams are left untouched."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(100, 100)
+
+    shading_pattern = DictionaryObject({
+        NameObject("/PatternType"): NumberObject(2),
+        NameObject("/Shading"): DictionaryObject({NameObject("/ShadingType"): NumberObject(2)}),
+    })
+    graphics_state = DictionaryObject({
+        NameObject("/Type"): NameObject("/ExtGState"),
+        NameObject("/SMask"): DictionaryObject({
+            NameObject("/S"): NameObject("/Luminosity"),
+            NameObject("/G"): DictionaryObject(),
+        }),
+    })
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Pattern"): DictionaryObject({
+            NameObject("/P0"): writer._add_object(shading_pattern),
+        }),
+        NameObject("/ExtGState"): DictionaryObject({
+            NameObject("/GS0"): NumberObject(1),
+            NameObject("/GS1"): writer._add_object(graphics_state),
+        }),
+    })
+    writer._merge_content_stream_to_page(page, b"/Pattern cs /P0 scn 0 0 100 100 re f")
+
+    writer.remove_images(ImageType.XOBJECT_IMAGES)
+
+    resources = page["/Resources"]
+    assert resources["/Pattern"]["/P0"] == shading_pattern
+    assert resources["/ExtGState"]["/GS1"] == graphics_state
+
+
+@pytest.mark.parametrize(
     "input_path",
     [
         "side-by-side-subfig.pdf",
