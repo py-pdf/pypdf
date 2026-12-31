@@ -892,6 +892,18 @@ def test_flate_decode__not_rectangular(caplog):
     assert caplog.messages == ["Image data is not rectangular. Adding padding."]
 
 
+def test_jbig2decode__missing_configured_binary(tmp_path):
+    """
+    A configured jbig2dec path that does not exist raises a DependencyError.
+
+    This is a regression test for issue #4760.
+    """
+    with apply_configuration(jbig2dec_binary=str(tmp_path / "jbig2dec")), \
+            pytest.raises(DependencyError, match=r"jbig2dec binary is not available\.") as exc:
+        JBIG2Decode.decode(b"dummy")
+    assert isinstance(exc.value.__cause__, FileNotFoundError)
+
+
 def test_jbig2decode__binary_errors():
     with apply_configuration(jbig2dec_binary=None), \
             pytest.raises(DependencyError, match=r"jbig2dec binary is not available\."):
