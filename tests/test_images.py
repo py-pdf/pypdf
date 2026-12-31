@@ -1501,3 +1501,26 @@ def test_inline_image_with_indexed_color_space(
 
     assert {position: img.getpixel(position) for position in expected_pixels} == expected_pixels
     assert len(img.getcolors(maxcolors=256)) == expected_color_count
+
+
+@pytest.mark.parametrize(
+    ("filename", "image_name", "abbreviation"),
+    [
+        ("GeoBase_NHNC1_Data_Model_UML_EN.pdf", "/Image7", "/DCT"),
+        ("issue-3850-1bit-indexed-flate.pdf", "/Im1", "/Fl"),
+    ],
+)
+def test_images__filter_abbreviation(filename: str, image_name: str, abbreviation: str) -> None:
+    """
+    An image XObject with an abbreviated filter name is extracted like one with the full name.
+
+    This test is a regression test for issue #4371
+    """
+    expected = PdfReader(RESOURCE_ROOT / filename).pages[0].images[image_name]
+
+    page = PdfReader(RESOURCE_ROOT / filename).pages[0]
+    page["/Resources"]["/XObject"][image_name][NameObject("/Filter")] = NameObject(abbreviation)
+    image = page.images[image_name]
+
+    assert image.name == expected.name
+    assert image.image == expected.image
