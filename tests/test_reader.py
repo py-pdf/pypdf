@@ -128,6 +128,27 @@ def test_read_metadata_title_is_utf8():
         assert title == "Microsoft Word - トランスバース社買収電話会議英語Final.docx"
 
 
+@pytest.mark.parametrize(
+    ("title", "is_indirect", "expected"),
+    [
+        pytest.param("", False, "", id="empty"),
+        pytest.param("", True, "", id="empty-indirect"),
+        pytest.param(None, False, None, id="missing"),
+    ],
+)
+def test_metadata_title__empty_or_missing(title: str | None, is_indirect: bool, expected: str | None) -> None:
+    """The title property tells an empty /Title from a missing one."""
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    if title is not None:
+        value = TextStringObject(title)
+        writer._info[NameObject("/Title")] = writer._add_object(value) if is_indirect else value
+    output = BytesIO()
+    writer.write(output)
+
+    assert PdfReader(output).metadata.title == expected
+
+
 @pytest.mark.enable_socket
 def test_read_utf8_text_strings():
     """UTF-8 text strings with a byte order mark, see ISO 32000-2:2020, 7.9.2.2.1."""
