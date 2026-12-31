@@ -2,7 +2,6 @@
 name: Report a bug
 about: Something broke!
 title: ''
-labels: Bug
 assignees: ''
 
 ---
