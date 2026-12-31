@@ -43,6 +43,7 @@ from pypdf.generic import (
     ContentStream,
     DecodedStreamObject,
     DictionaryObject,
+    EncodedStreamObject,
     IndirectObject,
     NameObject,
     NullObject,
@@ -891,6 +892,18 @@ def test_flate_decode__not_rectangular(caplog):
     assert caplog.messages == ["Image data is not rectangular. Adding padding."]
 
 
+def test_jbig2decode__missing_configured_binary(tmp_path):
+    """
+    A configured jbig2dec path that does not exist raises a DependencyError.
+
+    This is a regression test for issue #4760.
+    """
+    with apply_configuration(jbig2dec_binary=str(tmp_path / "jbig2dec")), \
+            pytest.raises(DependencyError, match=r"jbig2dec binary is not available\.") as exc:
+        JBIG2Decode.decode(b"dummy")
+    assert isinstance(exc.value.__cause__, FileNotFoundError)
+
+
 def test_jbig2decode__binary_errors():
     with apply_configuration(jbig2dec_binary=None), \
             pytest.raises(DependencyError, match=r"jbig2dec binary is not available\."):
@@ -1328,6 +1341,51 @@ def test_deprecate_inline_image_filters():
             match=r"^The filter name /CCF is deprecated and has been removed in pypdf 7\.0\.0\. Use /CCITTFaxDecode instead\.$"  # noqa: E501
     ):
         decode_stream_data(stream)
+
+
+@pytest.mark.enable_socket
+def test_decode_stream_data__filter_abbreviation_in_file(caplog):
+    """
+    Filter abbreviations in streams read from a file are decoded with a warning in non-strict mode.
+
+    This test is a regression test for issue #4371
+    """
+    url = "https://github.com/mozilla/pdf.js/raw/16185b478a66102281557c7a8a2b311e48c72721/test/pdfs/issue10175.pdf"
+    data = get_data_from_url(url=url, name="issue-4371.pdf")
+
+    reader = PdfReader(BytesIO(data))
+    assert "21ST CENTURY INSURANCE COMPANY" in reader.pages[0].extract_text()
+    assert set(caplog.messages) == {
+        "Filter abbreviation /A85 is only allowed for inline images, using /ASCII85Decode.",
+        "Filter abbreviation /Fl is only allowed for inline images, using /FlateDecode.",
+    }
+
+    for writer in (PdfWriter(clone_from=BytesIO(data)), PdfWriter(BytesIO(data), incremental=True)):
+        assert "21ST CENTURY INSURANCE COMPANY" in writer.pages[0].extract_text()
+
+    reader = PdfReader(BytesIO(data), strict=True)
+    with pytest.raises(
+            expected_exception=DeprecationError,
+            match=r"^The filter name /A85 is deprecated and has been removed in pypdf 7\.0\.0\. Use /ASCII85Decode instead\.$"  # noqa: E501
+    ):
+        reader.pages[0].extract_text()
+
+
+@pytest.mark.parametrize(
+    "filter_entry",
+    [
+        pytest.param(ArrayObject(), id="array"),
+        pytest.param(DictionaryObject(), id="dictionary"),
+    ]
+)
+def test_decode_stream_data__filter_abbreviation_in_file__malformed_entry(filter_entry):
+    """A filter entry that is not a name still gives the unsupported filter error."""
+    stream = EncodedStreamObject()
+    stream[NameObject("/Filter")] = ArrayObject([filter_entry])
+    stream._data = b"data"
+    stream._accept_filter_abbreviations = True
+    with pytest.raises(NotImplementedError, match=r"^Unsupported filter "):
+        stream.get_data()
 
 
 def test_decode_stream_data__default_parms_are_dictionary_objects():
