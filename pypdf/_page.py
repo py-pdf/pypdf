@@ -1110,8 +1110,10 @@ class PageObject(DictionaryObject):
 
             """
             value = page2_type_resources.raw_get(base_key)
-            # TODO: a possible improvement for writer, the indirect_reference
-            # cannot be found because translated
+            if is_pdf_writer and isinstance(value, IndirectObject):
+                # The merged resources refer to objects of the writer,
+                # so a reference to the source would never be equal.
+                value = value.clone(pdf)
 
             # try the current key first (e.g. "foo"), but otherwise iterate
             # through "foo-0", "foo-1", etc. new_res can contain only finitely
