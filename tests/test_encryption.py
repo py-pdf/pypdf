@@ -1117,13 +1117,13 @@ def test_encrypt_with_md5_blocked(fips_md5, algorithm):
     writer = PdfWriter(clone_from=RESOURCE_ROOT / "encryption" / "unencrypted.pdf")
 
     # Default: MD5 stays blocked, with a clear message.
-    with pytest.raises(ValueError, match="MD5 is required") as exception_info:
-        writer.encrypt("user", "owner", algorithm=algorithm)
-    assert str(exception_info.value) == (
+    message = (
         "MD5 is required for RC4 and AES-128 encrypted PDF files, but is blocked on this system "
         "(for example in FIPS mode)."
     )
-    assert fips_md5
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        writer.encrypt("user", "owner", algorithm=algorithm)
+    assert fips_md5 != []
     assert all(usedforsecurity for usedforsecurity in fips_md5)
 
     fips_md5.clear()
@@ -1155,9 +1155,12 @@ def test_decrypt_with_md5_blocked(fips_md5, name, password):
     expected_text = PdfReader(RESOURCE_ROOT / "encryption" / "unencrypted.pdf").pages[0].extract_text()
     fips_md5.clear()
 
-    with pytest.raises(ValueError, match="MD5 is required") as exception_info:
+    message = (
+        "MD5 is required for RC4 and AES-128 encrypted PDF files, but is blocked on this system "
+        "(for example in FIPS mode)."
+    )
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
         PdfReader(path, password=password)
-    assert "allow_md5_for_encryption_in_fips_mode" not in str(exception_info.value)
 
     with apply_configuration(allow_md5_for_encryption_in_fips_mode=True):
         reader = PdfReader(path, password=password)
