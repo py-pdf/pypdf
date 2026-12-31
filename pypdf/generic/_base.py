@@ -627,6 +627,16 @@ class ByteStringObject(bytes, PdfObject):
         stream.write(b">")
 
     def __str__(self) -> str:
+        text = self.rstrip(b"\x00")
+        if 0 < len(text) < len(self) and not self.startswith((codecs.BOM_UTF16_BE, codecs.BOM_UTF16_LE)):
+            # Some PDF producers end text strings with a null byte, which is undefined in PDFDocEncoding.
+            # Trying UTF-16 first, as below, gives wrong characters if the length is even.
+            from ._utils import decode_pdfdocencoding  # noqa: PLC0415
+            try:
+                return decode_pdfdocencoding(text)
+            except UnicodeDecodeError:
+                pass
+
         charset_to_try = ["utf-16", *list(NameObject.CHARSETS)]
         for enc in charset_to_try:
             try:
