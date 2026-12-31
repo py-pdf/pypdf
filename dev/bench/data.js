@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798717516709,
+  "lastUpdate": 1798736217354,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -141509,6 +141509,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.01558203697692184",
             "extra": "mean: 366.8684531999986 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "49699333+dependabot[bot]@users.noreply.github.com",
+            "name": "dependabot[bot]",
+            "username": "dependabot[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "16acf04186303da0e30f84a76fb9329a33b83d48",
+          "message": "DEV: Bump codecov/codecov-action from 7.1.1 to 7.2.0 (#4765)\n\nBumps [codecov/codecov-action](https://github.com/codecov/codecov-action) from 7.1.1 to 7.2.0.\n- [Release notes](https://github.com/codecov/codecov-action/releases)\n- [Changelog](https://github.com/codecov/codecov-action/blob/main/CHANGELOG.md)\n- [Commits](https://github.com/codecov/codecov-action/compare/303a32d7a59b442fa8d48b6a1cc6825c09c847a5...84b928902c8a96b3233d9019a0c1384c2a593d32)\n\n---\nupdated-dependencies:\n- dependency-name: codecov/codecov-action\n  dependency-version: 7.2.0\n  dependency-type: direct:production\n  update-type: version-update:semver-minor\n...\n\nSigned-off-by: dependabot[bot] <support@github.com>\nCo-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-31T17:54:42+01:00",
+          "tree_id": "62f50dde023d1d5ff9d5f34eb33dd29e1a3f3d56",
+          "url": "https://github.com/py-pdf/pypdf/commit/16acf04186303da0e30f84a76fb9329a33b83d48"
+        },
+        "date": 1798736201431,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 11.379291828463991,
+            "unit": "iter/sec",
+            "range": "stddev: 0.006715165008420301",
+            "extra": "mean: 87.87893087499654 msec\nrounds: 8"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 23.4942660563849,
+            "unit": "iter/sec",
+            "range": "stddev: 0.014472733023022254",
+            "extra": "mean: 42.56357690000006 msec\nrounds: 30"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 0.5547378457749288,
+            "unit": "iter/sec",
+            "range": "stddev: 0.02172169244925983",
+            "extra": "mean: 1.8026532850000023 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 27.67051198992415,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001544739268786305",
+            "extra": "mean: 36.13955536363536 msec\nrounds: 22"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.17315878586895084,
+            "unit": "iter/sec",
+            "range": "stddev: 0.023130314866598813",
+            "extra": "mean: 5.775046267399998 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 2.209245305782122,
+            "unit": "iter/sec",
+            "range": "stddev: 0.012307380680666077",
+            "extra": "mean: 452.6432611999951 msec\nrounds: 5"
           }
         ]
       }
