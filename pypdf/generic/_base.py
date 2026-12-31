@@ -301,8 +301,7 @@ class BooleanObject(PdfObject):
         word = stream.read(4)
         if word == b"true":
             return BooleanObject(True)
-        if word == b"fals":
-            stream.read(1)
+        if word == b"fals" and stream.read(1) == b"e":
             return BooleanObject(False)
         raise PdfReadError("Could not read Boolean object")
 

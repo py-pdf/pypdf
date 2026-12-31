@@ -125,8 +125,9 @@ def test_boolean_eq():
     assert hash1 != hash(boolobj)
 
 
-def test_boolean_object_exception():
-    stream = BytesIO(b"False")
+@pytest.mark.parametrize("value", [b"False", b"falsx", b"fals"])
+def test_boolean_object_exception(value):
+    stream = BytesIO(value)
     with pytest.raises(PdfReadError) as exc:
         BooleanObject.read_from_stream(stream)
     assert exc.value.args[0] == "Could not read Boolean object"
