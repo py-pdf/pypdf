@@ -1242,6 +1242,10 @@ class StreamObject(DictionaryObject):
     """
 
     _accept_filter_abbreviations = False
+    """
+    Whether /Filter may use the short names of inline images, such as /Fl. This is
+    set for streams read from a file in non-strict mode. See #4371.
+    """
 
     def __init__(self) -> None:
         self._data: bytes = b""
