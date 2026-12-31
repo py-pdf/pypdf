@@ -330,9 +330,23 @@ class TextStreamAppearance(BaseStreamAppearance):
                 glyph_id, bytes((ord(glyph_id),)) if ord(glyph_id) < 256 else b"?"
             ) for glyph_id in glyphs]
 
+        min_font_size = 4.0  # The minimum font size
+        # An auto-sized comb field: size one character to fit one cell, then lay out the cells as for a fixed size
+        if font_size == 0 and is_comb and max_length and not is_multiline:
+            widest_glyph = max(
+                (font.get_text_width(_unicode_to_glyph_id(char, reverse_cmap)) for char in text[:max_length]),
+                default=0,
+            ) / TEXT_SPACE_TO_GLYPH_SPACE_FACTOR
+            font_size = round(
+                max(
+                    min(field_height / leading_factor, rectangle.width / max_length / (widest_glyph or 1)),
+                    min_font_size,
+                ),
+                1,
+            )
+
         # If font_size is 0, apply the logic for multiline or large-as-possible font
         if font_size == 0:
-            min_font_size = 4.0       # The minimum font size
             if selection:             # Don't wrap text when dealing with a /Ch field, in order to prevent problems
                 is_multiline = False  # with matching "selection" with "line" later on.
             if is_multiline:
