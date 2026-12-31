@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798707964857,
+  "lastUpdate": 1798708068437,
   "repoUrl": "https://github.com/py-pdf/pypdf",
   "entries": {
     "CPython Benchmark": [
@@ -197677,6 +197677,72 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.025050278255359236",
             "extra": "mean: 553.179888599999 msec\nrounds: 5"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "207376648+mayoka0@users.noreply.github.com",
+            "name": "MJ",
+            "username": "mayoka0"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "c3a7a5e0b322aec5b8ad1286da0cb271a5e88834",
+          "message": "BUG: Return empty string from DocumentInformation.title for an empty /Title (#4657)\n\n* BUG: Preserve explicitly empty PDF title in DocumentInformation.title\n\n* Simplify test by parametrization\n\n---------\n\nCo-authored-by: Martin Thoma <info@martin-thoma.de>\nCo-authored-by: Stefan <96178532+stefan6419846@users.noreply.github.com>",
+          "timestamp": "2026-12-31T10:04:16+01:00",
+          "tree_id": "fdf92ef008a8f19c163346b9a2b3704af9ab63bb",
+          "url": "https://github.com/py-pdf/pypdf/commit/c3a7a5e0b322aec5b8ad1286da0cb271a5e88834"
+        },
+        "date": 1798708055843,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/bench.py::test_page_operations",
+            "value": 42.0574918507386,
+            "unit": "iter/sec",
+            "range": "stddev: 0.001656026639040707",
+            "extra": "mean: 23.776976609755636 msec\nrounds: 41"
+          },
+          {
+            "name": "tests/bench.py::test_merge",
+            "value": 54.93502175757624,
+            "unit": "iter/sec",
+            "range": "stddev: 0.003231831328831635",
+            "extra": "mean: 18.203323999996183 msec\nrounds: 51"
+          },
+          {
+            "name": "tests/bench.py::test_text_extraction",
+            "value": 1.42169577714732,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00900257468608294",
+            "extra": "mean: 703.3853628000031 msec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_read_string_from_stream_performance",
+            "value": 58.54657598205488,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0009800259293612356",
+            "extra": "mean: 17.080418166666316 msec\nrounds: 66"
+          },
+          {
+            "name": "tests/bench.py::test_image_new_property_performance",
+            "value": 0.36197117387711036,
+            "unit": "iter/sec",
+            "range": "stddev: 0.435256072127211",
+            "extra": "mean: 2.7626509295999937 sec\nrounds: 5"
+          },
+          {
+            "name": "tests/bench.py::test_large_compressed_image_performance",
+            "value": 2.06130018327949,
+            "unit": "iter/sec",
+            "range": "stddev: 0.012663416608033908",
+            "extra": "mean: 485.1306996000062 msec\nrounds: 5"
           }
         ]
       }
