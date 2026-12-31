@@ -225,6 +225,20 @@ def _expand_low_bit_samples(
     return "P", bits2byte(data, size, bits)
 
 
+def _reduce_16_bit_samples(data: bytes, bits_per_component: Any) -> bytes:
+    """
+    Keep the most significant byte of each big-endian 16-bit sample.
+
+    Pillow has no 16-bit mode for multi-band images, so raw 16-bit samples are
+    reduced to 8 bits the same way pdf.js and MuPDF do. The data has to be raw
+    samples: a TIFF or PNG container keeps its own sample depth and is left to
+    Pillow. Data with 8 bits or fewer per component is returned unchanged.
+    """
+    if bits_per_component != 16:
+        return data
+    return data[::2]
+
+
 # Bytes per pixel Pillow allocates for a single-band image, keyed by mode.
 # Pillow keeps one sample of "1", "L" and "P" in one byte, the 16-bit family in
 # two and "I"/"F" in four. Image.getmodetype() cannot tell them apart: it
@@ -909,11 +923,16 @@ def _xobj_to_image(
     if not isinstance(decode_parms, dict):
         decode_parms = {}
 
+    bits_per_component = x_object.get(ImageAttributes.BITS_PER_COMPONENT, 8)
+    # The samples of an /Indexed image are indices into the lookup table of its
+    # color space, whatever the filter is. _handle_flate() applies the table.
+    is_indexed = isinstance(color_space, ArrayObject) and bool(color_space) and color_space[0] == "/Indexed"
+
     extension = None
     if last_filter in (FilterTypes.FLATE_DECODE, FilterTypes.RUN_LENGTH_DECODE):
         img, image_format, extension, _ = _handle_flate(
             size,
-            data,
+            _reduce_16_bit_samples(data, bits_per_component),
             mode,
             color_space,
             colors,
@@ -925,17 +944,28 @@ def _xobj_to_image(
         try:
             img = _create_image_from_buffer(buf=BytesIO(data), formats=("TIFF", "PNG"))
         except UnidentifiedImageError:
-            # Not a TIFF or PNG container: interpret the data as raw pixel samples.
-            fallback_mode, fallback_data = _expand_low_bit_samples(
-                mode, size, data, color_space
-            )
-            img = _create_image_from_bytes(fallback_mode, size, fallback_data)
-            # There is no format information, thus fall back to the usual one
-            # for the filter.
-            image_format = "TIFF" if last_filter == FilterTypes.LZW_DECODE else "PNG"
+            if is_indexed:
+                img, image_format, extension, _ = _handle_flate(
+                    size,
+                    _reduce_16_bit_samples(data, bits_per_component),
+                    mode,
+                    color_space,
+                    colors,
+                    obj_as_text,
+                )
+            else:
+                # Not a TIFF or PNG container: interpret the data as raw pixel samples.
+                fallback_mode, fallback_data = _expand_low_bit_samples(
+                    mode, size, _reduce_16_bit_samples(data, bits_per_component), color_space
+                )
+                img = _create_image_from_bytes(fallback_mode, size, fallback_data)
+                # There is no format information, thus fall back to the usual one
+                # for the filter.
+                image_format = "TIFF" if last_filter == FilterTypes.LZW_DECODE else "PNG"
+                extension = ".tiff" if image_format == "TIFF" else ".png"
         else:
             image_format = cast(str, img.format)
-        extension = ".tiff" if image_format == "TIFF" else ".png"
+            extension = ".tiff" if image_format == "TIFF" else ".png"
     elif last_filter == FilterTypes.DCT_DECODE:
         if not pillow_parameters and _jpeg_can_be_returned_unchanged(
             x_object, color_space
@@ -969,17 +999,28 @@ def _xobj_to_image(
         )
     elif mode == "CMYK":
         img, image_format, extension, invert_color = (
-            _create_image_from_bytes(mode, size, data),
+            _create_image_from_bytes(mode, size, _reduce_16_bit_samples(data, bits_per_component)),
             "TIFF",
             ".tif",
             False,
         )
     elif mode == "":
         raise PdfReadError(f"ColorSpace field not found in {x_object}")
+    elif is_indexed:
+        img, image_format, extension, _ = _handle_flate(
+            size,
+            _reduce_16_bit_samples(data, bits_per_component),
+            mode,
+            color_space,
+            colors,
+            obj_as_text,
+        )
     else:
         # Images without a filter (for example inline images) reach Pillow
         # directly, so low-bit samples have to be expanded here as well.
-        mode, data = _expand_low_bit_samples(mode, size, data, color_space)
+        mode, data = _expand_low_bit_samples(
+            mode, size, _reduce_16_bit_samples(data, bits_per_component), color_space
+        )
         img, image_format, extension, invert_color = (
             _create_image_from_bytes(mode, size, data),
             "PNG",

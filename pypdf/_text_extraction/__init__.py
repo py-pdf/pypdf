@@ -6,11 +6,14 @@ Some parts are still in _page.py. In doubt, they will stay there.
 
 import math
 import re
-from collections.abc import Callable, Mapping
+from collections import OrderedDict
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager, suppress
 from typing import Any, Literal
 
-from .._utils import RTL_CHARACTER_RANGES, is_char_neutral, is_char_rtl
-from ..generic import ContentStream, DictionaryObject, TextStringObject
+from .._utils import RTL_CHARACTER_RANGES, is_char_neutral, is_char_rtl, logger_warning
+from ..constants import PageAttributes, Resources
+from ..generic import ContentStream, DictionaryObject, is_null_or_none
 from ..generic._font import Font
 
 CUSTOM_RTL_MIN: str = ""
@@ -201,12 +204,9 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
     return text, output, cm_prev, tm_prev, line_span
 
 
-def get_text_operands(
-    operands: list[str | TextStringObject],
-    cm_matrix: list[float],
-    tm_matrix: list[float],
+def measure_shown_string(
+    operand: str | bytes,
     font: Font,
-    orientations: tuple[int, ...],
     font_size: float,
     character_spacing: float,
     word_spacing: float,
@@ -216,11 +216,8 @@ def get_text_operands(
     Get the character codes of a shown string and how far they move the text position.
 
     Args:
-        operands: The operands of the text-showing operator.
-        cm_matrix: The current transformation matrix.
-        tm_matrix: The text matrix.
+        operand: The string of the text-showing operator.
         font: The font used to show the string.
-        orientations: The orientations to extract.
         font_size: The font size Tfs.
         character_spacing: The character spacing Tc.
         word_spacing: The word spacing Tw.
@@ -231,10 +228,6 @@ def get_text_operands(
         operand is a str; and the advance in thousandths of a text space unit.
 
     """
-    m = mult(tm_matrix, cm_matrix)
-    if orient(m) not in orientations or len(operands) == 0:
-        return "", False, 0.0
-    operand = operands[0]
     if not isinstance(operand, str):
         codes = font.decode(operand)
         advance = font.get_advance(
@@ -245,20 +238,10 @@ def get_text_operands(
             horizontal_scaling=horizontal_scaling,
         )
         return codes, False, advance
-    # A str operand has no codes to measure: the glyph widths are those of its
-    # characters, and the spacing is that of the codes it was read from.
-    if isinstance(operand, TextStringObject):
-        # A content stream that was not parsed as bytes, like one changed by a
-        # PdfWriter, has text strings.
-        spacing = font.get_spacing(
-            font.decode(operand.get_original_bytes()),
-            character_spacing=character_spacing,
-            word_spacing=word_spacing,
-        )
-    else:
-        # The " " that process_tj_offset adds for a gap in a TJ array: no code was shown.
-        spacing = 0.0
-    return operand, True, (font.get_advance(operand, font_size=font_size) + spacing * 1000) * horizontal_scaling
+    # A str operand, like the " " that plain mode adds for a gap in a TJ
+    # array, has no codes: the glyph widths are those of its characters, and
+    # no spacing applies.
+    return operand, True, font.get_advance(operand, font_size=font_size) * horizontal_scaling
 
 
 def get_display_str(
@@ -357,3 +340,131 @@ def _get_content_stream_for_text(
     if not has_visitor and not _has_text_operator(content.get_data()):
         return None
     return content
+
+
+def _get_page_resources(obj: Any, inherit: bool = True) -> DictionaryObject:
+    """
+    Return the /Resources, or an empty dictionary if missing or malformed.
+
+    With ``inherit=False``, only the /Resources set on the page itself are used,
+    not those inherited from its parents.
+    """
+    if inherit:
+        resources = obj.get_inherited(key=PageAttributes.RESOURCES, default=DictionaryObject())
+    else:
+        resources = obj.get(PageAttributes.RESOURCES)
+    if is_null_or_none(resources):
+        return DictionaryObject()
+    resources = resources.get_object()
+    if not isinstance(resources, DictionaryObject):
+        logger_warning(
+            "Page resources are not a dictionary: %(resources)s",
+            source=__name__,
+            resources=resources,
+        )
+        return DictionaryObject()
+    return resources
+
+
+def _get_font_resources(resources: Any) -> DictionaryObject:
+    """Return the /Font resources, or an empty dictionary if missing or malformed."""
+    fonts = resources.get(Resources.FONT)
+    if is_null_or_none(fonts):
+        return DictionaryObject()
+    fonts = fonts.get_object()
+    if not isinstance(fonts, DictionaryObject):
+        logger_warning(
+            "Font resources are not a dictionary: %(fonts)s",
+            source=__name__,
+            fonts=fonts,
+        )
+        return DictionaryObject()
+    return fonts
+
+
+class FontCache:
+    """
+    The Font of each font dictionary that text extraction has read.
+
+    Pages and form XObjects mostly share a few font dictionaries, and creating
+    a Font parses the /ToUnicode, /Encoding and widths of its dictionary. A
+    Font from the cache is shared, so it must not be changed.
+    """
+
+    # The limit for the total size of the fonts, which then take less than 200 MB
+    MAXIMUM_SIZE = 1_000_000
+
+    def __init__(self) -> None:
+        # The font dictionary, its Font (None if it cannot be created) and size, by the
+        # id of the font dictionary. The least recently used font comes first.
+        self._fonts: OrderedDict[int, tuple[DictionaryObject, Font | None, int]] = OrderedDict()
+        self._size = 0
+
+    def __reduce__(self) -> tuple[type["FontCache"], tuple[()]]:
+        """Copy the cache as an empty one, as copied font dictionaries have other ids."""
+        return FontCache, ()
+
+    def get_font(self, font_dictionary: DictionaryObject) -> Font | None:
+        """Get the Font of a font dictionary, or None if it cannot be created."""
+        if id(font_dictionary) in self._fonts:
+            self._fonts.move_to_end(id(font_dictionary))
+            return self._fonts[id(font_dictionary)][1]
+        font = None
+        size = 10  # Even an empty font takes about 1 kB, as much as 10 characters
+        with suppress(AttributeError, TypeError):
+            font = Font.from_font_resource(font_dictionary)
+            size += len(font.name) + len(font.sub_type) + len(font.character_widths)
+            # A /ToUnicode CMap can map one code to many characters
+            size += sum(max(1, len(text)) for text in font.character_map.values())
+            if isinstance(font.encoding, dict):
+                size += len(font.encoding)
+        self._fonts[id(font_dictionary)] = (font_dictionary, font, size)
+        self._size += size
+        return font
+
+    def limit_size(self, used_count: int = 0) -> None:
+        """Remove the least recently used fonts above the limit, but not the last used_count ones."""
+        while self._size > self.MAXIMUM_SIZE and len(self._fonts) > used_count:
+            self._size -= self._fonts.popitem(last=False)[1][2]
+
+
+@contextmanager
+def get_font_cache(pdf: Any) -> Iterator[FontCache]:
+    """
+    Get the font cache for one text extraction from pdf.
+
+    The objects of a reader do not change, so it keeps its fonts for all pages.
+    Those of a writer can change, so its fonts are only kept for one extraction.
+    """
+    font_cache = getattr(pdf, "_font_cache", None) or FontCache()
+    try:
+        yield font_cache
+    finally:
+        font_cache.limit_size()
+
+
+def _create_fonts(font_resources: DictionaryObject, font_cache: FontCache) -> dict[str, Font]:
+    """
+    Create a Font for every entry of a /Font resource dictionary.
+
+    Both text extraction modes use this, so that they read the same fonts. An
+    entry that is not a font dictionary, or whose Font cannot be created, is
+    skipped. The fonts come from the cache, so they must not be changed.
+
+    Returns:
+        The Font objects, keyed by font name.
+
+    """
+    fonts: dict[str, Font] = {}
+    used_ids: set[int] = set()
+    for font_name in font_resources:
+        font_dictionary = font_resources[font_name]
+        if not isinstance(font_dictionary, DictionaryObject):
+            continue
+        used_ids.add(id(font_dictionary))
+        font = font_cache.get_font(font_dictionary)
+        if font is not None:
+            fonts[font_name] = font
+    # The used fonts stay, as a form XObject that is painted again needs them again
+    font_cache.limit_size(used_count=len(used_ids))
+    return fonts

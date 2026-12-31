@@ -31,7 +31,7 @@ repos:
         args: [--py310-plus]
 
 -   repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v2.4.0
+    rev: v2.5.0
     hooks:
       - id: mypy
         files: ^pypdf/.*

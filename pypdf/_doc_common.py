@@ -716,27 +716,39 @@ class PdfDocCommon(ABC):
             self,
             *,
             parent: DictionaryObject,
-            visited: set[int] | None = None
     ) -> str:
-        if visited is None:
-            visited = set()
-        parent_id = id(parent)
-        if parent_id in visited:
-            raise LimitReachedError("Detected cycle in /Parent hierarchy when retrieving qualified field name.")
-        visited.add(parent_id)
+        configuration = get_configuration()
+        visited: set[int] = set()
 
-        if "/TM" in parent:
-            return cast(str, parent["/TM"])
-        if "/Parent" in parent:
-            return (
-                self._get_qualified_field_name(
-                    parent=cast(DictionaryObject, parent["/Parent"]),
-                    visited=visited,
-                )
-                + "."
-                + cast(str, parent.get("/T", ""))
-            )
-        return cast(str, parent.get("/T", ""))
+        parts: list[str] = []
+        current: DictionaryObject = parent
+        depth = 0
+
+        while True:
+            if depth >= configuration.form_fields_maximum_depth:
+                raise LimitReachedError("Reached maximum allowed form field depth.")
+            parent_id = id(current)
+            if parent_id in visited:
+                raise LimitReachedError("Detected cycle in /Parent hierarchy when retrieving qualified field name.")
+            visited.add(parent_id)
+
+            if "/TM" in current:
+                tm_val = current["/TM"]
+                parts.append(tm_val if isinstance(tm_val, str) else "")
+                break
+
+            t_val = current.get("/T", NullObject()).get_object()
+            parts.append(t_val if isinstance(t_val, str) else "")
+            if "/Parent" not in current:
+                break
+
+            next_parent = current["/Parent"].get_object()
+            if not isinstance(next_parent, DictionaryObject):
+                break
+            current = next_parent
+            depth += 1
+
+        return ".".join(reversed(parts))
 
     @staticmethod
     def _normal_appearance(appearance: Any) -> DictionaryObject:
@@ -776,7 +788,7 @@ class PdfDocCommon(ABC):
             self._write_field(fileobj, field, field_attributes)
             fileobj.write("\n")
         retval[key] = Field(field)
-        obj = retval[key].indirect_reference.get_object()  # to get the full object
+        obj = field
         if obj.get(FieldDictionaryAttributes.FT, "") == "/Ch" and obj.get(NameObject(FieldDictionaryAttributes.Opt)):
             retval[key][NameObject("/_States_")] = obj[NameObject(FieldDictionaryAttributes.Opt)]
         if obj.get(FieldDictionaryAttributes.FT, "") == "/Btn" and "/AP" in obj:
@@ -1043,7 +1055,7 @@ class PdfDocCommon(ABC):
     def _get_outline(
         self,
         *,
-        node: DictionaryObject | None = None,
+        node: PdfObject | None = None,
         outline: Any | None = None,
         visited: set[int] | None = None,
         depth: int = 0,
@@ -1075,7 +1087,7 @@ class PdfDocCommon(ABC):
 
                 # §12.3.3 Document outline, entries in the outline dictionary
                 if "/First" in lines:
-                    node = cast(DictionaryObject, lines["/First"])
+                    node = lines["/First"]
             self._named_destinations = self._get_named_destinations()
 
         if node is None:
@@ -1121,7 +1133,7 @@ class PdfDocCommon(ABC):
                 # The inner call forgets its entries on return to allow multiple
                 # outer entries to reference the same inner one.
                 self._get_outline(
-                    node=cast(DictionaryObject, node["/First"]),
+                    node=node["/First"],
                     outline=sub_outline,
                     visited=visited,
                     depth=depth + 1,
@@ -1132,7 +1144,7 @@ class PdfDocCommon(ABC):
 
             if "/Next" not in node:
                 break
-            node = cast(DictionaryObject, node["/Next"])
+            node = node["/Next"]
 
         visited.difference_update(added)
         return outline
@@ -1194,7 +1206,7 @@ class PdfDocCommon(ABC):
     def _build_destination(
         self,
         title: str | bytes,
-        array: ArrayObject | None,
+        array: PdfObject | None,
     ) -> Destination:
         page, typ = None, None
         # A valid destination is an array of at least a page and a fit type.
@@ -1620,11 +1632,15 @@ class PdfDocCommon(ABC):
             page = p
 
         if not isinstance(page, int):
-            try:
-                page = self.flattened_pages.index(page)
-            except ValueError:
-                logger_warning("Cannot find page in pages", source=__name__)
-                return
+            # Pages with the same content are equal, but only one of them is the page that was passed.
+            found = next((i for i, candidate in enumerate(self.flattened_pages) if candidate is page), None)
+            if found is None:
+                try:
+                    found = self.flattened_pages.index(page)
+                except ValueError:
+                    logger_warning("Cannot find page in pages", source=__name__)
+                    return
+            page = found
         if not (0 <= page < len(self.flattened_pages)):
             logger_warning("Page number is out of range", source=__name__)
             return
@@ -1740,7 +1756,7 @@ class PdfDocCommon(ABC):
                 continue
             assert field is not None, "mypy"
 
-            decoded_data = field.get_data()
+            decoded_data = field._get_data_without_caching()
             accumulated_length += len(decoded_data)
 
             if accumulated_length > decoding_work_maximum_length:

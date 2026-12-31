@@ -672,6 +672,69 @@ def test_low_bit_devicergb_image_without_filter():
     )
 
 
+@pytest.mark.parametrize(
+    ("color_space", "data", "mode", "expected"),
+    [
+        pytest.param(
+            "/DeviceGray",
+            b"\x00\x00\xff\xff\x80\x00\x40\x00",
+            "L",
+            bytes([0, 255, 128, 64]),
+            id="gray",
+        ),
+        pytest.param(
+            "/DeviceRGB",
+            b"\xff\xff\x00\x00\x80\x00\x00\x00\xff\xff\x00\x00\x12\x34\x56\x78\x9a\xbc\x00\x01\xfe\x01\x7f\xff",
+            "RGB",
+            bytes([255, 0, 128, 0, 255, 0, 0x12, 0x56, 0x9A, 0, 0xFE, 0x7F]),
+            id="rgb",
+        ),
+        pytest.param(
+            "/DeviceCMYK",
+            bytes(range(0, 256, 8)),
+            "CMYK",
+            bytes(range(0, 256, 16)),
+            id="cmyk",
+        ),
+    ],
+)
+@pytest.mark.parametrize("compressed", [False, True], ids=["no-filter", "flate"])
+def test_images__keep_high_byte_of_16_bit_samples(compressed, color_space, data, mode, expected):
+    """
+    Images with 16 bits per component are extracted with their high bytes.
+
+    ISO 32000-2:2020, 8.9.3: samples are packed most significant bit first, so
+    a sample of 16 bits is two bytes, high byte first. Pillow has no mode for
+    16-bit RGB or CMYK, so every sample is reduced to its high byte instead of
+    being read as two samples of 8 bits.
+    """
+    writer = PdfWriter()
+    image = DecodedStreamObject()
+    image.set_data(data)
+    image[NameObject("/Type")] = NameObject("/XObject")
+    image[NameObject("/Subtype")] = NameObject("/Image")
+    image[NameObject("/Width")] = NumberObject(2)
+    image[NameObject("/Height")] = NumberObject(2)
+    image[NameObject("/BitsPerComponent")] = NumberObject(16)
+    image[NameObject("/ColorSpace")] = NameObject(color_space)
+    if compressed:
+        image = image.flate_encode()
+
+    page = writer.add_blank_page(20, 20)
+    page[NameObject("/Resources")] = DictionaryObject()
+    page["/Resources"][NameObject("/XObject")] = DictionaryObject()
+    page["/Resources"]["/XObject"][NameObject("/Im0")] = writer._add_object(image)
+
+    output = BytesIO()
+    writer.write(output)
+    output.seek(0)
+
+    img = PdfReader(output).pages[0].images[0].image
+    assert img.mode == mode
+    assert img.size == (2, 2)
+    assert img.tobytes() == expected
+
+
 @pytest.mark.enable_socket
 def test_no_filter_with_colorspace_as_list():
     """Tests for #2998"""
@@ -1087,6 +1150,45 @@ def test_xobj_to_image__lzw_ascii85_image_format(filter_name, container_format, 
         assert saved.tobytes() == samples
 
 
+@pytest.mark.parametrize("filter_name", ["/LZWDecode", "/ASCII85Decode"], ids=["lzw", "ascii85"])
+@pytest.mark.parametrize("container_format", [None, "TIFF", "PNG"], ids=["raw", "tiff", "png"])
+def test_xobj_to_image__lzw_ascii85_16_bit_samples(filter_name, container_format):
+    """
+    Only raw 16-bit samples of LZW and ASCII85 images are reduced to 8 bits.
+
+    The data of these filters can also be a TIFF or PNG file, which Pillow
+    decodes with its own sample depth, so that is kept.
+    """
+    samples = [0, 0x4000, 0x8000, 0xFFFF]
+    if container_format is None:
+        data = b"".join(sample.to_bytes(2, "big") for sample in samples)
+    else:
+        buffer = BytesIO()
+        Image.frombytes("I;16", (2, 2), b"".join(sample.to_bytes(2, "little") for sample in samples)).save(
+            buffer, container_format
+        )
+        data = buffer.getvalue()
+    stream = _create_gray_2x2_image_stream(data, filter_name)
+    stream[NameObject("/BitsPerComponent")] = NumberObject(16)
+
+    _, image_data, img = _xobj_to_image(stream)
+
+    def pixels(image: Image.Image) -> list[int]:
+        return [image.getpixel((x, y)) for y in range(2) for x in range(2)]
+
+    assert img.size == (2, 2)
+    if container_format is None:
+        # Raw samples: the most significant byte of each sample is kept.
+        assert img.mode == "L"
+        assert pixels(img) == [0, 0x40, 0x80, 0xFF]
+    else:
+        # Container: Pillow decodes the 16-bit samples itself.
+        assert img.mode in ("I;16", "I")
+        assert pixels(img) == samples
+    with Image.open(BytesIO(image_data)) as saved:
+        assert pixels(saved) == pixels(img)
+
+
 def test_handle_flate__indexed_cmyk_palette():
     """An /Indexed image with a CMYK base is converted to RGB and returned as a PNG.
 
@@ -1341,3 +1443,61 @@ def test_image_file__width_height(directory: str, filename: str) -> None:
     assert image._image_data is not None  # Image loaded now.
 
     assert image.is_inline is ("inline" in filename)
+
+
+@pytest.mark.enable_socket
+@pytest.mark.parametrize(
+    ("url", "name", "page_index", "image_key", "expected_pixels", "expected_color_count"),
+    [
+        pytest.param(
+            "https://github.com/py-pdf/pypdf/files/15210011/Pages.62.73.from.0560-22_WSP.Plan_July.2022_Version.1.pdf",
+            "iss2598a.pdf",
+            0,
+            "~0~",
+            {(0, 0): (50, 66, 65), (4, 100): (64, 75, 77), (2, 205): (32, 51, 59)},
+            255,
+            id="8-bit-named-color-space-no-filter",
+        ),
+        pytest.param(
+            "https://github.com/py-pdf/pypdf/files/15210011/Pages.62.73.from.0560-22_WSP.Plan_July.2022_Version.1.pdf",
+            "iss2598a.pdf",
+            1,
+            "~339~",
+            {(0, 0): (30, 50, 51), (1, 0): (29, 49, 50), (0, 1): (29, 49, 50)},
+            14,
+            id="4-bit-named-color-space-no-filter",
+        ),
+        pytest.param(
+            "https://github.com/user-attachments/files/18058571/9bf7a2e2-72c8-4ac1-b8ae-164df16c8cef.pdf",
+            "iss2998.pdf",
+            0,
+            "~0~",
+            {(0, 0): (74, 110, 169), (15, 15): (255, 255, 255), (29, 29): (74, 110, 169)},
+            36,
+            id="8-bit-color-space-array-no-filter",
+        ),
+        pytest.param(
+            "https://github.com/user-attachments/files/18381775/tika-998719.pdf",
+            "tika-998719.pdf",
+            7,
+            "~0~",
+            {(0, 0): (249, 249, 249), (10, 0): (228, 228, 225), (11, 0): (92, 89, 83), (12, 0): (51, 50, 42)},
+            9,
+            id="8-bit-color-space-array-ascii85-lzw",
+        ),
+    ],
+)
+def test_inline_image_with_indexed_color_space(
+    url, name, page_index, image_key, expected_pixels, expected_color_count
+):
+    """
+    Inline /Indexed images are extracted with the colors of their lookup table.
+
+    ISO 32000-2:2020, 8.6.6.3 "Indexed colour spaces" and 8.9.7 "Inline images"
+    """
+    reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
+
+    img = reader.pages[page_index].images[image_key].image.convert("RGB")
+
+    assert {position: img.getpixel(position) for position in expected_pixels} == expected_pixels
+    assert len(img.getcolors(maxcolors=256)) == expected_color_count

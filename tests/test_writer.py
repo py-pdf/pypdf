@@ -37,6 +37,7 @@ from pypdf.generic import (
     DictionaryObject,
     EncodedStreamObject,
     Fit,
+    FloatObject,
     IndirectObject,
     NameObject,
     NullObject,
@@ -1527,37 +1528,35 @@ def test_named_destination_index__titles_which_are_not_strings():
     ],
 )
 def test_resolve_links__named_destinations(catalog_dests):
-    source = PdfWriter()
-    source.add_blank_page(width=100, height=100)
-    source.add_blank_page(width=100, height=100)
-    source.add_named_destination("Target", 1)
-    link = DictionaryObject({
-        NameObject("/Type"): NameObject("/Annot"),
-        NameObject("/Subtype"): NameObject("/Link"),
-        NameObject("/Rect"): RectangleObject([0, 0, 10, 10]),
-        NameObject("/Dest"): TextStringObject("Target"),
-    })
-    source.pages[0][NameObject("/Annots")] = ArrayObject([source._add_object(link) for _ in range(3)])
-    stream = BytesIO()
-    source.write(stream)
-    reader = PdfReader(stream)
-
     writer = PdfWriter()
     if catalog_dests:
         # Takes precedence when reading the named destinations, but new ones are added to /Names.
         writer.root_object[NameObject("/Dests")] = DictionaryObject()
-    for page in reader.pages:
-        writer.add_page(page)
+    sources = []
+    for title in ("a", "b"):
+        source = PdfWriter(clone_from=_build_reader_with_named_destinations(titles=[title]))
+        link = DictionaryObject({
+            NameObject("/Type"): NameObject("/Annot"),
+            NameObject("/Subtype"): NameObject("/Link"),
+            NameObject("/Rect"): RectangleObject([0, 0, 10, 10]),
+            NameObject("/Dest"): TextStringObject(title),
+        })
+        source.pages[0][NameObject("/Annots")] = ArrayObject([source._add_object(link) for _ in range(3)])
+        writer.add_page(source.pages[0])
+        sources.append(source)
     with mock.patch.object(
         PdfWriter, "_get_named_destinations", autospec=True, side_effect=PdfWriter._get_named_destinations
     ) as get_named_destinations:
         writer.write(BytesIO())
 
-    # Collecting the named destinations is expensive, thus it is done once for all links.
-    assert get_named_destinations.call_count == 1
+    # Collecting the named destinations is expensive, thus it is done once per PDF for all links.
+    collected = [call.args[0] for call in get_named_destinations.call_args_list]
+    assert [collected.count(pdf) for pdf in (*sources, writer)] == [1, 1, 1]
     # Each name is added once, even if it cannot be read back.
-    assert writer.get_named_dest_root()[::2] == ["Target"]
-    assert writer.get_named_dest_root()[1]["/D"][0] == writer.pages[1].indirect_reference
+    names = writer.get_named_dest_root()
+    assert names[::2] == ["a", "b"]
+    # Each link is looked up in the named destinations of its own source.
+    assert [names[1]["/D"][0], names[3]["/D"][0]] == [page.indirect_reference for page in writer.pages]
 
 
 def test_append_with_direct_dests_dictionary():
@@ -1858,8 +1857,15 @@ def test_get_cloned_page_out_of_range_index_is_dropped():
             NameObject("/Subtype"): NameObject("/Link"),
             NameObject("/Dest"): NumberObject(5),
         }),
+        # Action without the required /S entry.
+        DictionaryObject({
+            NameObject("/Subtype"): NameObject("/Link"),
+            NameObject("/A"): DictionaryObject({
+                NameObject("/URI"): TextStringObject("https://example.com"),
+            }),
+        }),
     ],
-    ids=["empty-dest-array", "empty-goto-action-dest", "non-array-dest"],
+    ids=["empty-dest-array", "empty-goto-action-dest", "non-array-dest", "action-without-s"],
 )
 def test_malformed_link_destination_does_not_crash_transfer(annotation):
     """A link with an empty or non-array destination must not abort page transfer."""
@@ -4282,6 +4288,21 @@ def test_increment_writer(caplog):
     writer.write(b)
 
 
+@pytest.mark.parametrize("incremental", [True, False])
+def test_incremental__source_given_as_clone_from(incremental):
+    """The document may be passed as clone_from instead of fileobj."""
+    source = RESOURCE_ROOT / "crazyones.pdf"
+    writer = PdfWriter(clone_from=source, incremental=incremental)
+    assert writer.incremental is incremental
+    assert len(writer.pages) == 1
+
+    b = BytesIO()
+    writer.write(b)
+    expected = BytesIO()
+    PdfWriter(source, incremental=incremental).write(expected)
+    assert b.getvalue() == expected.getvalue()
+
+
 @pytest.mark.enable_socket
 def test_append_pdf_with_dest_without_page(caplog):
     """Tests for #2842"""
@@ -4414,6 +4435,27 @@ def test_inline_image_q_operator_handling(tmp_path):
     )
     assert png_path.is_file()
     assert image_similarity(png_path, expected_png_path) >= 0.99999
+
+
+def test_insert_filtered_annotations__annotation_is_missing_object():
+    """An annotation referencing an object which does not exist is skipped."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(72, 72)
+    link = writer._add_object(DictionaryObject({
+        NameObject("/Subtype"): NameObject("/Link"),
+        NameObject("/A"): DictionaryObject({NameObject("/URI"): TextStringObject("https://example.com")}),
+    }))
+    page[NameObject("/Annots")] = ArrayObject([IndirectObject(9999, 0, writer), link])
+    stream = BytesIO()
+    writer.write(stream)
+    reader = PdfReader(stream)
+
+    appended = PdfWriter()
+    appended.append(reader)
+
+    annotations = appended.pages[0]["/Annots"]
+    assert len(annotations) == 1
+    assert annotations[0]["/A"]["/URI"] == "https://example.com"
 
 
 def test_insert_filtered_annotations__annotations_are_none():
@@ -5725,6 +5767,39 @@ def test_add_annotation__invalid_page_type() -> None:
         writer.add_annotation("0", annotation)
 
 
+@pytest.mark.parametrize("reopen", [False, True], ids=["in_memory", "reopened"])
+def test_add_annotation__preserves_integer_form_flags(reopen: bool) -> None:
+    writer = PdfWriter()
+    page = writer.add_blank_page(150, 150)
+    writer.add_annotation(
+        page,
+        {
+            "/Subtype": "/Widget",
+            "/FT": "/Ch",
+            "/T": "Plan",
+            "/Rect": [10.5, 10, 140, 80],
+            "/Ff": 0,
+            "/Opt": ["Medical", "Dental"],
+        },
+    )
+    writer.reattach_fields(page)
+
+    if reopen:
+        output = BytesIO()
+        writer.write(output)
+        writer = PdfWriter(clone_from=PdfReader(output))
+        page = writer.pages[0]
+
+    writer.update_page_form_field_values(page, {"Plan": "Dental"}, auto_regenerate=False)
+
+    widget = page["/Annots"][0].get_object()
+    assert widget["/V"] == "Dental"
+    assert isinstance(widget["/Ff"], NumberObject)
+    assert widget["/Ff"] == 0
+    assert isinstance(widget["/Rect"][0], FloatObject)
+    assert widget["/Rect"][0] == 10.5
+
+
 def test_clean_page__named_destination_in_action() -> None:
     """
     clean_page() converts the name of a named destination in a go-to action to a string.
@@ -5913,3 +5988,68 @@ def test_get_filtered_outline__outline_maximum_depth(method_name: str, extra_par
             LimitReachedError, match=r"^Maximum outline depth reached: 2 > 1\.$",
     ):
         method(*extra_parameters, fileobj=reader)
+
+
+@pytest.mark.parametrize("by", ["page", "reference"])
+def test_remove_page__equal_pages(by):
+    """Removing a page removes that page, not the first one that has the same content."""
+    writer = PdfWriter()
+    for _ in range(3):
+        writer.add_blank_page(width=200, height=200)
+    pages = list(writer.pages)
+    target = pages[1] if by == "page" else pages[1].indirect_reference
+
+    writer.remove_page(target)
+
+    assert len(writer.pages) == 2
+    assert writer.pages[0].indirect_reference == pages[0].indirect_reference
+    assert writer.pages[1].indirect_reference == pages[2].indirect_reference
+
+
+def test_get_reference__equal_objects():
+    """The reference is the one of the object itself, not of the first equal object."""
+    writer = PdfWriter()
+    first = writer._add_object(DictionaryObject({NameObject("/A"): NumberObject(1)}))
+    second = writer._add_object(DictionaryObject({NameObject("/A"): NumberObject(1)}))
+    assert first != second
+
+    assert writer.get_reference(second.get_object()) == second
+    assert writer.get_reference(first.get_object()) == first
+
+
+def _clone_and_count_pages(reader: PdfReader) -> int:
+    writer = PdfWriter(clone_from=reader)
+    output = BytesIO()
+    writer.write(output)
+    return len(PdfReader(BytesIO(output.getvalue())).pages)
+
+
+@pytest.mark.parametrize(
+    "trailer_size",
+    [
+        pytest.param(None, id="missing"),
+        pytest.param(NameObject("/Name"), id="name"),
+        pytest.param(TextStringObject("3"), id="string"),
+        pytest.param(FloatObject("3.0"), id="float"),
+    ],
+)
+def test_clone_from_reader__with_unusable_trailer_size(trailer_size: Any) -> None:
+    """Cloning tolerates a /Size that the reader would treat as 0.
+
+    The reader falls back to 0 when /Size is missing or is not a number, so
+    cloning such a document must not raise KeyError or TypeError; it takes the
+    usual "object count exceeds trailer size" path instead.
+    """
+    reader = PdfReader(RESOURCE_ROOT / "toy.pdf")
+    if trailer_size is None:
+        del reader.trailer["/Size"]
+    else:
+        reader.trailer[NameObject("/Size")] = trailer_size
+    assert _clone_and_count_pages(reader) == 1
+
+
+def test_clone_from_reader__with_indirect_trailer_size() -> None:
+    """An indirect /Size is resolved before it is compared with the object count."""
+    reader = PdfReader(RESOURCE_ROOT / "toy.pdf")
+    reader.trailer[NameObject("/Size")] = IndirectObject(1, 0, reader)
+    assert _clone_and_count_pages(reader) == 1
