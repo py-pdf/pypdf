@@ -31,12 +31,14 @@
 from typing import TYPE_CHECKING, cast
 
 from .._utils import logger_warning
+from ..constants import AnnotationDictionaryAttributes, GoToActionArguments, PageAttributes
 from . import ArrayObject, DictionaryObject, IndirectObject, PdfObject, TextStringObject, is_null_or_none
 
 if TYPE_CHECKING:
     from .._page import PageObject
     from .._reader import PdfReader
     from .._writer import PdfWriter
+    from . import Destination
 
 
 class NamedReferenceLink:
@@ -47,8 +49,22 @@ class NamedReferenceLink:
         self._reference = reference
         self._source_pdf = source_pdf
 
-    def find_referenced_page(self) -> IndirectObject | None:
-        destination = self._source_pdf.named_destinations.get(str(self._reference))
+    def find_referenced_page(
+        self,
+        *,
+        named_destinations: dict[str, "Destination"] | None = None,
+    ) -> IndirectObject | None:
+        """
+        Find the page in the source PDF which the named destination of the link points to.
+
+        Args:
+            named_destinations: Named destinations of the source PDF. Collecting them
+                is expensive if the source is a PdfWriter, thus callers resolving
+                many links should pass them.
+        """
+        if named_destinations is None:
+            named_destinations = self._source_pdf.named_destinations
+        destination = named_destinations.get(str(self._reference))
         if not destination:
             return None
         page = destination.page
@@ -108,8 +124,8 @@ def extract_links(new_page: "PageObject", old_page: "PageObject") -> list[tuple[
     Non-link annotations are ignored before pairing to avoid dropping valid
     links when one page includes additional non-link annotation entries.
     """
-    new_annotations = new_page.get("/Annots", ArrayObject()).get_object()
-    old_annotations = old_page.get("/Annots", ArrayObject()).get_object()
+    new_annotations = new_page.get(PageAttributes.ANNOTS, ArrayObject()).get_object()
+    old_annotations = old_page.get(PageAttributes.ANNOTS, ArrayObject()).get_object()
     if is_null_or_none(new_annotations):
         new_annotations = ArrayObject()
     if is_null_or_none(old_annotations):
@@ -149,17 +165,17 @@ def extract_links(new_page: "PageObject", old_page: "PageObject") -> list[tuple[
 def _build_link(indirect_object: IndirectObject, page: "PageObject") -> ReferenceLink | None:
     src = cast("PdfReader", page.pdf)
     link = cast(DictionaryObject, indirect_object.get_object())
-    if (not isinstance(link, DictionaryObject)) or link.get("/Subtype") != "/Link":
+    if (not isinstance(link, DictionaryObject)) or link.get(AnnotationDictionaryAttributes.Subtype) != "/Link":
         return None
 
     if "/A" in link:
         action = cast(DictionaryObject, link["/A"])
-        if action.get("/S") != "/GoTo":
+        if action.get(GoToActionArguments.S) != "/GoTo":
             return None
 
-        if "/D" not in action:
+        if GoToActionArguments.D not in action:
             return None
-        return _create_link(action["/D"], src)
+        return _create_link(action[GoToActionArguments.D], src)
 
     if "/Dest" in link:
         return _create_link(link["/Dest"], src)

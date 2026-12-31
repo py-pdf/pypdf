@@ -915,6 +915,11 @@ def _xobj_to_image(
     # An empty array is a valid way of saying that no filter is applied: treat it
     # like a missing /Filter entry rather than raising IndexError on the lookup.
     last_filter = filters[-1] if filters and isinstance(filters, list) else filters
+    if getattr(x_object, "_accept_filter_abbreviations", False):
+        # get_data() above has already decoded the data with the full filter names.
+        from ..filters import _expand_filter_name  # noqa: PLC0415
+
+        last_filter = _expand_filter_name(last_filter)
     decode_parms = x_object.get(StreamAttributes.DECODE_PARMS)
     if decode_parms and isinstance(decode_parms, (tuple, list)):
         decode_parms = decode_parms[0]
@@ -924,6 +929,9 @@ def _xobj_to_image(
         decode_parms = {}
 
     bits_per_component = x_object.get(ImageAttributes.BITS_PER_COMPONENT, 8)
+    # The samples of an /Indexed image are indices into the lookup table of its
+    # color space, whatever the filter is. _handle_flate() applies the table.
+    is_indexed = isinstance(color_space, ArrayObject) and bool(color_space) and color_space[0] == "/Indexed"
 
     extension = None
     if last_filter in (FilterTypes.FLATE_DECODE, FilterTypes.RUN_LENGTH_DECODE):
@@ -941,17 +949,28 @@ def _xobj_to_image(
         try:
             img = _create_image_from_buffer(buf=BytesIO(data), formats=("TIFF", "PNG"))
         except UnidentifiedImageError:
-            # Not a TIFF or PNG container: interpret the data as raw pixel samples.
-            fallback_mode, fallback_data = _expand_low_bit_samples(
-                mode, size, _reduce_16_bit_samples(data, bits_per_component), color_space
-            )
-            img = _create_image_from_bytes(fallback_mode, size, fallback_data)
-            # There is no format information, thus fall back to the usual one
-            # for the filter.
-            image_format = "TIFF" if last_filter == FilterTypes.LZW_DECODE else "PNG"
+            if is_indexed:
+                img, image_format, extension, _ = _handle_flate(
+                    size,
+                    _reduce_16_bit_samples(data, bits_per_component),
+                    mode,
+                    color_space,
+                    colors,
+                    obj_as_text,
+                )
+            else:
+                # Not a TIFF or PNG container: interpret the data as raw pixel samples.
+                fallback_mode, fallback_data = _expand_low_bit_samples(
+                    mode, size, _reduce_16_bit_samples(data, bits_per_component), color_space
+                )
+                img = _create_image_from_bytes(fallback_mode, size, fallback_data)
+                # There is no format information, thus fall back to the usual one
+                # for the filter.
+                image_format = "TIFF" if last_filter == FilterTypes.LZW_DECODE else "PNG"
+                extension = ".tiff" if image_format == "TIFF" else ".png"
         else:
             image_format = cast(str, img.format)
-        extension = ".tiff" if image_format == "TIFF" else ".png"
+            extension = ".tiff" if image_format == "TIFF" else ".png"
     elif last_filter == FilterTypes.DCT_DECODE:
         if not pillow_parameters and _jpeg_can_be_returned_unchanged(
             x_object, color_space
@@ -992,6 +1011,15 @@ def _xobj_to_image(
         )
     elif mode == "":
         raise PdfReadError(f"ColorSpace field not found in {x_object}")
+    elif is_indexed:
+        img, image_format, extension, _ = _handle_flate(
+            size,
+            _reduce_16_bit_samples(data, bits_per_component),
+            mode,
+            color_space,
+            colors,
+            obj_as_text,
+        )
     else:
         # Images without a filter (for example inline images) reach Pillow
         # directly, so low-bit samples have to be expanded here as well.

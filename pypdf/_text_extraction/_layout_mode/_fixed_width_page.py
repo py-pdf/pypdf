@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from itertools import groupby
 from math import ceil
 from pathlib import Path
-from typing import Any, ClassVar, Literal, TypedDict, cast
+from typing import Any, Literal, TypedDict, cast
 
 from ..._utils import logger_warning
 from ...errors import PyPdfError
@@ -77,8 +77,6 @@ class LayoutTextAssembler:
     (9.4.3, 9.4.4). Text positioning operators start again from the text line
     matrix, which TextState keeps as tm_matrix.
     """
-
-    forms_inherit_text_state: ClassVar[bool] = True
 
     def __init__(
         self,

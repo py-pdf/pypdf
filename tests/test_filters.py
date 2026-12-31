@@ -43,6 +43,7 @@ from pypdf.generic import (
     ContentStream,
     DecodedStreamObject,
     DictionaryObject,
+    EncodedStreamObject,
     IndirectObject,
     NameObject,
     NullObject,
@@ -491,6 +492,47 @@ def test_flatedecode__tiff_predictor__add_16_bit_samples(colors, encoded, expect
     assert FlateDecode.decode(zlib.compress(encoded * 2), parameters) == expected * 2
 
 
+@pytest.mark.parametrize(
+    ("bits", "colors", "columns", "encoded", "expected"),
+    [
+        pytest.param(1, 1, 16, b"\x80\x00", b"\xff\xff", id="one-bit"),
+        pytest.param(2, 1, 5, b"\xe7\x95", b"\xd9\xd5", id="two-bit-padded"),
+        pytest.param(2, 3, 3, b"\x6f\xe6\x00", b"\x6c\x57\x40", id="two-bit-rgb"),
+        pytest.param(4, 3, 2, b"\xf0\x19\x2f", b"\xf0\x18\x20", id="four-bit-rgb"),
+    ],
+)
+def test_flatedecode__tiff_predictor__packed_samples(bits, colors, columns, encoded, expected):
+    """
+    TIFF prediction adds each packed sample to the same channel of the previous pixel.
+
+    This test is a regression test for issue #4703.
+    """
+    parameters = DictionaryObject({
+        NameObject("/Predictor"): NumberObject(2),
+        NameObject("/Colors"): NumberObject(colors),
+        NameObject("/Columns"): NumberObject(columns),
+        NameObject("/BitsPerComponent"): NumberObject(bits),
+    })
+    # Each row starts afresh, and padding bits after the last pixel stay unchanged.
+    assert FlateDecode.decode(zlib.compress(encoded * 2), parameters) == expected * 2
+
+
+def test_flatedecode__tiff_predictor__truncated_last_row():
+    """
+    The TIFF predictor decodes the samples of a last row that is cut off.
+
+    A row has three 4-bit samples and four padding bits. The second row ends
+    after two samples, so its last four bits are a sample and not padding.
+    """
+    parameters = DictionaryObject({
+        NameObject("/Predictor"): NumberObject(2),
+        NameObject("/Colors"): NumberObject(1),
+        NameObject("/Columns"): NumberObject(3),
+        NameObject("/BitsPerComponent"): NumberObject(4),
+    })
+    assert FlateDecode.decode(zlib.compress(b"\x11\x10\x11"), parameters) == b"\x12\x30\x12"
+
+
 @pytest.mark.enable_socket
 def test_rgba():
     """Decode RGB with transparency"""
@@ -848,6 +890,18 @@ def test_flate_decode__not_rectangular(caplog):
     expected_data = BytesIO(get_data_from_url(url=url, name=name))
     assert image_similarity(expected_data, actual_image) == 1
     assert caplog.messages == ["Image data is not rectangular. Adding padding."]
+
+
+def test_jbig2decode__missing_configured_binary(tmp_path):
+    """
+    A configured jbig2dec path that does not exist raises a DependencyError.
+
+    This is a regression test for issue #4760.
+    """
+    with apply_configuration(jbig2dec_binary=str(tmp_path / "jbig2dec")), \
+            pytest.raises(DependencyError, match=r"jbig2dec binary is not available\.") as exc:
+        JBIG2Decode.decode(b"dummy")
+    assert isinstance(exc.value.__cause__, FileNotFoundError)
 
 
 def test_jbig2decode__binary_errors():
@@ -1287,6 +1341,51 @@ def test_deprecate_inline_image_filters():
             match=r"^The filter name /CCF is deprecated and has been removed in pypdf 7\.0\.0\. Use /CCITTFaxDecode instead\.$"  # noqa: E501
     ):
         decode_stream_data(stream)
+
+
+@pytest.mark.enable_socket
+def test_decode_stream_data__filter_abbreviation_in_file(caplog):
+    """
+    Filter abbreviations in streams read from a file are decoded with a warning in non-strict mode.
+
+    This test is a regression test for issue #4371
+    """
+    url = "https://github.com/mozilla/pdf.js/raw/16185b478a66102281557c7a8a2b311e48c72721/test/pdfs/issue10175.pdf"
+    data = get_data_from_url(url=url, name="issue-4371.pdf")
+
+    reader = PdfReader(BytesIO(data))
+    assert "21ST CENTURY INSURANCE COMPANY" in reader.pages[0].extract_text()
+    assert set(caplog.messages) == {
+        "Filter abbreviation /A85 is only allowed for inline images, using /ASCII85Decode.",
+        "Filter abbreviation /Fl is only allowed for inline images, using /FlateDecode.",
+    }
+
+    for writer in (PdfWriter(clone_from=BytesIO(data)), PdfWriter(BytesIO(data), incremental=True)):
+        assert "21ST CENTURY INSURANCE COMPANY" in writer.pages[0].extract_text()
+
+    reader = PdfReader(BytesIO(data), strict=True)
+    with pytest.raises(
+            expected_exception=DeprecationError,
+            match=r"^The filter name /A85 is deprecated and has been removed in pypdf 7\.0\.0\. Use /ASCII85Decode instead\.$"  # noqa: E501
+    ):
+        reader.pages[0].extract_text()
+
+
+@pytest.mark.parametrize(
+    "filter_entry",
+    [
+        pytest.param(ArrayObject(), id="array"),
+        pytest.param(DictionaryObject(), id="dictionary"),
+    ]
+)
+def test_decode_stream_data__filter_abbreviation_in_file__malformed_entry(filter_entry):
+    """A filter entry that is not a name still gives the unsupported filter error."""
+    stream = EncodedStreamObject()
+    stream[NameObject("/Filter")] = ArrayObject([filter_entry])
+    stream._data = b"data"
+    stream._accept_filter_abbreviations = True
+    with pytest.raises(NotImplementedError, match=r"^Unsupported filter "):
+        stream.get_data()
 
 
 def test_decode_stream_data__default_parms_are_dictionary_objects():

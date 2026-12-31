@@ -818,7 +818,7 @@ def test_parse_bfchar__invalid_tokens(caplog):
     assert caplog.messages == ["Ignoring final token of odd-length line b'01 0041 02'."]
 
 
-def _make_japanese_cmap_pdf(cmap_name: str, encoding: str) -> bytes:
+def _make_cjk_cmap_pdf(cmap_name: str, encoding: str, text: str) -> bytes:
     """Minimal PDF with a CIDFont using *cmap_name* as /Encoding, no /ToUnicode."""
     writer = PdfWriter()
     page = writer.add_blank_page(width=612, height=792)
@@ -853,7 +853,7 @@ def _make_japanese_cmap_pdf(cmap_name: str, encoding: str) -> bytes:
     })
     type1_font_ref = writer._add_object(type1_font)
 
-    char_hex = "日本語テスト".encode(encoding).hex().upper()
+    char_hex = text.encode(encoding).hex().upper()
     content_data = (
         "BT\n/F0 14 Tf\n72 720 Td\n(Hello ASCII) Tj\n"
         f"0 -28 Td\n/F1 14 Tf\n<{char_hex}> Tj\nET\n"
@@ -882,18 +882,63 @@ def _make_japanese_cmap_pdf(cmap_name: str, encoding: str) -> bytes:
     [
         ("/90ms-RKSJ-H", "cp932"),
         ("/90ms-RKSJ-V", "cp932"),
+        ("/90msp-RKSJ-H", "cp932"),
+        ("/90msp-RKSJ-V", "cp932"),
+        ("/EUC-H", "euc_jp"),
+        ("/EUC-V", "euc_jp"),
         ("/UniJIS-UTF16-H", "utf-16-be"),
         ("/UniJIS-UTF16-V", "utf-16-be"),
     ],
-    ids=["90ms-RKSJ-H", "90ms-RKSJ-V", "UniJIS-UTF16-H", "UniJIS-UTF16-V"],
 )
 def test_japanese_cmap_encodings(cmap_name: str, python_codec: str, caplog) -> None:
     """Japanese predefined CMaps must be decoded correctly. Resolves #3799."""
-    pdf_bytes = _make_japanese_cmap_pdf(cmap_name, python_codec)
+    pdf_bytes = _make_cjk_cmap_pdf(cmap_name, python_codec, "日本語テスト")
     reader = PdfReader(BytesIO(pdf_bytes))
     text = reader.pages[0].extract_text()
     assert "日本語テスト" in text, f"Japanese text garbled for {cmap_name}"
     assert "Hello ASCII"  in text, f"ASCII baseline broken for {cmap_name}"
+    assert "Advanced encoding" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("cmap_name", "python_codec"),
+    [
+        ("/KSC-EUC-H", "euc_kr"),
+        ("/KSC-EUC-V", "euc_kr"),
+        ("/KSCms-UHC-H", "cp949"),
+        ("/KSCms-UHC-V", "cp949"),
+        ("/KSCms-UHC-HW-H", "cp949"),
+        ("/KSCms-UHC-HW-V", "cp949"),
+        ("/UniKS-UTF16-H", "utf-16-be"),
+        ("/UniKS-UTF16-V", "utf-16-be"),
+    ],
+)
+def test_korean_cmap_encodings(cmap_name: str, python_codec: str, caplog) -> None:
+    """Korean predefined CMaps must be decoded correctly."""
+    pdf_bytes = _make_cjk_cmap_pdf(cmap_name, python_codec, "한국어 시험")
+    text = PdfReader(BytesIO(pdf_bytes)).pages[0].extract_text()
+    assert "한국어 시험" in text
+    assert "Hello ASCII" in text
+    assert "Advanced encoding" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("cmap_name", "python_codec", "expected"),
+    [
+        ("/GBKp-EUC-H", "gb18030", "简体中文ǹ"),
+        ("/GBKp-EUC-V", "gb18030", "简体中文ǹ"),
+        ("/B5pc-H", "cp950", "繁體中文"),
+        ("/B5pc-V", "cp950", "繁體中文"),
+        ("/HKscs-B5-H", "big5hkscs", "香港嘅𨋢"),
+        ("/HKscs-B5-V", "big5hkscs", "香港嘅𨋢"),
+    ],
+)
+def test_chinese_cmap_encodings(cmap_name: str, python_codec: str, expected: str, caplog) -> None:
+    """Chinese predefined CMaps must be decoded correctly."""
+    pdf_bytes = _make_cjk_cmap_pdf(cmap_name, python_codec, expected)
+    text = PdfReader(BytesIO(pdf_bytes)).pages[0].extract_text()
+    assert expected in text
+    assert "Hello ASCII" in text
     assert "Advanced encoding" not in caplog.text
 
 
