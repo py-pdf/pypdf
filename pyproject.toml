@@ -251,8 +251,11 @@ module = [
     "tests.test_actions",
     "tests.test_annotations",
     "tests.test_codecs",
+    "tests.test_configuration",
+    "tests.test_constants",
     "tests.test_pagerange",
     "tests.test_papersizes",
+    "tests.test_pdfa",
     "tests.test_protocols",
 ]
 ignore_errors = false
