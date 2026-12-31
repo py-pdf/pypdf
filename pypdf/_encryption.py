@@ -46,6 +46,7 @@ from pypdf._crypt_providers import (
     rc4_encrypt,
 )
 
+from ._configuration import get_configuration
 from ._utils import logger_warning
 from .errors import PdfReadError
 from .generic import (
@@ -62,6 +63,24 @@ from .generic import (
     TextStringObject,
     create_string_object,
 )
+
+
+def _create_md5(data: bytes = b"") -> "hashlib._Hash":
+    """
+    MD5 as required by the standard security handler up to revision 4.
+
+    Systems in FIPS mode block MD5 unless it is requested with ``usedforsecurity=False``,
+    which only happens if the user explicitly allowed this by configuration.
+    """
+    if get_configuration().allow_md5_for_encryption_in_fips_mode:
+        return hashlib.md5(data, usedforsecurity=False)
+    try:
+        return hashlib.md5(data)
+    except ValueError as exception:
+        raise ValueError(
+            "MD5 is required for RC4 and AES-128 encrypted PDF files, but is blocked on this system "
+            "(for example in FIPS mode)."
+        ) from exception
 
 
 class CryptFilter:
@@ -216,7 +235,7 @@ class AlgV4:
 
         """
         a = _padding(password)
-        u_hash = hashlib.md5(a)
+        u_hash = _create_md5(a)
         u_hash.update(owner_password_entry)
         u_hash.update(struct.pack("<I", permissions))
         u_hash.update(id1_entry)
@@ -226,7 +245,7 @@ class AlgV4:
         length = key_size // 8
         if revision >= 3:
             for _ in range(50):
-                u_hash_digest = hashlib.md5(u_hash_digest[:length]).digest()
+                u_hash_digest = _create_md5(u_hash_digest[:length]).digest()
         return u_hash_digest[:length]
 
     @staticmethod
@@ -272,11 +291,11 @@ class AlgV4:
 
         """
         a = _padding(owner_password)
-        o_hash_digest = hashlib.md5(a).digest()
+        o_hash_digest = _create_md5(a).digest()
 
         if revision >= 3:
             for _ in range(50):
-                o_hash_digest = hashlib.md5(o_hash_digest).digest()
+                o_hash_digest = _create_md5(o_hash_digest).digest()
 
         return o_hash_digest[: key_size // 8]
 
@@ -354,7 +373,7 @@ class AlgV4:
            invocation of the RC4 function and store the 32-byte result as the
            value of the U entry in the encryption dictionary.
         """
-        u_hash = hashlib.md5(_PADDING)
+        u_hash = _create_md5(_PADDING)
         u_hash.update(id1_entry)
         rc4_enc = rc4_encrypt(key, u_hash.digest())
         for i in range(1, 20):
@@ -1051,7 +1070,7 @@ class Encryption:
         if self.version <= 4:
             n = 5 if self.version == 1 else self.key_size // 8
             key_data = key[:n] + pack1 + pack2
-            key_hash = hashlib.md5(key_data)
+            key_hash = _create_md5(key_data)
             rc4_key = key_hash.digest()[: min(n + 5, 16)]
 
             # for AES-128
