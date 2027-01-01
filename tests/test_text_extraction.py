@@ -654,6 +654,10 @@ def test_tj_gap_right_after_a_font_change_is_a_space() -> None:
         pytest.param(b"100 700 Td (m) Tj -2 0 Td (i) Tj", "mi", id="letter-over-a-letter"),
         pytest.param(b"100 700 Td (m) Tj -2.67 0 Td (i) Tj", "mi", id="letter-touching-a-letter"),
         pytest.param(b"100 700 Td (m) Tj -12 0 Td (i) Tj", "m i", id="letter-away-from-a-letter"),
+        # Letters 3 apart, drawn from the last to the first: the spacing of a letter belongs to its width
+        pytest.param(b"3 Tc 100 700 Td (i) Tj -12.996 0 Td (m) Tj", "im", id="letter-spaced-from-the-last-letter"),
+        pytest.param(b"3 Tc 100 700 Td (i) Tj 0 Tc -9.996 0 Td (m) Tj", "im", id="letter-spacing-of-the-last-string"),
+        pytest.param(b"3 Tc 100 700 Td (i) Tj -25 0 Td (m) Tj", "i m", id="letter-spaced-with-a-word-gap"),
         # "CFR" is 24.66 wide: a text of several letters up to a mark drawn before it is a new word
         pytest.param(b"100 700 Td (.) Tj -24.66 0 Td (CFR) Tj", ". CFR", id="text-touching-a-mark"),
         pytest.param(b"100 700 Td (.) Tj -24 0 Td (CFR) Tj", ". CFR", id="text-just-over-a-mark"),
@@ -703,6 +707,26 @@ def test_text_shown_left_of_a_form_xobject() -> None:
     form_content = b"BT /F1 12 Tf 100 0 Td (RIGHT) Tj ET"
     page = PdfReader(_page_with_form_xobject(page_content, [1, 0, 0, 1, 0, 0], form_content)).pages[0]
     assert page.extract_text() == "RIGHT LEFT"
+
+
+@pytest.mark.parametrize(
+    ("text_state", "move", "expected"),
+    [
+        # "LEFT" is 29.34 wide, and the last letter of "RIGHT" starts 30 after its first
+        pytest.param(b"", b"-29.34 0 Td", "RIGHT LEFT", id="up-to-its-start"),
+        pytest.param(b"", b"5 0 Td", "RIGHTLEFT", id="over-the-last-letter"),
+        # The spacing makes that 41.34 and 42, and the scaling then 62.01 and 63
+        pytest.param(b"3 Tc", b"-41.34 0 Td", "RIGHT LEFT", id="letter-spaced-up-to-its-start"),
+        pytest.param(b"3 Tc 150 Tz", b"-62.01 0 Td", "RIGHT LEFT", id="scaled-up-to-its-start"),
+        pytest.param(b"3 Tc 150 Tz", b"10 0 Td", "RIGHTLEFT", id="scaled-over-the-last-letter"),
+    ],
+)
+def test_text_shown_left_in_the_inherited_text_state(text_state: bytes, move: bytes, expected: str) -> None:
+    """A form XObject without a Tf of its own measures text with the font, spacing and scaling at its Do."""
+    page_content = b"/F1 12 Tf " + text_state + b" /Fx Do"
+    form_content = b"BT 200 0 Td (RIGHT) Tj " + move + b" (LEFT) Tj ET"
+    page = PdfReader(_page_with_form_xobject(page_content, [1, 0, 0, 1, 0, 0], form_content)).pages[0]
+    assert page.extract_text() == expected
 
 
 @pytest.mark.parametrize(

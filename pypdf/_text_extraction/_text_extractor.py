@@ -84,8 +84,8 @@ class PlainTextAssembler:
             "str_widths": 0.0,
             "str_height": 0.0,
         }  # will be set to string length calculation result
-        # The last string shown, and its horizontal scaling
-        self._last_run: tuple[TextRun, float] | None = None
+        # The last string shown, with its character spacing and horizontal scaling
+        self._last_run: tuple[TextRun, float, float] | None = None
         # (axis index, min, max) of baselines kept on the current extracted line.
         self._line_span: tuple[int, float, float] | None = None
         # A Td, Tm or T* that no text has been shown after yet, see move_text_position.
@@ -190,16 +190,19 @@ class PlainTextAssembler:
         Measure how far a string and the TJ elements after it reach up to the first word gap.
 
         Returns:
-            The width, the number of character codes shown, and the width of the
-            last character shown before.
+            The width, the number of character codes shown, and how far the last
+            character shown before moved the text position.
 
         """
         last_width = 0.0
         if self._last_run is not None:
-            last_run, horizontal_scaling = self._last_run
+            last_run, character_spacing, horizontal_scaling = self._last_run
             last_width = self.compute_str_widths(
                 last_run.font.get_advance(
-                    last_run.codes[-1:], font_size=last_run.font_size, horizontal_scaling=horizontal_scaling
+                    last_run.codes[-1:],
+                    font_size=last_run.font_size,
+                    character_spacing=character_spacing,
+                    horizontal_scaling=horizontal_scaling,
                 )
             )
         if run is None:
@@ -331,7 +334,9 @@ class PlainTextAssembler:
                 self.output += completed
             advance = run.advance
             if run.codes:
-                self._last_run = run, state.horizontal_scaling
+                # No spacing applies to a str, see measure_shown_string
+                character_spacing = 0.0 if run.is_text else state.character_spacing
+                self._last_run = run, character_spacing, state.horizontal_scaling
         self._actual_str_size["str_widths"] += advance
         self._actual_str_size["str_height"] = run.font_size
 
