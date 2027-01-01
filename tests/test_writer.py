@@ -4,7 +4,7 @@ import re
 import shutil
 import subprocess
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, ItemsView
 from io import BytesIO
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -2645,6 +2645,55 @@ def test_named_dest_page_number():
     b.seek(0)
     writer.append(b)
     assert len(writer.root_object["/Names"]["/Dests"]["/Names"]) == 6
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"CheckBox1": "/Yes", "section.CheckBox1": "/Off"}, "/Off"),
+        ({"section.CheckBox1": "/Off", "CheckBox1": "/Yes"}, "/Yes"),
+        ({"section.CheckBox1": "/Yes"}, "/Yes"),
+        ({"CheckBox1": "/Yes"}, "/Yes"),
+        ({}, "/Off"),
+        ({"unrelated": "/Yes"}, "/Off"),
+        ({"section.CheckBox1": "/Yes", "unrelated": "/Yes", "CheckBox1": "/Off"}, "/Off"),
+    ],
+)
+def test_update_form_fields__qualified_and_short_names(fields, expected):
+    writer = PdfWriter(clone_from=RESOURCE_ROOT / "FormTestFromOo.pdf")
+    page = writer.pages[0]
+    checkbox = next(a.get_object() for a in page["/Annots"] if a.get_object().get("/T") == "CheckBox1")
+    checkbox[NameObject("/TM")] = TextStringObject("section.CheckBox1")
+    writer.update_page_form_field_values(page, fields)
+    assert checkbox["/V"] == expected
+    assert checkbox["/AS"] == expected
+
+
+@pytest.mark.parametrize("stored", [{}, {"CheckBox1": "/Off"}])
+def test_update_form_fields_uses_custom_items(stored):
+    class CustomFields(dict):
+        def items(self) -> ItemsView[str, str]:
+            return {"unrelated": "/Off", "CheckBox1": "/Yes"}.items()
+
+    writer = PdfWriter(clone_from=RESOURCE_ROOT / "FormTestFromOo.pdf")
+    page = writer.pages[0]
+    checkbox = next(a.get_object() for a in page["/Annots"] if a.get_object().get("/T") == "CheckBox1")
+    writer.update_page_form_field_values(page, CustomFields(stored))
+    assert checkbox["/V"] == "/Yes"
+    assert checkbox["/AS"] == "/Yes"
+
+
+@pytest.mark.parametrize("missing_name", ["/TM", "/T"])
+def test_update_form_fields_non_string_name(missing_name):
+    writer = PdfWriter(clone_from=RESOURCE_ROOT / "FormTestFromOo.pdf")
+    page = writer.pages[0]
+    checkbox = next(a.get_object() for a in page["/Annots"] if a.get_object().get("/T") == "CheckBox1")
+    checkbox[NameObject("/TM")] = TextStringObject("CheckBox1")
+    checkbox[NameObject(missing_name)] = NullObject()
+    assert not isinstance(checkbox[missing_name], str)
+    writer.update_page_form_field_values(page, {"CheckBox1": "/Yes"})
+    assert checkbox["/V"] == "/Yes"
+    assert checkbox["/AS"] == "/Yes"
 
 
 def test_update_form_fields(caplog, tmp_path):

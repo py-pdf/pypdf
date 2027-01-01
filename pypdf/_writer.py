@@ -1133,6 +1133,34 @@ class PdfWriter(PdfDocCommon):
 
     FFBITS_NUL = FieldDictionaryAttributes.FfBits(0)
 
+    def _matching_form_fields(
+        self,
+        fields: Mapping[str, str | list[str] | tuple[str, str, float]],
+        annotation: DictionaryObject,
+        parent: DictionaryObject,
+    ) -> Iterable[tuple[str, str | list[str] | tuple[str, str, float], RectangleObject]]:
+        # A dict subclass can expose different entries through items().
+        if type(fields) is dict:
+            if not fields:
+                return
+            rectangle = cast(RectangleObject, annotation[AnnotationDictionaryAttributes.Rect])
+            qualified = self._get_qualified_field_name(parent=parent)
+            short = parent.get("/T")
+            if isinstance(qualified, str) and isinstance(short, str):
+                if qualified == short or short not in fields:
+                    if qualified in fields:
+                        yield qualified, fields[qualified], rectangle
+                    return
+                if qualified not in fields:
+                    yield short, fields[short], rectangle
+                    return
+
+        # Both names can match. Apply them in the caller's original order.
+        for key, value in fields.items():
+            rectangle = cast(RectangleObject, annotation[AnnotationDictionaryAttributes.Rect])
+            if self._get_qualified_field_name(parent=parent) == key or parent.get("/T") == key:
+                yield key, value, rectangle
+
     def update_page_form_field_values(
         self,
         page: PageObject | list[PageObject] | None,
@@ -1205,13 +1233,7 @@ class PdfWriter(PdfDocCommon):
                     PageAttributes.PARENT, DictionaryObject()
                 ).get_object()
 
-            for field, value in fields.items():
-                rectangle = cast(RectangleObject, annotation[AnnotationDictionaryAttributes.Rect])
-                if not (
-                    self._get_qualified_field_name(parent=parent_annotation) == field
-                    or parent_annotation.get("/T", None) == field
-                ):
-                    continue
+            for field, value, rectangle in self._matching_form_fields(fields, annotation, parent_annotation):
                 if (
                     parent_annotation.get("/FT", None) == "/Ch"
                     and "/I" in parent_annotation
