@@ -1959,11 +1959,10 @@ class PageObject(DictionaryObject):
                 default = "/Content"
 
         """
-        assembler = PlainTextAssembler()
+        assembler = PlainTextAssembler(space_width=space_width)
         assembler.initialize_extraction(orientations, visitor_text)
         context = TextExtractionContext(
             pdf,
-            space_width,
             visitor_operand_before,
             visitor_operand_after,
             has_visitor=any(

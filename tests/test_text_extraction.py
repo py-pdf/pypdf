@@ -2330,3 +2330,148 @@ def test_no_space_is_added_before_a_space_of_the_pdf__real_files(name: str, page
     """Word gaps in front of a space character do not double the space in real documents."""
     reader = PdfReader(BytesIO(get_data_from_url(name=name)))
     assert expected in reader.pages[page_index].extract_text()
+
+
+def _page_with_standard_font(content_stream: bytes, base_font: str) -> BytesIO:
+    """Build a single page using /F1 with the given standard Type1 BaseFont."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject(base_font),
+    })
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({
+            NameObject("/F1"): writer._add_object(font),
+        }),
+    })
+
+    content = DecodedStreamObject()
+    content.set_data(content_stream)
+    page[NameObject("/Contents")] = writer._add_object(content)
+
+    buffer = BytesIO()
+    writer.write(buffer)
+    buffer.seek(0)
+    return buffer
+
+
+@pytest.mark.parametrize(
+    ("base_font", "content", "space_width", "expected"),
+    [
+        # Helvetica 10 pt: "a b c d e f g h" is 60.60 pt wide (7 spaces of 278/1000).
+        # "next" starts 3.00 pt (0.30 of font size) later, above 0.475 * space_width / 1000
+        # for space_width in (None, 278, 350, 400), and below it for space_width=700.
+        pytest.param(
+            "/Helvetica",
+            b"BT /F1 10 Tf 72 700 Td (a b c d e f g h) Tj 63.60 0 Td (next) Tj ET",
+            None,
+            "a b c d e f g h next",
+            id="helvetica-spaces-default",
+        ),
+        pytest.param(
+            "/Helvetica",
+            b"BT /F1 10 Tf 72 700 Td (a b c d e f g h) Tj 63.60 0 Td (next) Tj ET",
+            350,
+            "a b c d e f g h next",
+            id="helvetica-spaces-larger-350",
+        ),
+        pytest.param(
+            "/Helvetica",
+            b"BT /F1 10 Tf 72 700 Td (a b c d e f g h) Tj 63.60 0 Td (next) Tj ET",
+            400,
+            "a b c d e f g h next",
+            id="helvetica-spaces-larger-400",
+        ),
+        pytest.param(
+            "/Helvetica",
+            b"BT /F1 10 Tf 72 700 Td (a b c d e f g h) Tj 63.60 0 Td (next) Tj ET",
+            700,
+            "a b c d e f g hnext",
+            id="helvetica-spaces-above-gap-threshold",
+        ),
+        # Same 0.30 gap after a run without spaces ("abcdefgh" is 41.14 pt wide).
+        pytest.param(
+            "/Helvetica",
+            b"BT /F1 10 Tf 72 700 Td (abcdefgh) Tj 44.14 0 Td (next) Tj ET",
+            400,
+            "abcdefgh next",
+            id="helvetica-no-spaces-larger-400",
+        ),
+        pytest.param(
+            "/Helvetica",
+            b"BT /F1 10 Tf 72 700 Td (abcdefgh) Tj 44.14 0 Td (next) Tj ET",
+            700,
+            "abcdefghnext",
+            id="helvetica-no-spaces-above-gap-threshold",
+        ),
+        # Courier 10 pt (every glyph is 6 pt wide): "efg" starts right where "a b c d" ends.
+        pytest.param(
+            "/Courier",
+            b"BT /F1 10 Tf 72 700 Td (a b c d) Tj 42 0 Td (efg) Tj ET",
+            None,
+            "a b c defg",
+            id="courier-no-gap-default",
+        ),
+        pytest.param(
+            "/Courier",
+            b"BT /F1 10 Tf 72 700 Td (a b c d) Tj 42 0 Td (efg) Tj ET",
+            400,
+            "a b c defg",
+            id="courier-no-gap-smaller-400",
+        ),
+        pytest.param(
+            "/Courier",
+            b"BT /F1 10 Tf 72 700 Td (a b c d) Tj 42 0 Td (efg) Tj ET",
+            250,
+            "a b c defg",
+            id="courier-no-gap-smaller-250",
+        ),
+    ],
+)
+def test_extract_text__space_width_does_not_change_measured_space_advance(
+    base_font: str, content: bytes, space_width: float | None, expected: str
+) -> None:
+    """Overriding space_width moves the synthetic-space threshold without distorting space glyph widths."""
+    page = PdfReader(_page_with_standard_font(content, base_font)).pages[0]
+    assert page.extract_text(space_width=space_width) == expected
+
+
+@pytest.mark.parametrize(
+    ("content", "space_width", "expected"),
+    [
+        pytest.param(b"BT /F1 10 Tf 72 700 Td [(a) -150 (b)] TJ ET", None, "a b", id="tj-default-adds-space"),
+        pytest.param(b"BT /F1 10 Tf 72 700 Td [(a) -150 (b)] TJ ET", 400, "ab", id="tj-larger-suppresses-space"),
+        pytest.param(b"BT /F1 10 Tf 72 700 Td [(a) -100 (b)] TJ ET", None, "ab", id="tj-default-keeps-word"),
+        pytest.param(b"BT /F1 10 Tf 72 700 Td [(a) -100 (b)] TJ ET", 200, "a b", id="tj-smaller-adds-space"),
+    ],
+)
+def test_extract_text__space_width_controls_tj_synthetic_space_threshold(
+    content: bytes, space_width: float | None, expected: str
+) -> None:
+    """Overriding space_width controls the synthetic-space threshold for TJ offsets."""
+    page = PdfReader(_page_with_helvetica(content)).pages[0]
+    assert page.extract_text(space_width=space_width) == expected
+
+
+@pytest.mark.parametrize(
+    ("space_width", "expected"),
+    [
+        pytest.param(400, "a b c d e f g h next", id="larger-keeps-real-gap"),
+        pytest.param(700, "a b c d e f g hnext", id="above-gap-suppresses-space"),
+    ],
+)
+def test_extract_text__space_width_applies_in_form_xobject_without_changing_advance(
+    space_width: float, expected: str
+) -> None:
+    """A form XObject inherits the space_width threshold override while keeping the font's space advance."""
+    page = PdfReader(
+        _page_with_form_xobject(
+            page_content=b"/Fx Do",
+            form_matrix=[1, 0, 0, 1, 0, 0],
+            form_content=b"BT /F1 10 Tf 72 700 Td (a b c d e f g h) Tj 63.60 0 Td (next) Tj ET",
+        )
+    ).pages[0]
+    assert page.extract_text(space_width=space_width) == expected

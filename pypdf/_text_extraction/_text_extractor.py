@@ -62,9 +62,12 @@ class PlainTextAssembler:
     width of a space adds a space. Right-to-left text is reversed.
     """
 
-    def __init__(self, *, state: TextState | None = None) -> None:
+    def __init__(self, *, state: TextState | None = None, space_width: float | None = None) -> None:
         # The CTM and the text state, which q saves and Q restores, and the text matrix
         self.state = TextState() if state is None else state
+        # User-supplied space width override for the synthetic-space threshold only;
+        # font glyph advances always use the font's own metrics.
+        self._space_width: float | None = space_width if isinstance(space_width, (float, int)) else None
 
         # Store the last modified matrices; can be an intermediate position
         self.cm_prev: list[float] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
@@ -137,7 +140,7 @@ class PlainTextAssembler:
 
     def create_form_assembler(self, *, xform: StreamObject) -> "PlainTextAssembler":
         """Create the PlainTextAssembler that builds the text of a form XObject."""
-        assembler = PlainTextAssembler(state=self.state.create_form_state())
+        assembler = PlainTextAssembler(state=self.state.create_form_state(), space_width=self._space_width)
         assembler.initialize_extraction(self.orientations, self.visitor_text)
         return assembler
 
@@ -320,4 +323,5 @@ class PlainTextAssembler:
         self._synthetic_space_threshold = self._calculate_synthetic_space_threshold()
 
     def _calculate_synthetic_space_threshold(self) -> float:
-        return .475 * self.state.font.space_width
+        space_width = self._space_width if self._space_width is not None else self.state.font.space_width
+        return 0.475 * space_width
