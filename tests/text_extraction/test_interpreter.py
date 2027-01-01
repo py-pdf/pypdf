@@ -3,10 +3,12 @@
 import gc
 import platform
 import weakref
+from unittest import mock
 
 import pytest
 
 from pypdf import PdfReader
+from pypdf._text_extraction import _text_extractor
 from pypdf._text_extraction._interpreter import TextExtractionContext, TextState, interpret_content
 from pypdf._text_extraction._layout_mode import LayoutTextAssembler
 from pypdf.generic import ArrayObject, DictionaryObject, NameObject, NumberObject, TextStringObject
@@ -369,3 +371,34 @@ def test_form_xobject_without_resources_that_paints_itself_is_extracted_once(
 
     assert page.extract_text(extraction_mode=extraction_mode).strip() == "Form"
     assert "Detected cyclic form XObject reference, skipping /Fx." in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("content", "expected", "checks"),
+    [
+        pytest.param(b"/F1 12 Tf 50 700 Td (a) Tj (b) Tj [(c) -50 (d) 20 (e)] TJ", "abcde", 1, id="no-move"),
+        pytest.param(b"/F1 12 Tf 50 700 Td (a) Tj (b) Tj 50 0 Td (c) Tj (d) Tj", "ab cd", 2, id="move"),
+        pytest.param(b"/F1 12 Tf 50 700 Td (a) Tj 0 -20 Td (b) Tj (c) Tj", "a\nbc", 2, id="line-break"),
+        pytest.param(b"/F1 12 Tf 50 700 Td (a) Tj 2 0 0 1 50 700 cm (b) Tj (c) Tj", "ab\nc", 2, id="cm-in-text-object"),
+        pytest.param(b"/F1 -12 Tf 50 700 Td (a) Tj (b) Tj", "a\nb\n", 3, id="negative-font-size"),
+    ],
+)
+def test_show_text__position_is_checked_once(content: bytes, expected: str, checks: int) -> None:
+    """
+    Strings shown without a move in between continue the line, so their position is checked once.
+
+    ISO 32000-2:2020, 9.4.4: showing a string moves the text position to its end.
+    """
+    page = PdfReader(_page_with_helvetica(b"BT " + content + b" ET")).pages[0]
+    with mock.patch.object(_text_extractor, "crlf_space_check", wraps=_text_extractor.crlf_space_check) as check:
+        assert page.extract_text() == expected
+    assert check.call_count == checks
+
+
+def test_show_text__empty_string_after_restored_graphics_state() -> None:
+    """A visitor gets the matrices at the position of the text, not those of a graphics state restored before it."""
+    content = b"BT /F1 12 Tf 50 700 Td (a) Tj q 2 0 0 2 0 0 cm Q () Tj (b) Tj ET"
+    page = PdfReader(_page_with_helvetica(content)).pages[0]
+    matrices = {}
+    page.extract_text(visitor_text=lambda text, cm, *_: matrices.update({text: cm}))
+    assert matrices["a"] == matrices["b"] == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]

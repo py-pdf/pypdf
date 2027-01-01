@@ -69,6 +69,8 @@ class PlainTextAssembler:
         # Store the last modified matrices; can be an intermediate position
         self.cm_prev: list[float] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
         self.tm_prev: list[float] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+        # Their product, None if it was not needed yet
+        self._matrix_prev: list[float] | None = None
 
         # Store the position at the beginning of building the text
         self.memo_cm: list[float] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
@@ -191,7 +193,38 @@ class PlainTextAssembler:
         if run is not None:
             self._previous_synthetic_space_threshold = None
             self._add_run(run=run)
+            if self._is_position_checked():
+                return
         self._post_process_text_operation(0.0)
+
+    def _get_matrix(self) -> list[float]:
+        """Return the text matrix x CTM, without calculating it again for the position checked last."""
+        state = self.state
+        if self.tm_prev != state.tm_matrix or self.cm_prev != state.cm_matrix:
+            return mult(state.tm_matrix, state.cm_matrix)
+        if self._matrix_prev is None:
+            self._matrix_prev = mult(state.tm_matrix, state.cm_matrix)
+        return self._matrix_prev
+
+    def _is_position_checked(self) -> bool:
+        """
+        Tell whether the line and word-gap checks would change nothing after a shown string.
+
+        They already ran for a string shown without a move since the last one. The baseline is the same,
+        and only a size or width that is not positive makes no move a line break or a word gap.
+        """
+        state = self.state
+        matrix = self._matrix_prev
+        return (
+            matrix is not None
+            and self._line_span is not None
+            # After a line break, the line starts again at this baseline
+            and self.text[-1:] not in ("", "\n")
+            and state.font_size > 0
+            and self._synthetic_space_threshold * state.font_size * (matrix[0]**2 + matrix[1]**2) > 0
+            and self.tm_prev == state.tm_matrix
+            and self.cm_prev == state.cm_matrix
+        )
 
     def adjust_text_position(self, *, offset: float) -> None:
         """Add a space for a word gap in a TJ array and count the offset in the text width."""
@@ -252,6 +285,7 @@ class PlainTextAssembler:
                 font_state.str_height,
                 self._line_span,
             )
+            self._matrix_prev = None
             # The check either adds a space to the text or moves the text to the output.
             if len(self.text) > text_length:
                 self._has_added_space = True
@@ -265,7 +299,7 @@ class PlainTextAssembler:
         """Add a string shown in an extracted orientation; count its width."""
         state = self.state
         advance = 0.0
-        if orient(mult(state.tm_matrix, state.cm_matrix)) in self.orientations:
+        if orient(self._get_matrix()) in self.orientations:
             if self._has_added_space:
                 self._remove_added_space(run=run)
             if run.is_text:
