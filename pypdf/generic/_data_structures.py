@@ -39,6 +39,7 @@ from functools import cache
 from io import BytesIO
 from typing import (
     Any,
+    ClassVar,
     NamedTuple,
     Optional,
     Union,
@@ -1539,6 +1540,8 @@ class ContentStream(DecodedStreamObject):
     * when .operations is set, ._data is set to None.
     """
     _OPERATOR_LENGTH_LIMIT = 128
+    # Matches whole operations that the parsing leaves out, see TextContentStream.
+    _SKIPPED_OPERATIONS: ClassVar[re.Pattern[bytes] | None] = None
 
     def __init__(
         self,
@@ -1714,7 +1717,14 @@ class ContentStream(DecodedStreamObject):
         position = 0
         operands: list[int | str | PdfObject] = []
         parsing_budget = StreamParsingBudget(remaining_budget=get_configuration().stream_parsing_work_maximum_count)
+        skipped_operations = self._SKIPPED_OPERATIONS
         while True:
+            if skipped_operations is not None and not operands:
+                match = skipped_operations.match(data, position)
+                if match is not None:
+                    self._check_limits(parsing_budget=parsing_budget, token_decrement=len(match[0].split()))
+                    position = match.end()
+                    continue
             match = _CONTENT_STREAM_SIMPLE_TOKEN.match(data, position)
             if match is not None:
                 self._check_limits(parsing_budget=parsing_budget, token_decrement=1)
@@ -1839,6 +1849,27 @@ class ContentStream(DecodedStreamObject):
         if not self._data and self._operations:
             self.get_data()  # this ensures ._data is rebuilt
         super().write_to_stream(stream)
+
+
+class TextContentStream(ContentStream):
+    """
+    A content stream whose operations leave out those that only draw.
+
+    Text extraction has no use for paths, colors and line styles, which make
+    up most of a drawing. Their operands are numbers only, so a run of such
+    operations is found in one match instead of one match for each token.
+    """
+
+    _SKIPPED_OPERATIONS = re.compile(
+        # Limited, so that a long run does not need much memory
+        rb"(?:"
+        # At most six operands, in the form and length that _CONTENT_STREAM_SIMPLE_TOKEN allows
+        rb"(?:[\t\n\f\r ]*[+-]?(?:\d{1,23}(?:\.\d{0,22})?|\.\d{1,22})(?=[\t\n\f\r ])){0,6}"
+        rb"[\t\n\f\r ]*"
+        # Path, clipping, color and line style operators
+        rb"(?:[mlhcvySsFnwJjMigGkK]|re|[fBbW]\*?|rg|RG|scn?|SCN?|EMC)(?=[\t\n\f\r ])"
+        rb"){1,200}"
+    )
 
 
 # Bound comment scanning without consuming Python recursion depth.
