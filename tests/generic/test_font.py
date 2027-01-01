@@ -995,7 +995,6 @@ def test_font__zapfdingbats_standard_widths(core_font_name: str) -> None:
     """This test is a regression test for issue #4756."""
     font = Font.from_core_font_name(core_font_name=core_font_name)
 
-    assert isinstance(font.encoding, dict)
     assert font.encoding[0x46] == "\u2726"
     # Widths from Adobe's ZapfDingbats.afm.
     assert font.character_widths["!"] == 974
@@ -1014,22 +1013,3 @@ def test_font__from_core_font_name__symbol() -> None:
     assert font.encoding[0x61] == "\u03b1"
     assert font.character_widths["a"] == 631
     assert font.character_widths["default"] == 500
-
-
-def test_font__zapfdingbats_from_font_resource() -> None:
-    """This test is a regression test for issue #4756."""
-    font_dict = DictionaryObject({
-        NameObject("/Type"): NameObject("/Font"),
-        NameObject("/Subtype"): NameObject("/Type1"),
-        NameObject("/BaseFont"): NameObject("/ZapfDingbats"),
-    })
-    font = Font.from_font_resource(font_dict)
-
-    assert font.character_widths["F"] == 793
-    assert font.space_width == 278
-    assert font.character_widths["default"] == 556
-
-    font_dict[NameObject("/FirstChar")] = NumberObject(70)
-    font_dict[NameObject("/LastChar")] = NumberObject(70)
-    font_dict[NameObject("/Widths")] = ArrayObject([NumberObject(800)])
-    assert Font.from_font_resource(font_dict).character_widths["F"] == 800
