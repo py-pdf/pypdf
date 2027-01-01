@@ -693,6 +693,11 @@ def test_tj_gap_right_after_a_font_change_is_a_space() -> None:
         pytest.param(b"100 700 Td (S) Tj -8 0 Td (k=1) Tj", "Sk=1", id="limit-of-a-sum"),
         # The first string alone ends before the sum, the strings together are drawn over it
         pytest.param(b"100 700 Td (S) Tj -12 0 Td [(k) 20 (=1)] TJ", "Sk=1", id="kerned-limit-of-a-sum"),
+        # "A" is 8 wide and the number moves the next text, not the "A", so the "B" ends a word gap before it
+        pytest.param(b"100 700 Td [(A) 700] TJ -12 0 Td (B) Tj", "A B", id="number-after-the-last-string"),
+        pytest.param(b"100 700 Td [(A) -100] TJ -8.05 0 Td (B) Tj", "AB", id="touching-with-a-number-after-it"),
+        # A page number drawn from its last digit to its first. A digit is 6.672 wide
+        pytest.param(b"100 700 Td (.) Tj -6.68 0 Td [(3) 1112 (2)] TJ", ".32", id="digits-from-the-last-one"),
     ],
 )
 def test_text_shown_left_of_the_previous_text(content_stream: bytes, expected: str) -> None:
@@ -1434,8 +1439,10 @@ def test_extract_xform_text__one_form_of_a_page():
     assert text in page.extract_text()
 
 
-def _create_page_with_utf16_cmap_font(data: bytes) -> PageObject:
-    """Build a page that shows `data` with a Type0 font of the UniGB-UTF16-H CMap."""
+def _create_page_with_utf16_cmap_font(
+    data: bytes, *, cmap: str = "/UniGB-UTF16-H", operators: bytes = b""
+) -> PageObject:
+    """Build a page that shows `data` with a Type0 font of a UTF-16 CMap, followed by `operators`."""
     writer = PdfWriter()
     page = writer.add_blank_page(width=612, height=792)
     cid_font = DictionaryObject({
@@ -1448,19 +1455,34 @@ def _create_page_with_utf16_cmap_font(data: bytes) -> PageObject:
         NameObject("/Type"): NameObject("/Font"),
         NameObject("/Subtype"): NameObject("/Type0"),
         NameObject("/BaseFont"): NameObject("/STSong-Light"),
-        NameObject("/Encoding"): NameObject("/UniGB-UTF16-H"),
+        NameObject("/Encoding"): NameObject(cmap),
         NameObject("/DescendantFonts"): ArrayObject([writer._add_object(cid_font)]),
     })
     page[NameObject("/Resources")] = DictionaryObject({
         NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)})
     })
     content = DecodedStreamObject()
-    content.set_data(b"BT /F1 12 Tf 1 0 0 1 72 700 Tm <" + data.hex().encode() + b"> Tj ET")
+    content.set_data(b"BT /F1 12 Tf 1 0 0 1 72 700 Tm <" + data.hex().encode() + b"> Tj " + operators + b" ET")
     page[NameObject("/Contents")] = writer._add_object(content)
 
     buffer = BytesIO()
     writer.write(buffer)
     return PdfReader(buffer).pages[0]
+
+
+@pytest.mark.parametrize(
+    ("cmap", "expected"),
+    [
+        pytest.param("/UniGB-UTF16-H", "中文 中文", id="across"),
+        # Each string is a column, so how wide it is does not tell whether the next column is a new word
+        pytest.param("/UniGB-UTF16-V", "中文中文", id="downwards"),
+    ],
+)
+def test_text_shown_left_of_the_previous_text__writing_direction(cmap: str, expected: str) -> None:
+    """Only the widths of text that is written across the page tell where it ends."""
+    data = b"\x4e\x2d\x65\x87"
+    page = _create_page_with_utf16_cmap_font(data, cmap=cmap, operators=b"-28 0 Td <4e2d6587> Tj")
+    assert page.extract_text() == expected
 
 
 @pytest.mark.parametrize("extraction_mode", ["plain", "layout"])

@@ -27,6 +27,7 @@
 # ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 
+import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import partial
@@ -86,6 +87,8 @@ class PlainTextAssembler:
         }  # will be set to string length calculation result
         # The last string shown, with its character spacing and horizontal scaling
         self._last_run: tuple[TextRun, float, float] | None = None
+        # How far the numbers after it in its TJ array moved the text position
+        self._offset_after_last_run = 0.0
         # (axis index, min, max) of baselines kept on the current extracted line.
         self._line_span: tuple[int, float, float] | None = None
         # A Td, Tm or T* that no text has been shown after yet, see move_text_position.
@@ -190,8 +193,8 @@ class PlainTextAssembler:
         Measure how far a string and the TJ elements after it reach up to the first word gap.
 
         Returns:
-            The width, the number of character codes shown, and how far the last
-            character shown before moved the text position.
+            The width, the number of character codes shown, and how far the text
+            position moved since the start of the last character shown before.
 
         """
         last_width = 0.0
@@ -204,10 +207,15 @@ class PlainTextAssembler:
                     character_spacing=character_spacing,
                     horizontal_scaling=horizontal_scaling,
                 )
+                + self._offset_after_last_run
             )
         if run is None:
             return 0.0, 0, last_width
         state = self.state
+        encoding = state.font_resource.get("/Encoding") if state.font_resource else None
+        if isinstance(encoding, str) and encoding.endswith("V"):
+            # Such a font writes downwards, so its widths do not tell where the text ends.
+            return math.inf, 0, last_width
         width = end = run.advance
         length = len(run.codes)
         for element in following:
@@ -221,6 +229,9 @@ class PlainTextAssembler:
                 if -element >= self._synthetic_space_threshold:
                     break
                 width -= float(element) * state.font_size * state.horizontal_scaling
+                if length and width < 0:
+                    # The next string starts left of this one, like in a word drawn from its last letter to its first.
+                    break
         return self.compute_str_widths(end), length, last_width
 
     def show_text(self, *, run: TextRun | None, following: Iterable[Any] = ()) -> None:
@@ -250,7 +261,8 @@ class PlainTextAssembler:
             return
         # The offset moved the pen, so it counts towards the width and the added space does not.
         # Like the glyph widths, it is scaled horizontally.
-        str_widths = self._actual_str_size["str_widths"] - offset * self.state.font_size * self.state.horizontal_scaling
+        advance = -offset * self.state.font_size * self.state.horizontal_scaling
+        str_widths = self._actual_str_size["str_widths"] + advance
         # A Tf just before this TJ has already moved the text to the output.
         previous = self.text or self.output
         # A positive offset moves the next glyph back (kerning), so only a negative one can be a gap.
@@ -259,6 +271,7 @@ class PlainTextAssembler:
             # No space is added in an orientation that is not extracted.
             self._has_added_space = self.text.endswith(" ")
         self._actual_str_size["str_widths"] = str_widths
+        self._offset_after_last_run += advance
 
     def _font_state(self) -> _FontState:
         """Return the font values the line and word-gap checks use for the current text."""
@@ -337,6 +350,7 @@ class PlainTextAssembler:
                 # No spacing applies to a str, see measure_shown_string
                 character_spacing = 0.0 if run.is_text else state.character_spacing
                 self._last_run = run, character_spacing, state.horizontal_scaling
+                self._offset_after_last_run = 0.0
         self._actual_str_size["str_widths"] += advance
         self._actual_str_size["str_height"] = run.font_size
 
