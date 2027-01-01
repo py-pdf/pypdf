@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from pypdf import PdfReader, PdfWriter
+from pypdf.actions import JavaScript
 from pypdf.annotations import (
     AnnotationDictionary,
     Ellipse,
@@ -20,16 +21,19 @@ from pypdf.annotations import (
     Text,
 )
 from pypdf.constants import AnnotationFlag
-from pypdf.errors import PdfReadError
+from pypdf.errors import ParseError, PdfReadError
 from pypdf.generic import (
     ArrayObject,
     DictionaryObject,
     Fit,
     FloatObject,
+    IndirectObject,
     NameObject,
+    NullObject,
     NumberObject,
     RectangleObject,
     TextStringObject,
+    is_null_or_none,
 )
 
 from . import RESOURCE_ROOT, get_data_from_url
@@ -759,3 +763,158 @@ def test_clone_and_replicate_annotation(annotation: AnnotationDictionary) -> Non
         # The copy must not share its entries with the source annotation.
         copy[NameObject("/Test")] = NumberObject(1)
         assert "/Test" not in annotation
+
+
+def test_link_add_action__external_link_chains_after_uri() -> None:
+    """Adding an action to an external Link chains it after the /URI action."""
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+
+    annotation = Link(
+        rect=(50, 550, 200, 650),
+        url="https://martin-thoma.com/",
+    )
+    js_code = "this.print({bUI:true,bSilent:false,bShrinkToFit:true});"
+    annotation.add_action(JavaScript(js_code))
+    writer.add_annotation(page_number=0, annotation=annotation)
+
+    buf = BytesIO()
+    writer.write(buf)
+    buf.seek(0)
+
+    annots = PdfReader(buf).pages[0]["/Annots"]
+    assert isinstance(annots, ArrayObject)
+    link = annots[0].get_object()
+    assert isinstance(link, DictionaryObject)
+
+    uri_action = link["/A"]
+    assert isinstance(uri_action, DictionaryObject)
+    assert uri_action["/Type"] == NameObject("/Action")
+    assert uri_action["/S"] == NameObject("/URI")
+    assert uri_action["/URI"] == TextStringObject("https://martin-thoma.com/")
+
+    next_action = uri_action["/Next"]
+    assert isinstance(next_action, DictionaryObject)
+    assert next_action["/Type"] == NameObject("/Action")
+    assert next_action["/S"] == NameObject("/JavaScript")
+    assert next_action["/JS"] == TextStringObject(js_code)
+    assert is_null_or_none(next_action["/Next"])
+
+
+def test_link_add_action__multiple_actions_chain_next() -> None:
+    """Calling add_action repeatedly appends each action via /Next."""
+    annotation = Link(rect=(0, 0, 100, 100), url="https://example.com/")
+    annotation.add_action(JavaScript("app.alert('first');"))
+    annotation.add_action(JavaScript("app.alert('second');"))
+
+    uri_action = annotation["/A"]
+    assert isinstance(uri_action, DictionaryObject)
+    first = uri_action["/Next"]
+    assert isinstance(first, DictionaryObject)
+    second = first["/Next"]
+    assert isinstance(second, DictionaryObject)
+
+    assert uri_action["/S"] == NameObject("/URI")
+    assert first["/JS"] == TextStringObject("app.alert('first');")
+    assert second["/JS"] == TextStringObject("app.alert('second');")
+    assert is_null_or_none(second["/Next"])
+
+
+@pytest.mark.parametrize("existing_action", [None, NullObject()])
+def test_link_add_action__without_existing_action(existing_action: NullObject | None) -> None:
+    """When /A is absent or null, add_action sets /A directly."""
+    annotation = Link(rect=(0, 0, 100, 100), url="https://example.com/")
+    if existing_action is None:
+        del annotation[NameObject("/A")]
+    else:
+        annotation[NameObject("/A")] = existing_action
+
+    annotation.add_action(JavaScript("app.alert('only');"))
+
+    action = annotation["/A"]
+    assert isinstance(action, DictionaryObject)
+    assert action["/Type"] == NameObject("/Action")
+    assert action["/S"] == NameObject("/JavaScript")
+    assert action["/JS"] == TextStringObject("app.alert('only');")
+    assert is_null_or_none(action["/Next"])
+
+
+def test_link_add_action__internal_link_with_dest_raises() -> None:
+    """Per ISO 32000-2:2020 Table 176, /A and /Dest cannot coexist on a Link."""
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    writer.add_blank_page(width=200, height=200)
+    annotation = Link(rect=(0, 0, 100, 100), target_page_index=1)
+
+    with pytest.raises(
+        ValueError,
+        match=r"^Cannot add an action to a link annotation that already has a '/Dest' entry\.$",
+    ):
+        annotation.add_action(JavaScript("app.alert('invalid');"))
+
+    assert "/A" not in annotation
+    assert "/Dest" in annotation
+
+
+def test_link_add_action__invalid_existing_action_raises_parse_error() -> None:
+    """A non-dictionary /A entry raises ParseError."""
+    annotation = Link(rect=(0, 0, 100, 100), url="https://example.com/")
+    annotation[NameObject("/A")] = NameObject("/xyzzy")
+
+    with pytest.raises(
+        ParseError,
+        match=(
+            r"^The type in an annotation object's action key must be a DictionaryObject: "
+            r"received type NameObject\.$"
+        ),
+    ):
+        annotation.add_action(JavaScript("app.alert('bad');"))
+
+
+def test_link_add_action__invalid_next_raises_type_error() -> None:
+    """An invalid /Next entry on an existing /A action raises TypeError."""
+    annotation = Link(rect=(0, 0, 100, 100), url="https://example.com/")
+    uri_action = annotation["/A"]
+    assert isinstance(uri_action, DictionaryObject)
+    uri_action[NameObject("/Next")] = NameObject("/xyzzy")
+
+    with pytest.raises(
+        TypeError,
+        match=(
+            r"^An action dictionary’s Next entry must be an Action dictionary "
+            r"or an array of Action dictionaries: received type NameObject\.$"
+        ),
+    ):
+        annotation.add_action(JavaScript("app.alert('bad');"))
+
+
+def test_link_add_action__indirect_action_stays_indirect() -> None:
+    """An indirect /A action remains indirect when chaining a new action."""
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    annotation = Link(rect=(0, 0, 100, 100), url="https://example.com/")
+    annotation[NameObject("/A")] = writer._add_object(annotation["/A"])
+    writer.add_annotation(page_number=0, annotation=annotation)
+
+    buf = BytesIO()
+    writer.write(buf)
+    buf.seek(0)
+
+    annots = PdfReader(buf).pages[0]["/Annots"]
+    assert isinstance(annots, ArrayObject)
+    raw_link = annots[0].get_object()
+    assert isinstance(raw_link, DictionaryObject)
+
+    # Reconstruct as Link sharing the parsed entries (including indirect /A).
+    link = Link(rect=(0, 0, 100, 100), url="https://example.com/")
+    link.clear()
+    link.update(raw_link)
+    link.add_action(JavaScript("app.alert('indirect');"))
+
+    action_ref = link.raw_get("/A")
+    assert isinstance(action_ref, IndirectObject)
+    resolved = action_ref.get_object()
+    assert isinstance(resolved, DictionaryObject)
+    next_action = resolved["/Next"]
+    assert isinstance(next_action, DictionaryObject)
+    assert next_action["/JS"] == TextStringObject("app.alert('indirect');")
