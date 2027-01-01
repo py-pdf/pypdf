@@ -550,6 +550,25 @@ class ImageFile:
         )
 
 
+def _scale_annotation_points(annotation: DictionaryObject, sx: float, sy: float) -> None:
+    """Scale the coordinates which an annotation stores besides its /Rect."""
+    for key in ("/QuadPoints", "/L", "/Vertices", "/CL", "/RD", "/InkList"):
+        if key not in annotation:
+            continue
+        value = annotation[key]
+        if not isinstance(value, ArrayObject):
+            continue
+        # /InkList is an array of paths, the other entries are a single flat array.
+        paths = [path.get_object() for path in value] if key == "/InkList" else [value]
+        for path in paths:
+            if not isinstance(path, ArrayObject):
+                continue
+            for index, coordinate in enumerate(path):
+                number = coordinate.get_object()
+                if isinstance(number, (NumberObject, FloatObject)):
+                    path[index] = FloatObject(float(number) * (sy if index % 2 else sx))
+
+
 class VirtualListImages(Sequence[ImageFile]):
     """
     Provides access to images referenced within a page.
@@ -1810,6 +1829,7 @@ class PageObject(DictionaryObject):
                             rectangle[1] = FloatObject(float(rectangle[1]) * sy)
                             rectangle[2] = FloatObject(float(rectangle[2]) * sx)
                             rectangle[3] = FloatObject(float(rectangle[3]) * sy)
+                    _scale_annotation_points(annotation_obj, sx, sy)
 
         if PageAttributes.VP in self:
             viewports = self[PageAttributes.VP]
