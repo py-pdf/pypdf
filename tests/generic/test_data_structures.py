@@ -33,6 +33,7 @@ from pypdf.generic import (
     TextStringObject,
     TreeObject,
 )
+from pypdf.generic._data_structures import TextContentStream
 from pypdf.types import OutlineType
 from tests import RESOURCE_ROOT, get_data_from_url, get_subprocess_environment
 from tests.utils import ReaderDummy
@@ -648,6 +649,52 @@ def test_content_stream__parse_content_stream__simple_tokens(data: bytes, caplog
         assert parse() == operations
     never_matching.match.assert_called()
     assert caplog.text == warnings
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(b"q 1 2 m 3 4 l S 0 0 5 5 re W* n .5 g 1 0 0 RG Q BT (a) Tj ET 1 w ", id="drawing-around-text"),
+        pytest.param(b"1 2 m (a) Tj 3 4 l S(b)Tj f", id="text-between-path-operators"),
+        pytest.param(b"/P1 scn 1 2 3 scn [1 2] 0 d 5 w % 1 w\n/A <</B 1>> BDC EMC S", id="operands-other-than-numbers"),
+        pytest.param(b"1 2 3 4 5 6 7 8 SCN 1 w 1 2 3 4 5 6 7 w /F1 12 Tf", id="more-than-six-operands"),
+        pytest.param(b"1 2 mT* fn Ss 1 wTj S%\nf/F1 9 Tf n", id="operators-starting-like-a-skipped-one"),
+        pytest.param(b"1 2 m 1 0 R 3 4 l", id="error-indirect-reference"),
+        pytest.param(b"1 w " + b"9" * 70 + b" w", id="error-integer-too-long"),
+        pytest.param(b"1 2 m 3 4 l S " * 10, id="long-run"),
+    ],
+)
+def test_text_content_stream__leaves_out_drawing_operations(data: bytes) -> None:
+    """
+    Text extraction reads the same operations as without the shortcut, except those that only draw.
+
+    ISO 32000-2:2020, 8.5 (paths) and 8.6.8 (colors): these operators do not change the text state.
+    """
+    drawing = b"m l c v y h re S s f F f* B B* b b* n W W* w J j M i g G rg RG k K sc SC scn SCN EMC".split()
+
+    def parse(content_stream: ContentStream) -> tuple[list[tuple[object, bytes]], str]:
+        try:
+            content_stream._parse_content_stream(BytesIO(data))
+            error = ""
+        except Exception as exception:
+            error = repr(exception)
+        return [operation for operation in content_stream._operations if operation[1] not in drawing], error
+
+    assert parse(TextContentStream(stream=None, pdf=None)) == parse(ContentStream(stream=None, pdf=None))
+
+
+def test_text_content_stream__token_limit() -> None:
+    """The operations left out count towards the limit of tokens."""
+    data = BytesIO(b"1 2 m 3 4 l S " * 10)  # 70 tokens
+    content_stream = TextContentStream(stream=None, pdf=None)
+    with apply_configuration(stream_parsing_work_maximum_count=70):
+        content_stream._parse_content_stream(data)
+    assert content_stream._operations == []
+    with (
+        apply_configuration(stream_parsing_work_maximum_count=69),
+        pytest.raises(LimitReachedError, match=r"^Reached maximum number of tokens per stream\.$"),
+    ):
+        TextContentStream(stream=None, pdf=None)._parse_content_stream(data)
 
 
 def test_content_stream__bi_with_preceding_operands() -> None:

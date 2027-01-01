@@ -14,6 +14,7 @@ from typing import Any, Literal
 from .._utils import RTL_CHARACTER_RANGES, is_char_neutral, is_char_rtl, logger_warning
 from ..constants import PageAttributes, Resources
 from ..generic import ContentStream, DictionaryObject, is_null_or_none
+from ..generic._data_structures import TextContentStream
 from ..generic._font import Font
 
 CUSTOM_RTL_MIN: str = ""
@@ -334,7 +335,8 @@ def _get_content_stream_for_text(
     try:
         content = obj[content_key].get_object() if isinstance(content_key, str) else obj
         if not isinstance(content, ContentStream):
-            content = ContentStream(content, pdf, "bytes")
+            # Visitors see every operation
+            content = (ContentStream if has_visitor else TextContentStream)(content, pdf, "bytes")
     except (AttributeError, KeyError):  # no content can be extracted (certainly empty page)
         return None
     if not has_visitor and not _has_text_operator(content.get_data()):
