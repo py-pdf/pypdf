@@ -177,6 +177,7 @@ def test_font_class_to_dict():
         "space_char": " ",
         "space_width": 8,
         "interpretable": True,
+        "cid_to_unicode": {},
     }
 
 

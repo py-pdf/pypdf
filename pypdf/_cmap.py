@@ -1,7 +1,7 @@
 import re
 from binascii import Error as BinasciiError
 from binascii import unhexlify
-from functools import partial
+from functools import lru_cache, partial
 from hashlib import sha256
 from io import BytesIO
 from typing import TYPE_CHECKING, Any, Union, cast
@@ -96,6 +96,47 @@ def get_encoding(
                 encoding[x] = chr(x)
 
     return encoding, map_dict
+
+
+def get_cid_to_unicode(font: DictionaryObject, cid_font: DictionaryObject) -> dict[str, str]:
+    """
+    Map the character codes of a composite font to text by its character collection.
+
+    With /Identity-H and /Identity-V, the character codes are CIDs. Without a /ToUnicode map,
+    their text follows from the character collection of the font, see ISO 32000-2:2020, 9.10.2.
+
+    Args:
+        font: The Type0 font.
+        cid_font: Its descendant font.
+
+    Returns:
+        The text for every known CID, with chr(CID) as key. Empty if the font has a /ToUnicode map,
+        another encoding or another character collection. Fonts share the result, do not change it.
+
+    """
+    if "/ToUnicode" in font or font.get("/Encoding") not in ("/Identity-H", "/Identity-V"):
+        return {}
+    cid_system_info = cid_font.get("/CIDSystemInfo", DictionaryObject()).get_object()
+    if not isinstance(cid_system_info, DictionaryObject):
+        return {}
+    return _load_cid_to_unicode(f"{cid_system_info.get('/Registry')}-{cid_system_info.get('/Ordering')}")
+
+
+@lru_cache(maxsize=8)
+def _load_cid_to_unicode(collection: str) -> dict[str, str]:
+    from ._codecs.adobe_cid_ranges import ADOBE_CID_CORRECTIONS, ADOBE_CID_RANGES  # noqa: PLC0415
+
+    codec, ranges = ADOBE_CID_RANGES.get(collection, ("", ()))
+    cid_to_unicode = {chr(cid): chr(code) for cid, code in ADOBE_CID_CORRECTIONS.get(collection, {}).items()}
+    for first_cid, first_code, count in ranges:
+        for offset in range(count):
+            code = first_code + offset
+            try:
+                text = code.to_bytes(1 if code <= 0xFF else 2, "big").decode(codec)
+            except UnicodeDecodeError:  # A few codes are only in the CMap file
+                continue
+            cid_to_unicode.setdefault(chr(first_cid + offset), text)
+    return cid_to_unicode
 
 
 def _parse_encoding(
