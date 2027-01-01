@@ -234,8 +234,8 @@ class PolyLine(MarkupAnnotation):
             raise ValueError("A polyline needs at least 1 vertex with two coordinates")
         coord_list = []
         for x, y in vertices:
-            coord_list.append(NumberObject(x))
-            coord_list.append(NumberObject(y))
+            coord_list.append(FloatObject(x))
+            coord_list.append(FloatObject(y))
         self.update(
             {
                 NameObject(AnnotationDictionaryAttributes.Subtype): NameObject("/PolyLine"),
@@ -335,8 +335,8 @@ class Polygon(MarkupAnnotation):
 
         coord_list = []
         for x, y in vertices:
-            coord_list.append(NumberObject(x))
-            coord_list.append(NumberObject(y))
+            coord_list.append(FloatObject(x))
+            coord_list.append(FloatObject(y))
         self.update(
             {
                 NameObject(AnnotationDictionaryAttributes.Type): NameObject("/Annot"),
