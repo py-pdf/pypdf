@@ -1618,9 +1618,8 @@ class PdfReader(PdfDocCommon):
         def get_entry(i: int) -> int | tuple[int, ...]:
             # Reads the correct number of bytes for each entry. See the
             # discussion of the W parameter in PDF spec table 17.
-            if entry_sizes[i] > 0:
-                d = stream_data.read(entry_sizes[i])
-                return convert_to_int(d, entry_sizes[i])
+            if (size := entry_sizes[i]) > 0:
+                return convert_to_int(stream_data.read(size), size)
 
             # PDF Spec Table 17: A value of zero for an element in the
             # W array indicates...the default value shall be used
