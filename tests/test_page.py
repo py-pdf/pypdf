@@ -2862,3 +2862,81 @@ def test_scale_annotation_points():
     for key in ("/QuadPoints", "/L", "/Vertices", "/CL"):
         assert annotation[key] == expected
     assert annotation["/InkList"] == [expected]
+
+
+def test_scale_annotation_rectangle_differences():
+    """Rectangle differences are distances along the corresponding page axes."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(200, 200)
+    annotation = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Annot"),
+            NameObject("/Subtype"): NameObject("/Square"),
+            NameObject("/Rect"): RectangleObject((10, 20, 70, 80)),
+            NameObject("/RD"): ArrayObject(
+                [FloatObject(1.5), NumberObject(2), NumberObject(3), NumberObject(4)]
+            ),
+        }
+    )
+    writer.add_annotation(0, annotation)
+
+    page.scale(2, 3)
+
+    assert annotation["/Rect"] == [20, 60, 140, 240]
+    assert annotation["/RD"] == [3, 6, 6, 12]
+
+
+def test_scale_annotation_points_with_malformed_entries():
+    """Invalid optional geometry is preserved and valid indirect points are scaled."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(200, 200)
+    path = ArrayObject([writer._add_object(FloatObject(1.5)), NumberObject(2), NullObject(), NumberObject(4)])
+    annotation = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Annot"),
+            NameObject("/Subtype"): NameObject("/Ink"),
+            NameObject("/Rect"): RectangleObject((10, 20, 70, 80)),
+            NameObject("/QuadPoints"): NullObject(),
+            NameObject("/InkList"): ArrayObject([NullObject(), writer._add_object(path)]),
+        }
+    )
+    writer.add_annotation(0, annotation)
+
+    page.scale(2, 3)
+
+    assert annotation["/QuadPoints"] == NullObject()
+    assert isinstance(annotation["/InkList"][0], NullObject)
+    assert path[:2] == [3, 6]
+    assert isinstance(path[2], NullObject)
+    assert path[3] == 12
+
+
+def test_scale_annotation_preserves_appearance_stream():
+    """A positive scale resizes /Rect; appearance coordinates stay local to the form."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(200, 200)
+    appearance = DecodedStreamObject()
+    appearance.set_data(b"1 0 0 rg 0 0 20 10 re f 0 0 1 rg 0 0 7 3 re f")
+    appearance[NameObject("/Type")] = NameObject("/XObject")
+    appearance[NameObject("/Subtype")] = NameObject("/Form")
+    appearance[NameObject("/BBox")] = RectangleObject((0, 0, 20, 10))
+    appearance[NameObject("/Matrix")] = ArrayObject(
+        [NumberObject(value) for value in (0, 1, -1, 0, 10, 0)]
+    )
+    annotation = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Annot"),
+            NameObject("/Subtype"): NameObject("/Square"),
+            NameObject("/Rect"): RectangleObject((10, 20, 30, 60)),
+            NameObject("/AP"): DictionaryObject({NameObject("/N"): writer._add_object(appearance)}),
+        }
+    )
+    writer.add_annotation(0, annotation)
+
+    page.scale(2, 3)
+
+    assert annotation["/Rect"] == [20, 60, 60, 180]
+    scaled_appearance = annotation["/AP"]["/N"]
+    assert scaled_appearance["/BBox"] == [0, 0, 20, 10]
+    assert scaled_appearance["/Matrix"] == [0, 1, -1, 0, 10, 0]
+    assert scaled_appearance.get_data() == b"1 0 0 rg 0 0 20 10 re f 0 0 1 rg 0 0 7 3 re f"

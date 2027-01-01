@@ -552,7 +552,7 @@ class ImageFile:
 
 def _scale_annotation_points(annotation: DictionaryObject, sx: float, sy: float) -> None:
     """Scale the coordinates which an annotation stores besides its /Rect."""
-    for key in ("/QuadPoints", "/L", "/Vertices", "/CL", "/InkList"):
+    for key in ("/QuadPoints", "/L", "/Vertices", "/CL", "/RD", "/InkList"):
         if key not in annotation:
             continue
         value = annotation[key]
