@@ -29,7 +29,6 @@
 # POSSIBILITY OF SUCH DAMAGE.
 
 import contextlib
-import struct
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from datetime import datetime
@@ -91,9 +90,8 @@ from .xmp import XmpInformation
 def convert_to_int(d: bytes, size: int) -> int | tuple[Any, ...]:
     if size > 8:
         raise PdfReadError("Invalid size in convert_to_int")
-    d = b"\x00\x00\x00\x00\x00\x00\x00\x00" + d
-    d = d[-8:]
-    return cast(int, struct.unpack(">Q", d)[0])
+    # The last 8 bytes as a big-endian unsigned integer, missing bytes count as zeros
+    return int.from_bytes(d[-8:], "big")
 
 
 # Attributes a page inherits from its ancestors in the page tree.
