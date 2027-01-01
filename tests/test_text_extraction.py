@@ -5,6 +5,7 @@ The tested code might be in _page.py.
 """
 
 import json
+import math
 import re
 from collections.abc import Callable
 from dataclasses import asdict
@@ -645,6 +646,198 @@ def test_tj_gap_right_after_a_font_change_is_a_space() -> None:
 @pytest.mark.parametrize(
     ("content_stream", "expected"),
     [
+        pytest.param(b"200 700 Td (RIGHT) Tj -150 0 Td (LEFT) Tj", "RIGHT LEFT", id="far-to-the-left"),
+        # "Term" is 27.996 wide and ends where the dash starts, give or take the rounding of the move
+        pytest.param(b"100 700 Td (- meaning) Tj -28 0 Td (Term) Tj", "- meaning Term", id="up-to-its-start"),
+        pytest.param(b"100 700 Td (- meaning) Tj -27.99 0 Td (Term) Tj", "- meaning Term", id="just-over-its-start"),
+        # The "i" is 2.664 wide: it is drawn over the "m", or touches it like the letters of a mirrored word
+        pytest.param(b"100 700 Td (m) Tj -2 0 Td (i) Tj", "mi", id="letter-over-a-letter"),
+        pytest.param(b"100 700 Td (m) Tj -2.67 0 Td (i) Tj", "mi", id="letter-touching-a-letter"),
+        pytest.param(b"100 700 Td (m) Tj -12 0 Td (i) Tj", "m i", id="letter-away-from-a-letter"),
+        # Letters 3 apart, drawn from the last to the first: the spacing of a letter belongs to its width
+        pytest.param(b"3 Tc 100 700 Td (i) Tj -12.996 0 Td (m) Tj", "im", id="letter-spaced-from-the-last-letter"),
+        pytest.param(b"3 Tc 100 700 Td (i) Tj 0 Tc -9.996 0 Td (m) Tj", "im", id="letter-spacing-of-the-last-string"),
+        pytest.param(b"3 Tc 100 700 Td (i) Tj -25 0 Td (m) Tj", "i m", id="letter-spaced-with-a-word-gap"),
+        # "CFR" is 24.66 wide: a text of several letters up to a mark drawn before it is a new word
+        pytest.param(b"100 700 Td (.) Tj -24.66 0 Td (CFR) Tj", ". CFR", id="text-touching-a-mark"),
+        pytest.param(b"100 700 Td (.) Tj -24 0 Td (CFR) Tj", ". CFR", id="text-just-over-a-mark"),
+        pytest.param(b"100 700 Td (.) Tj -24.66 0 Td [(C) 0 (FR)] TJ", ". CFR", id="strings-touching-a-mark"),
+        # Drawn over the middle of the word, from after its start
+        pytest.param(b"100 700 Td (resume) Tj 8 0 Td (~) Tj", "resume~", id="accent-inside-a-word"),
+        # In text turned upside down, the next text is further left. "on" is 13.34 wide
+        pytest.param(b"-1 0 0 -1 300 700 Tm (on) Tj 13.34 0 Td (e) Tj", "one", id="upside-down"),
+        pytest.param(b"-1 0 0 -1 300 700 Tm (LEFT) Tj 90 0 Td (RIGHT) Tj", "LEFT RIGHT", id="upside-down-gap"),
+        pytest.param(b"-1 0 0 -1 300 700 Tm (RIGHT) Tj -90 0 Td (LEFT) Tj", "RIGHT LEFT", id="upside-down-before"),
+        # Text running down the page
+        pytest.param(b"0 -1 1 0 300 700 Tm (on) Tj 13.34 0 Td (e) Tj", "one", id="downwards"),
+        pytest.param(b"0 -1 1 0 300 700 Tm (LEFT) Tj 90 0 Td (RIGHT) Tj", "LEFT RIGHT", id="downwards-gap"),
+        pytest.param(b"0 -1 1 0 300 700 Tm (RIGHT) Tj -90 0 Td (LEFT) Tj", "RIGHT LEFT", id="downwards-before"),
+        # The empty string starts the new line, and the number is further left
+        pytest.param(b"100 700 Td (Title) Tj 0 -20 Td () Tj -20 0 Td (1) Tj", "Title\n1", id="after-a-line-break"),
+        pytest.param(b"200 700 Td (RIGHT) Tj -150 0 Td ( LEFT) Tj", "RIGHT LEFT", id="starts-with-a-space"),
+        # The empty string is where the text further left starts
+        pytest.param(b"200 700 Td (RIGHT) Tj -150 0 Td () Tj (LEFT) Tj", "RIGHT LEFT", id="after-an-empty-string"),
+        # A number shows nothing, but it is where the text further left starts too
+        pytest.param(b"200 700 Td (RIGHT) Tj -150 0 Td 5 Tj (LEFT) Tj", "RIGHT LEFT", id="after-a-number"),
+        # The offset belongs to the first move and does not count after the second
+        pytest.param(
+            b"1 0 0 1 200 700 Tm (RIGHT) Tj 1 0 0 1 50 700 Tm [-12000] TJ 1 0 0 1 50 700 Tm (LEFT) Tj",
+            "RIGHT LEFT",
+            id="offset-between-two-moves",
+        ),
+        # Only the text up to the first word gap counts: "a b" as a whole would reach the previous text.
+        # A name in the array shows nothing
+        pytest.param(b"200 700 Td (RIGHT) Tj -150 0 Td [(a) /Name -12000 (b)] TJ", "RIGHT a b", id="with-a-word-gap"),
+        # The tilde is 7.01 wide and the letter starts 3 further left than the tilde
+        pytest.param(b"100 700 Td (~) Tj -3 0 Td (H) Tj", "~H", id="letter-below-an-accent"),
+        pytest.param(b"100 700 Td (S) Tj -8 0 Td (k=1) Tj", "Sk=1", id="limit-of-a-sum"),
+        # The first string alone ends before the sum, the strings together are drawn over it
+        pytest.param(b"100 700 Td (S) Tj -12 0 Td [(k) 20 (=1)] TJ", "Sk=1", id="kerned-limit-of-a-sum"),
+        # "A" is 8 wide and the number moves the next text, not the "A", so the "B" ends a word gap before it
+        pytest.param(b"100 700 Td [(A) 700] TJ -12 0 Td (B) Tj", "A B", id="number-after-the-last-string"),
+        pytest.param(b"100 700 Td [(A) -100] TJ -8.05 0 Td (B) Tj", "AB", id="touching-with-a-number-after-it"),
+        # A page number drawn from its last digit to its first. A digit is 6.672 wide
+        pytest.param(b"100 700 Td (.) Tj -6.68 0 Td [(3) 1112 (2)] TJ", ".32", id="digits-from-the-last-one"),
+    ],
+)
+def test_text_shown_left_of_the_previous_text(content_stream: bytes, expected: str) -> None:
+    """Text shown wholly before the previous text on its line is a new word, text drawn over it is not."""
+    page = PdfReader(_page_with_helvetica(b"BT /F1 12 Tf " + content_stream + b" ET")).pages[0]
+    assert page.extract_text() == expected
+
+
+def test_text_shown_left_of_a_form_xobject() -> None:
+    """The text of a form drawn first is the previous text, although the page has shown none itself."""
+    page_content = b"/Fx Do BT /F1 12 Tf -50 0 Td (LEFT) Tj ET"
+    form_content = b"BT /F1 12 Tf 100 0 Td (RIGHT) Tj ET"
+    page = PdfReader(_page_with_form_xobject(page_content, [1, 0, 0, 1, 0, 0], form_content)).pages[0]
+    assert page.extract_text() == "RIGHT LEFT"
+
+
+@pytest.mark.parametrize(
+    ("text_state", "move", "expected"),
+    [
+        # "LEFT" is 29.34 wide, and the last letter of "RIGHT" starts 30 after its first
+        pytest.param(b"", b"-29.34 0 Td", "RIGHT LEFT", id="up-to-its-start"),
+        pytest.param(b"", b"5 0 Td", "RIGHTLEFT", id="over-the-last-letter"),
+        # The spacing makes that 41.34 and 42, and the scaling then 62.01 and 63
+        pytest.param(b"3 Tc", b"-41.34 0 Td", "RIGHT LEFT", id="letter-spaced-up-to-its-start"),
+        pytest.param(b"3 Tc 150 Tz", b"-62.01 0 Td", "RIGHT LEFT", id="scaled-up-to-its-start"),
+        pytest.param(b"3 Tc 150 Tz", b"10 0 Td", "RIGHTLEFT", id="scaled-over-the-last-letter"),
+    ],
+)
+def test_text_shown_left_in_the_inherited_text_state(text_state: bytes, move: bytes, expected: str) -> None:
+    """A form XObject without a Tf of its own measures text with the font, spacing and scaling at its Do."""
+    page_content = b"/F1 12 Tf " + text_state + b" /Fx Do"
+    form_content = b"BT 200 0 Td (RIGHT) Tj " + move + b" (LEFT) Tj ET"
+    page = PdfReader(_page_with_form_xobject(page_content, [1, 0, 0, 1, 0, 0], form_content)).pages[0]
+    assert page.extract_text() == expected
+
+
+@pytest.mark.parametrize(
+    "matrix",
+    [
+        pytest.param(b"1 0 0 1", id="upright"),
+        pytest.param(b"0 1 -1 0", id="upwards"),
+        pytest.param(b"-1 0 0 -1", id="upside-down"),
+        pytest.param(b"0 -1 1 0", id="downwards"),
+        # Mirrored across the baseline: the text still runs to the right, up, to the left and down
+        pytest.param(b"1 0 0 -1", id="upright-mirrored"),
+        pytest.param(b"0 1 1 0", id="upwards-mirrored"),
+        pytest.param(b"-1 0 0 1", id="upside-down-mirrored"),
+        pytest.param(b"0 -1 -1 0", id="downwards-mirrored"),
+        pytest.param(b"2.5 0 0 -2.5", id="scaled-mirrored"),
+        # Italic and slightly turned text
+        pytest.param(b"1 0 .3 -1", id="italic-mirrored"),
+        pytest.param(b".9998 .02 .02 -.9998", id="slightly-turned-mirrored"),
+        # Text at an angle, as on drawings and maps
+        pytest.param(b".866 .5 -.5 .866", id="slanted-30"),
+        pytest.param(b".707 .707 -.707 .707", id="slanted-45"),
+        pytest.param(b"-.5 .866 -.866 -.5", id="slanted-120"),
+        pytest.param(b"-.866 -.5 .5 -.866", id="slanted-210"),
+        pytest.param(b".5 -.866 .866 .5", id="slanted-300"),
+        pytest.param(b".866 .5 .5 -.866", id="slanted-30-mirrored"),
+        pytest.param(b"-.707 .707 .707 .707", id="slanted-135-mirrored"),
+        pytest.param(b"0 1 -1 .34", id="italic-upwards"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("content_stream", "expected"),
+    [
+        # "on" and "ab" are 13.34 wide
+        pytest.param(b"(on) Tj 13.34 0 Td (e) Tj", "one", id="same-word"),
+        pytest.param(b"(ab) Tj 17 0 Td (cd) Tj", "ab cd", id="word-gap"),
+        pytest.param(b"(cd) Tj -17 0 Td (ab) Tj", "cd ab", id="shown-before"),
+        pytest.param(b"(ab) Tj 0 -14 Td (cd) Tj", "ab\ncd", id="next-line"),
+    ],
+)
+def test_word_gap_in_turned_and_mirrored_text(matrix: bytes, content_stream: bytes, expected: str) -> None:
+    """A word gap is measured in the direction in which the text runs, mirrored or not."""
+    content = b"BT /F1 12 Tf " + matrix + b" 300 400 Tm " + content_stream + b" ET"
+    page = PdfReader(_page_with_helvetica(content)).pages[0]
+    assert page.extract_text() == expected
+
+
+@pytest.mark.parametrize("mirrored", [pytest.param(False, id="upright"), pytest.param(True, id="mirrored")])
+@pytest.mark.parametrize("tops", [pytest.param(1, id="tops-inside"), pytest.param(-1, id="tops-outside")])
+def test_text_on_a_curve_keeps_words_whole(tops: int, mirrored: bool) -> None:
+    """
+    Letters set one by one around a circle form words, with a space only at a word gap.
+
+    With the tops of the letters inside the circle, the letters touch there and stand apart at the baseline.
+    """
+    widths = {"W": 0.944, "O": 0.778, "F": 0.611, " ": 0.278}  # Of Helvetica
+    font_size, radius = 10, 40
+    narrowest_radius = radius - 0.7 * font_size if tops == 1 else radius
+    operators = []
+    angle = -tops * 1.0
+    for character in "WOF OFF WOW":
+        half_turn = tops * widths[character] * font_size / narrowest_radius / 2
+        angle += half_turn
+        if character != " ":
+            cos, sin = math.cos(angle), math.sin(angle)
+            half_width = widths[character] * font_size / 2
+            x = 300 + tops * radius * sin - half_width * cos
+            y = 400 - tops * radius * cos - half_width * sin
+            sign = 1
+            if mirrored:
+                y, sin, sign = 800 - y, -sin, -1
+            operators.append(
+                f"{cos:.4f} {sin:.4f} {-sign * sin:.4f} {sign * cos:.4f} {x:.3f} {y:.3f} Tm ({character}) Tj"
+            )
+        angle += half_turn
+    content = f"BT /F1 {font_size} Tf {' '.join(operators)} ET".encode()
+    assert PdfReader(_page_with_helvetica(content)).pages[0].extract_text() == "WOF OFF WOW"
+
+
+@pytest.mark.parametrize(
+    ("operators", "expected"),
+    [
+        pytest.param(b"(LE) Tj ET 1 0 0 1 14 0 cm BT /F1 12 Tf (FT) Tj", "RIGHTLEFT ", id="two-text-objects"),
+        pytest.param(b"[(L) 10 (EFT)] TJ", "RIGHTLEFT", id="kerned"),
+    ],
+)
+def test_text_moved_left_by_cm_keeps_words_whole(operators: bytes, expected: str) -> None:
+    """A move by cm alone is checked after the text was added, which is too late to put a space before it."""
+    content = b"BT /F1 12 Tf (RIGHT) Tj ET 1 0 0 1 -90 0 cm BT /F1 12 Tf " + operators + b" ET"
+    assert PdfReader(_page_with_helvetica(content)).pages[0].extract_text() == expected
+
+
+def test_right_to_left_text_shown_left_of_the_previous_text() -> None:
+    """In a right-to-left script, text shown before the previous text continues it."""
+    # "ab" is 13.34 wide and "cd" 12.67
+    page = PdfReader(_page_with_helvetica(b"BT /F1 12 Tf 200 700 Td (ab) Tj -12.67 0 Td (cd) Tj ET")).pages[0]
+    assert page.extract_text() == "ab cd"
+    set_custom_rtl("a", "z")
+    try:
+        assert page.extract_text() == "dcba"
+    finally:
+        set_custom_rtl("", "")
+
+
+@pytest.mark.parametrize(
+    ("content_stream", "expected"),
+    [
         # ReportLab ends each drawString with T* (move to the next line) right before ET
         pytest.param(
             (
@@ -720,6 +913,18 @@ def test_move_without_text_after_it_keeps_a_label_with_its_value() -> None:
             b"1 0 0 1 40 700 Tm (add) Tj 1 0 0 1 40 700 Tm [-2668] TJ 20.016 0 Td (ress) Tj",
             "address",
             id="offset-then-td-to-the-end-of-the-text",
+        ),
+        # The move goes left of the text shown before, and the offset back to its end
+        pytest.param(
+            b"1 0 0 1 60 700 Tm (add) Tj 1 0 0 1 40 700 Tm [-3334.67 (ress)] TJ",
+            "address",
+            id="offset-after-a-move-to-the-left",
+        ),
+        # Without the offset, the "s" would end before the text shown before it
+        pytest.param(
+            b"1 0 0 1 60 700 Tm (addres) Tj 1 0 0 1 20 700 Tm [-6334.67 (s)] TJ",
+            "address",
+            id="offset-before-a-short-text",
         ),
         # Without a move before it, an offset is still a word gap
         pytest.param(b"1 0 0 1 40 700 Tm (add) Tj [-1000 (ress)] TJ", "add ress", id="offset-without-a-move"),
@@ -1234,8 +1439,10 @@ def test_extract_xform_text__one_form_of_a_page():
     assert text in page.extract_text()
 
 
-def _create_page_with_utf16_cmap_font(data: bytes) -> PageObject:
-    """Build a page that shows `data` with a Type0 font of the UniGB-UTF16-H CMap."""
+def _create_page_with_utf16_cmap_font(
+    data: bytes, *, cmap: str = "/UniGB-UTF16-H", operators: bytes = b"", indirect_encoding: bool = False
+) -> PageObject:
+    """Build a page that shows `data` with a Type0 font of a UTF-16 CMap, followed by `operators`."""
     writer = PdfWriter()
     page = writer.add_blank_page(width=612, height=792)
     cid_font = DictionaryObject({
@@ -1248,19 +1455,39 @@ def _create_page_with_utf16_cmap_font(data: bytes) -> PageObject:
         NameObject("/Type"): NameObject("/Font"),
         NameObject("/Subtype"): NameObject("/Type0"),
         NameObject("/BaseFont"): NameObject("/STSong-Light"),
-        NameObject("/Encoding"): NameObject("/UniGB-UTF16-H"),
+        NameObject("/Encoding"): writer._add_object(NameObject(cmap)) if indirect_encoding else NameObject(cmap),
         NameObject("/DescendantFonts"): ArrayObject([writer._add_object(cid_font)]),
     })
     page[NameObject("/Resources")] = DictionaryObject({
         NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)})
     })
     content = DecodedStreamObject()
-    content.set_data(b"BT /F1 12 Tf 1 0 0 1 72 700 Tm <" + data.hex().encode() + b"> Tj ET")
+    content.set_data(b"BT /F1 12 Tf 1 0 0 1 72 700 Tm <" + data.hex().encode() + b"> Tj " + operators + b" ET")
     page[NameObject("/Contents")] = writer._add_object(content)
 
     buffer = BytesIO()
     writer.write(buffer)
     return PdfReader(buffer).pages[0]
+
+
+@pytest.mark.parametrize(
+    ("cmap", "indirect_encoding", "expected"),
+    [
+        pytest.param("/UniGB-UTF16-H", False, "中文 中文", id="across"),
+        # Each string is a column, so how wide it is does not tell whether the next column is a new word
+        pytest.param("/UniGB-UTF16-V", False, "中文中文", id="downwards"),
+        pytest.param("/UniGB-UTF16-V", True, "中文中文", id="downwards-indirect-encoding"),
+    ],
+)
+def test_text_shown_left_of_the_previous_text__writing_direction(
+    cmap: str, indirect_encoding: bool, expected: str
+) -> None:
+    """Only the widths of text that is written across the page tell where it ends."""
+    data = b"\x4e\x2d\x65\x87"
+    page = _create_page_with_utf16_cmap_font(
+        data, cmap=cmap, operators=b"-28 0 Td <4e2d6587> Tj", indirect_encoding=indirect_encoding
+    )
+    assert page.extract_text() == expected
 
 
 @pytest.mark.parametrize("extraction_mode", ["plain", "layout"])

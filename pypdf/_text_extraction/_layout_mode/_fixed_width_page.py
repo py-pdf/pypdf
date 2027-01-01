@@ -1,9 +1,10 @@
 """Extract PDF text preserving the layout of the source PDF"""
 
+from collections.abc import Iterable
 from itertools import groupby
 from math import ceil
 from pathlib import Path
-from typing import Literal, TypedDict, cast
+from typing import Any, Literal, TypedDict, cast
 
 from ..._utils import logger_warning
 from ...errors import PyPdfError
@@ -138,7 +139,7 @@ class LayoutTextAssembler:
     def move_text_position(self) -> None:
         self._reset_text_position()
 
-    def show_text(self, *, run: TextRun | None) -> None:
+    def show_text(self, *, run: TextRun | None, following: Iterable[Any] = ()) -> None:
         if run is None or self._text_object is None:
             return
         if self._pending_advance is not None:

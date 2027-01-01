@@ -1,8 +1,9 @@
 """Interpret content streams for text extraction."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from copy import copy
 from dataclasses import dataclass, field, replace
+from itertools import islice
 from typing import Any, ClassVar, NamedTuple, Protocol, cast
 
 from .._codecs import encoding_dict_from_named_encoding
@@ -207,8 +208,13 @@ class TextAssembler(Protocol):
     def move_text_position(self) -> None:
         """Handle a move of the text position, after the text matrix changed."""
 
-    def show_text(self, *, run: TextRun | None) -> None:
-        """Handle a shown string; None for an operand that is no string."""
+    def show_text(self, *, run: TextRun | None, following: Iterable[Any] = ()) -> None:
+        """
+        Handle a shown string; None for an operand that is no string.
+
+        The elements that follow the string in a TJ array are not shown yet.
+        They tell how far the text reaches.
+        """
 
     def adjust_text_position(self, *, offset: float) -> None:
         """Handle a number in a TJ array, in 1/1000 of a text space unit."""
@@ -487,10 +493,13 @@ class TextInterpreter:
     def _handle_tj_array(self, operands: list[Any]) -> None:
         if not operands or not isinstance(operands[0], ArrayObject):
             return
-        for element in operands[0]:
+        for index, element in enumerate(operands[0]):
             # A name is a str too, but not text to show
             if isinstance(element, (str, bytes)) and not isinstance(element, NameObject):
-                self.assembler.show_text(run=self.state.create_text_run(operand=element))
+                self.assembler.show_text(
+                    run=self.state.create_text_run(operand=element),
+                    following=islice(operands[0], index + 1, None),
+                )
             if isinstance(element, (int, float, NumberObject, FloatObject)):
                 self.assembler.adjust_text_position(offset=float(element))
 

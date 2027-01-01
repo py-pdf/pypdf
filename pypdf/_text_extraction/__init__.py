@@ -127,6 +127,7 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
     spacewidth: float,
     str_height: float,
     line_span: tuple[int, float, float] | None,
+    measure_widths: Callable[[], tuple[float, int, float]] | None = None,
 ) -> tuple[str, str, list[float], list[float], tuple[int, float, float] | None]:
     cm_prev = cmtm_prev[0]
     tm_prev = cmtm_prev[1]
@@ -152,23 +153,33 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
 
     if orientation not in orientations:
         raise OrientationNotFoundError
-    if orientation in (0, 180):
-        moved_height: float = delta_y
-        moved_width: float = delta_x
-    elif orientation in (90, 270):
-        moved_height = delta_x
-        moved_width = delta_y
+    # Measure along and across the direction (a, b) in which the matrix advances the text, so that
+    # turned, slanted and mirrored text is read like upright text.
+    if m[1] == 0 and m[0] > 0:
+        # Upright text needs no trigonometry, and nearly all text is upright.
+        along_x, along_y = 1.0, 0.0
+        moved_width, moved_height = delta_x, delta_y
+        axis_index, axis = 0, m[5]
+    else:
+        angle = math.atan2(m[1], m[0])
+        along_x, along_y = math.cos(angle), math.sin(angle)
+        moved_width = delta_x * along_x + delta_y * along_y
+        moved_height = delta_y * along_x - delta_x * along_y
+        # Lines at the same angle share a baseline range, as does the same line read in the opposite direction.
+        degrees = round(math.degrees(angle)) % 360
+        axis_index = degrees % 180
+        axis = m[5] * along_x - m[4] * along_y
+        if degrees >= 180:
+            axis = -axis
     # Keep track of the baseline range of the current extracted line. A centered
     # row label can fall between the two baselines of a wrapped cell (#4130), so
     # comparing only with the immediately preceding fragment can incorrectly
     # insert a line break. Use the established baseline range for that case.
-    axis_index = 5 if orientation in (0, 180) else 4
-    axis = m[axis_index]
     if line_span is None or line_span[0] != axis_index:
         distance = abs(moved_height)
     else:
         lower, upper = line_span[1], line_span[2]
-        distance = 0.0 if lower <= axis <= upper else min(abs(axis - lower), abs(axis - upper))
+        distance = 0.0 if lower <= axis <= upper else min(abs(axis - lower), abs(axis - upper), abs(moved_height))
     # The last character of output + text, without copying both strings.
     last = (text or output)[-1:]
     threshold = 0.8 * min(str_height * scale_prev_y, font_size * scale_y)
@@ -190,11 +201,38 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
         # baseline, so comparing its horizontal gap with the previous fragment
         # would miss the word separation (#4254).
         moved_to_other_baseline = abs(moved_height) > threshold
-        if (
-            (moved_to_other_baseline or moved_width >= (spacewidth + str_widths) * scale_prev_x)
-            and last not in ("", " ")
-        ):
-            text += " "
+        if last not in ("", " ", "\n"):
+            word_gap = (spacewidth + str_widths) * scale_prev_x
+            starts_word = False
+            if moved_to_other_baseline:
+                starts_word = True
+            elif moved_width >= word_gap:
+                # On a curve, letters that turn towards each other touch at their tops, which opens a gap at
+                # the baseline. Leave out that gap, taking 0.7 of the font size as the height of a letter.
+                # A turn of more than 30 degrees is no curve, but text with another direction.
+                turn = (m_prev[0] * along_y - m_prev[1] * along_x) / scale_prev_x if scale_prev_x else 0.0
+                if m[0] * m[3] < m[1] * m[2]:  # Mirrored, so the tops are on the other side.
+                    turn = -turn
+                opened = 0.7 * font_size * scale_y * turn if 0 < turn <= 0.5 else 0.0
+                starts_word = moved_width - opened >= word_gap
+            elif (
+                moved_width < -spacewidth * scale_prev_x
+                # Without it, the moved text has already been added, so a space would come after it.
+                and measure_widths is not None
+                # In right-to-left scripts, the text further left is always the next one.
+                and not is_char_rtl(last, CUSTOM_RTL_MIN, CUSTOM_RTL_MAX)
+            ):
+                # Text continues a word where the previous fragment ends, or is drawn over it, like
+                # an accent or the limits of a sum. Text that starts and ends before it is a new word.
+                # A letter that only touches the last character does not tell, as some files draw a word
+                # from its last letter to its first, so it needs a word gap. A longer text cannot
+                # continue a word that way, so it may even reach half a word gap into that character.
+                shown_width, shown_length, last_width = measure_widths()
+                gap = spacewidth if shown_length == 1 else -0.5 * spacewidth
+                shown_end = moved_width + shown_width * math.sqrt(m[0]**2 + m[1]**2)
+                starts_word = shown_end < (str_widths - last_width - gap) * scale_prev_x
+            if starts_word:
+                text += " "
         if last in ("", "\n") or line_span is None or line_span[0] != axis_index:
             line_span = (axis_index, axis, axis)
         else:
