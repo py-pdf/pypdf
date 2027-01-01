@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any, NamedTuple
 
-from ..generic import DictionaryObject, NameObject, StreamObject
+from ..generic import DictionaryObject, NameObject, NullObject, StreamObject
 from . import OrientationNotFoundError, crlf_space_check, get_display_str, mult, orient
 from ._interpreter import TextRun, TextState
 
@@ -212,7 +212,7 @@ class PlainTextAssembler:
         if run is None:
             return 0.0, 0, last_width
         state = self.state
-        encoding = state.font_resource.get("/Encoding") if state.font_resource else None
+        encoding = state.font_resource.get("/Encoding", NullObject()).get_object() if state.font_resource else None
         if isinstance(encoding, str) and encoding.endswith("V"):
             # Such a font writes downwards, so its widths do not tell where the text ends.
             return math.inf, 0, last_width

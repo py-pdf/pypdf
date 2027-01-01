@@ -1440,7 +1440,7 @@ def test_extract_xform_text__one_form_of_a_page():
 
 
 def _create_page_with_utf16_cmap_font(
-    data: bytes, *, cmap: str = "/UniGB-UTF16-H", operators: bytes = b""
+    data: bytes, *, cmap: str = "/UniGB-UTF16-H", operators: bytes = b"", indirect_encoding: bool = False
 ) -> PageObject:
     """Build a page that shows `data` with a Type0 font of a UTF-16 CMap, followed by `operators`."""
     writer = PdfWriter()
@@ -1455,7 +1455,7 @@ def _create_page_with_utf16_cmap_font(
         NameObject("/Type"): NameObject("/Font"),
         NameObject("/Subtype"): NameObject("/Type0"),
         NameObject("/BaseFont"): NameObject("/STSong-Light"),
-        NameObject("/Encoding"): NameObject(cmap),
+        NameObject("/Encoding"): writer._add_object(NameObject(cmap)) if indirect_encoding else NameObject(cmap),
         NameObject("/DescendantFonts"): ArrayObject([writer._add_object(cid_font)]),
     })
     page[NameObject("/Resources")] = DictionaryObject({
@@ -1471,17 +1471,22 @@ def _create_page_with_utf16_cmap_font(
 
 
 @pytest.mark.parametrize(
-    ("cmap", "expected"),
+    ("cmap", "indirect_encoding", "expected"),
     [
-        pytest.param("/UniGB-UTF16-H", "中文 中文", id="across"),
+        pytest.param("/UniGB-UTF16-H", False, "中文 中文", id="across"),
         # Each string is a column, so how wide it is does not tell whether the next column is a new word
-        pytest.param("/UniGB-UTF16-V", "中文中文", id="downwards"),
+        pytest.param("/UniGB-UTF16-V", False, "中文中文", id="downwards"),
+        pytest.param("/UniGB-UTF16-V", True, "中文中文", id="downwards-indirect-encoding"),
     ],
 )
-def test_text_shown_left_of_the_previous_text__writing_direction(cmap: str, expected: str) -> None:
+def test_text_shown_left_of_the_previous_text__writing_direction(
+    cmap: str, indirect_encoding: bool, expected: str
+) -> None:
     """Only the widths of text that is written across the page tell where it ends."""
     data = b"\x4e\x2d\x65\x87"
-    page = _create_page_with_utf16_cmap_font(data, cmap=cmap, operators=b"-28 0 Td <4e2d6587> Tj")
+    page = _create_page_with_utf16_cmap_font(
+        data, cmap=cmap, operators=b"-28 0 Td <4e2d6587> Tj", indirect_encoding=indirect_encoding
+    )
     assert page.extract_text() == expected
 
 
