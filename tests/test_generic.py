@@ -268,7 +268,7 @@ def test_read_string_from_stream_escape_digit2():
     ("raw", "expected"),
     [
         # The high-order overflow of an octal escape is ignored
-        # (PDF reference 7.3.4.2), so these are single bytes rather
+        # (ISO 32000-1:2008, 7.3.4.2), so these are single bytes rather
         # than the literal characters "\400" / "\777".
         (rb"(\400)", b"\x00"),
         (rb"(A\777B)", b"A\xffB"),

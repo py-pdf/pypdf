@@ -91,7 +91,7 @@ def read_string_from_stream(
                     # octal digits; high-order overflow shall be ignored.
                     # Three octal digits shall be used, with leading zeros
                     # as needed, if the next character of the string is also
-                    # a digit." (PDF reference 7.3.4.2, p 16)
+                    # a digit." (ISO 32000-1:2008, 7.3.4.2)
                     for _ in range(2):
                         ntok = stream.read(1)
                         if b"0" <= ntok <= b"7":
@@ -114,10 +114,11 @@ def read_string_from_stream(
                     # Then don't add anything to the actual string, since this
                     # line break was escaped:
                     continue
-                # "If the character following the backslash is not one of
-                # those shown in the table, the backslash shall be
-                # ignored." (PDF reference 7.3.4.2) Fall through and
-                # append the character itself, without the backslash.
+                # "If the character following the REVERSE SOLIDUS is
+                # not one of those shown in Table 3, the REVERSE
+                # SOLIDUS shall be ignored." (ISO 32000-1:2008, 7.3.4.2)
+                # Fall through and append the character itself, without
+                # the backslash.
         txt.append(ord(tok))
     return create_string_object(bytes(txt), forced_encoding)
 
