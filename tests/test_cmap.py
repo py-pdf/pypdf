@@ -13,6 +13,7 @@ from pypdf._cmap import (
     _derive_encoding_from_cff_type1_font_file,
     _derive_encoding_from_truetype_font_file,
     _derive_encoding_from_type1_font_file,
+    _glyph_name_to_unicode,
     _parse_encoding,
     _parse_encoding_from_embedded_font,
     get_encoding,
@@ -1099,12 +1100,14 @@ def test_get_encoding__differences_with_indirect_entries(caplog: pytest.LogCaptu
     ("glyph_name", "expected"),
     [
         ("/u1D6FD", "𝛽"),
+        ("/uni0938094D0924", "\u0938\u094d\u0924"),
+        ("/uni00410042", "AB"),
         ("/unknown", "/unknown"),
         ("/uFFFFFFFFFFFFFFFFFFFF", "/uFFFFFFFFFFFFFFFFFFFF"),
     ],
 )
 def test_get_encoding__unicode_glyph_names(glyph_name, expected):
-    """Regression test for #2273: decode Unicode glyph names in /Differences."""
+    """Regression test for #2273 and #4700: decode Unicode glyph names in /Differences."""
     encoding, _ = get_encoding(
         _generate_font_with_differences(ArrayObject([NumberObject(65), NameObject(glyph_name)])),
         "Type1",
@@ -1112,6 +1115,105 @@ def test_get_encoding__unicode_glyph_names(glyph_name, expected):
     )
 
     assert encoding[65] == expected
+
+
+@pytest.mark.parametrize(
+    ("glyph_name", "expected"),
+    [
+        ("/f_i", "fi"),
+        ("/f_b", "fb"),
+        ("/f_f_i.alt", "\ufb03"),
+        ("/T_h", "Th"),
+        ("/a.sc", "a"),
+        ("/one.oldstyle", "1"),
+        ("/f_i.alt", "fi"),
+        ("/uni0041.alt", "A"),
+        ("/uni00660069", "fi"),
+        ("/u1F600.sc", "\U0001F600"),
+        ("/uni0041_u0042", "AB"),
+        ("/u1", "/u1"),
+        ("/uniD800", "/uniD800"),
+        ("/f_unknownglyph", "/f_unknownglyph"),
+        # Examples from the Adobe Glyph List Specification, version 2.9, section 3.
+        ("/Lcommaaccent_uni20AC0308_u1040C.alternate", "\u013b\u20ac\u0308\U0001040c"),
+        ("/uniD801DC0C", "/uniD801DC0C"),
+        # Nothing is left after dropping the suffix.
+        ("/.sc", "/.sc"),
+        ("/uniZZZZ", "/uniZZZZ"),
+        ("/u110000", "/u110000"),
+    ],
+    ids=[
+        "ligature-f-i",
+        "ligature-f-b",
+        "exact-table-match-keeps-suffix",
+        "underscore-separated-letters",
+        "drop-suffix-letter",
+        "drop-suffix-digit-name",
+        "drop-suffix-then-split-ligature",
+        "uni-name-with-suffix",
+        "uni-multiple-bmp-values",
+        "u-name-with-suffix",
+        "mixed-uni-and-u-components",
+        "u-name-too-short",
+        "uni-surrogate-rejected",
+        "unmapped-component-keeps-raw-name",
+        "agl-section-3-composite-example",
+        "agl-section-3-surrogate-pair-rejected",
+        "empty-name-after-suffix-drop",
+        "uni-invalid-hex-digits",
+        "u-value-above-max-unicode",
+    ],
+)
+def test_get_encoding__glyph_names_with_suffixes_and_ligatures(glyph_name, expected):
+    """
+    Glyph names are mapped per the Adobe Glyph List Specification, version 2.9, section 2.
+
+    See ISO 32000-2:2020, 9.10.2 and
+    https://github.com/adobe-type-tools/agl-specification.
+    """
+    encoding, _ = get_encoding(
+        _generate_font_with_differences(ArrayObject([NumberObject(65), NameObject(glyph_name)])),
+        "Type1",
+        FontDescriptor(),
+    )
+
+    assert encoding[65] == expected
+
+
+@pytest.mark.parametrize(
+    ("glyph_name", "expected"),
+    [
+        ("/uni004100420043", "ABC"),
+        ("/uni0041", "A"),
+        ("/uni", None),
+        ("/uni004", None),
+        ("/uni0041004", None),
+        ("/uniZZZZ", None),
+        ("/u110000", None),
+        ("/uFFFFFFFFFFFFFFFFFFFF", None),
+        ("/other", None),
+    ],
+    ids=[
+        "uni-three-bmp-values",
+        "uni-single-bmp-value",
+        "uni-without-digits",
+        "uni-incomplete-group",
+        "uni-trailing-incomplete-group",
+        "uni-invalid-hex-digits",
+        "u-value-above-max-unicode",
+        "u-oversized-hex-value",
+        "unmapped-name",
+    ],
+)
+def test__glyph_name_to_unicode(glyph_name, expected):
+    """Issue #4700: decode multi-character uni glyph names without OverflowError."""
+    assert _glyph_name_to_unicode(glyph_name) == expected
+
+
+def test__derive_encoding_from_type1_font_file_multi_character_uni_glyph():
+    """Issue #4700: embedded Type1 fonts with multi-character uni glyph names must not crash."""
+    font_data = b"/Encoding 256 array\nreadonly def\ndup 65 /uni0938094D0924 put\neexec\n"
+    assert _derive_encoding_from_type1_font_file(font_data) == {65: "\u0938\u094d\u0924"}
 
 
 def _build_cff_font_program(encoding: dict[int, str]) -> bytes:

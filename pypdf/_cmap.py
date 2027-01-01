@@ -1,4 +1,5 @@
 import re
+import string
 from binascii import Error as BinasciiError
 from binascii import unhexlify
 from functools import partial
@@ -191,13 +192,8 @@ def _parse_encoding(
             if isinstance(entry, int):
                 code = entry
             elif isinstance(entry, str):
-                try:
-                    if code < len(encoding):
-                        encoding[code] = _glyph_name_to_unicode(entry) or entry
-                except MemoryError:  # pragma: no cover  # TODO: BLE001
-                    raise
-                except Exception:
-                    encoding[code] = entry
+                if code < len(encoding):
+                    encoding[code] = _glyph_name_to_unicode(entry) or entry
                 code += 1
             else:
                 # Table 114 of the PDF 2.0 specification only allows character
@@ -588,19 +584,80 @@ def _parse_encoding_from_embedded_font(
 
 
 def _glyph_name_to_unicode(glyph_name: str) -> str | None:
-    try:
+    """
+    Map a glyph name to Unicode text.
+
+    ISO 32000-2:2020, 9.10.2 "Mapping character codes to Unicode values" (and
+    ISO 32000-1:2008, 9.10.2) says to look up the character name of a simple
+    font in the Adobe Glyph List. The Adobe Glyph List Specification, version
+    2.9, section 2 "The mapping"
+    (https://github.com/adobe-type-tools/agl-specification) defines how a
+    glyph name is mapped:
+
+    1. Drop all characters starting with the first period (``a.sc`` -> ``a``).
+    2. Split the rest into components at underscores (``f_i`` -> ``f``, ``i``).
+    3. Map each component and concatenate the results: a name from the glyph
+       list, ``uni`` followed by groups of four hexadecimal digits (each in
+       0000-D7FF or E000-FFFF), or ``u`` followed by four to six hexadecimal
+       digits (in 0000-D7FF or E000-10FFFF).
+
+    Deviations kept from the previous behavior: an exact match in our glyph
+    table wins first (it also lists some names with suffixes), lowercase
+    hexadecimal digits are accepted, and a component that cannot be mapped
+    makes the whole name unmappable instead of being mapped to an empty
+    string, so callers keep the raw glyph name.
+
+    Returns None if the name cannot be mapped.
+    """
+    if glyph_name in adobe_glyphs:
         return adobe_glyphs[glyph_name]
-    except KeyError:
-        if glyph_name.startswith("/uni"):
-            code_point = glyph_name[4:]
-        elif glyph_name.startswith("/u"):
-            code_point = glyph_name[2:]
-        else:
+    # Adobe Glyph List Specification, section 2, step 1.
+    base_name = glyph_name.removeprefix("/").split(".", maxsplit=1)[0]
+    if not base_name:
+        return None
+    if (mapped := adobe_glyphs.get(f"/{base_name}")) is not None:
+        return mapped
+    parts: list[str] = []
+    # Adobe Glyph List Specification, section 2, steps 2 and 3.
+    for component in base_name.split("_"):
+        text = adobe_glyphs.get(f"/{component}") or _map_glyph_component_code_points(component)
+        if text is None:
             return None
-        try:
-            return chr(int(code_point, 16))
-        except ValueError:  # pragma: no cover
+        parts.append(text)
+    return "".join(parts)
+
+
+# Unicode scalar values exclude the surrogate range; see
+# Adobe Glyph List Specification, section 2, step 3.
+SURROGATE_CODE_POINT_MIN = 0xD800
+SURROGATE_CODE_POINT_MAX = 0xDFFF
+MAX_UNICODE_CODE_POINT = 0x10FFFF
+
+
+def _map_glyph_component_code_points(component: str) -> str | None:
+    """
+    Map a ``uniXXXX[XXXX...]`` or ``uXXXX[XX]`` glyph name component.
+
+    See the Adobe Glyph List Specification, version 2.9, section 2, step 3:
+    https://github.com/adobe-type-tools/agl-specification
+    Surrogates (D800-DFFF) and values above 10FFFF are rejected.
+    """
+    component_length = len(component)
+    if component.startswith("uni") and component_length > 3 and component_length % 4 == 3:
+        code_points = [component[i:i + 4] for i in range(3, component_length, 4)]
+    elif component.startswith("u") and 5 <= component_length <= 7:
+        code_points = [component[1:]]
+    else:
+        return None
+    characters: list[str] = []
+    for code_point in code_points:
+        if not all(c in string.hexdigits for c in code_point):
             return None
+        value = int(code_point, 16)
+        if SURROGATE_CODE_POINT_MIN <= value <= SURROGATE_CODE_POINT_MAX or value > MAX_UNICODE_CODE_POINT:
+            return None
+        characters.append(chr(value))
+    return "".join(characters)
 
 
 def _derive_encoding_from_cff_type1_font_file(font_data: bytes) -> dict[int, str]:
