@@ -3378,6 +3378,132 @@ def test_get_object_from_stream__invalid_values(obj_stm_dict, obj_stm_payload, m
     assert "Invalid" in caplog.messages[0]
 
 
+def _build_pdf_with_objstm_entries(objstm_payload: bytes, n: int, first: int, *, compress: bool = False) -> bytes:
+    """Build a minimal PDF 1.5 with objects 5 and 6 declared in /ObjStm 4."""
+    pdf = bytearray(b"%PDF-1.5\n")
+    offsets: dict[int, int] = {}
+    for num, body in (
+        (1, b"<< /Type /Catalog /Pages 2 0 R /A 5 0 R /B 6 0 R >>"),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        (3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>"),
+    ):
+        offsets[num] = len(pdf)
+        pdf += f"{num} 0 obj\n".encode() + body + b"\nendobj\n"
+
+    stream_bytes = FlateDecode.encode(objstm_payload) if compress else objstm_payload
+    filter_entry = b"/Filter /FlateDecode " if compress else b""
+    offsets[4] = len(pdf)
+    pdf += (
+        f"4 0 obj\n<< /Type /ObjStm /N {n} /First {first} ".encode()
+        + filter_entry
+        + f"/Length {len(stream_bytes)} >>\nstream\n".encode()
+        + stream_bytes
+        + b"\nendstream\nendobj\n"
+    )
+
+    xref_rows = [
+        (0, 0, 255),
+        (1, offsets[1], 0),
+        (1, offsets[2], 0),
+        (1, offsets[3], 0),
+        (1, offsets[4], 0),
+        (2, 4, 0),
+        (2, 4, 1),
+    ]
+    offsets[7] = len(pdf)
+    xref_rows.append((1, offsets[7], 0))
+    xref_data = FlateDecode.encode(b"".join(struct.pack(">BHB", *row) for row in xref_rows))
+    pdf += (
+        f"7 0 obj\n<< /Type /XRef /Size 8 /W [1 2 1] /Root 1 0 R /Filter /FlateDecode "
+        f"/Length {len(xref_data)} >>\nstream\n".encode()
+        + xref_data
+        + b"\nendstream\nendobj\n"
+        + f"startxref\n{offsets[7]}\n%%EOF\n".encode()
+    )
+    return bytes(pdf)
+
+
+@pytest.mark.parametrize("compress", [False, True], ids=["uncompressed", "flate"])
+@pytest.mark.parametrize(
+    ("payload", "expected_obj5", "bad_offset"),
+    [
+        # Without rejecting offset == stream_length, seek(-1, 1) rewinds onto b"2"
+        # and silently returns NumberObject(2) for object 6 even in strict mode.
+        (b"5 0 6 2 42", 42, 2),
+        # Rewinding onto b")" previously raised PdfReadError even in non-strict mode.
+        (b"5 0 6 7 (HELLO)", "HELLO", 7),
+    ],
+    ids=["numeric_tail_corruption", "string_delimiter_rewind"],
+)
+def test_get_object_from_stream__offset_at_stream_end(
+    compress: bool,
+    payload: bytes,
+    expected_obj5: object,
+    bad_offset: int,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An /ObjStm entry starting at stream EOF is rejected instead of rewinding into the previous object."""
+    data = _build_pdf_with_objstm_entries(payload, n=2, first=8, compress=compress)
+
+    reader = PdfReader(BytesIO(data), strict=False)
+    assert reader.get_object(5) == expected_obj5
+    assert isinstance(reader.get_object(6), NullObject)
+    expected_warning = f"Invalid object number (6) or offset ({bad_offset}) in object stream 4; skipping the entry."
+    assert expected_warning in caplog.messages
+
+    reader_strict = PdfReader(BytesIO(data), strict=True)
+    with pytest.raises(
+        PdfReadError,
+        match=rf"^Invalid object number \(6\) or offset \({bad_offset}\) in object stream 4\.$",
+    ):
+        reader_strict.get_object(5)
+
+
+@pytest.mark.parametrize("compress", [False, True], ids=["uncompressed", "flate"])
+def test_get_object_from_stream__whitespace_only_trailing_object(
+    compress: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An /ObjStm entry containing only trailing whitespace before EOF resolves to null in non-strict mode."""
+    data = _build_pdf_with_objstm_entries(b"5 0 6 7 (HELLO)   ", n=2, first=8, compress=compress)
+
+    reader = PdfReader(BytesIO(data), strict=False)
+    assert reader.get_object(5) == "HELLO"
+    assert isinstance(reader.get_object(6), NullObject)
+    assert caplog.messages.count("Empty object 6 in object stream 4; using null.") == 1
+
+    reader_strict = PdfReader(BytesIO(data), strict=True)
+    with pytest.raises(PdfReadError, match=r"^Empty object 6 in object stream 4\.$"):
+        reader_strict.get_object(5)
+
+
+@pytest.mark.parametrize(
+    ("payload", "n", "first", "expected_obj5"),
+    [
+        (b"5 0          ", 2, 4, NullObject()),
+        (b"5 0   6", 2, 6, 6),
+        (b"   ", 1, 0, NullObject()),
+    ],
+    ids=["pair_boundary_eof", "mid_pair_missing_offset_eof", "whitespace_only_header"],
+)
+def test_get_object_from_stream__truncated_header_eof(
+    payload: bytes,
+    n: int,
+    first: int,
+    expected_obj5: object,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An /ObjStm header hitting EOF before /N pairs stops cleanly without rewinding."""
+    data = _build_pdf_with_objstm_entries(payload, n=n, first=first, compress=True)
+
+    reader = PdfReader(BytesIO(data), strict=False)
+    assert reader.get_object(5) == expected_obj5
+    assert "Unexpected EOF in object stream 4 header; stopping header parsing." in caplog.messages
+
+    reader_strict = PdfReader(BytesIO(data), strict=True)
+    with pytest.raises(PdfReadError, match=r"^Unexpected EOF in object stream 4 header\.$"):
+        reader_strict.get_object(5)
+
+
 def test_named_destinations_cache():
     reader = PdfReader(RESOURCE_ROOT / "crazyones.pdf")
 

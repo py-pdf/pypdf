@@ -531,16 +531,19 @@ class PdfReader(PdfDocCommon):
             # Phase 1: Read the index (objnum, offset) pairs from the header.
             obj_index: list[tuple[int, int]] = []
             last_offset: int = -1
+            header_eof = False
             for _i in range(n):
-                read_non_whitespace(stream_data)
+                if not read_non_whitespace(stream_data):
+                    header_eof = True
+                    break
                 stream_data.seek(-1, 1)
                 objnum = NumberObject.read_from_stream(stream_data)
-                read_non_whitespace(stream_data)
+                if not read_non_whitespace(stream_data):
+                    header_eof = True
+                    break
                 stream_data.seek(-1, 1)
                 offset = NumberObject.read_from_stream(stream_data)
-                read_non_whitespace(stream_data)
-                stream_data.seek(-1, 1)
-                if objnum < 0 or offset < 0 or first_offset + offset > stream_length:
+                if objnum < 0 or offset < 0 or first_offset + offset >= stream_length:
                     # An object number or target position outside the stream
                     # cannot be valid; skipping the entry avoids leaking a
                     # ValueError/OverflowError from a bad seek while keeping
@@ -566,6 +569,14 @@ class PdfReader(PdfDocCommon):
                     raise PdfReadError(f"Invalid offset {offset} in object stream {stmnum}.")
                 last_offset = int_offset
                 obj_index.append((int(objnum), int_offset))
+            if header_eof:
+                if self.strict:
+                    raise PdfReadError(f"Unexpected EOF in object stream {stmnum} header.")
+                logger_warning(
+                    "Unexpected EOF in object stream %(stmnum)d header; stopping header parsing.",
+                    source=__name__,
+                    stmnum=stmnum,
+                )
 
             # Phase 2: Parse each object and cache it.
             target_obj: PdfObject = NullObject()
@@ -582,26 +593,35 @@ class PdfReader(PdfDocCommon):
                 stream_data.seek(first_offset + obj_offset, 0)
 
                 # To cope with case where the 'pointer' is on a white space
-                read_non_whitespace(stream_data)
-                stream_data.seek(-1, 1)
-
-                try:
-                    obj = read_object(stream_data, self)
-                except PdfStreamError as exc:
-                    # Stream object cannot be read. Normally, a critical error, but
-                    # Adobe Reader doesn't complain, so continue (in strict mode?)
+                if not read_non_whitespace(stream_data):
+                    if self.strict:
+                        raise PdfReadError(f"Empty object {obj_num} in object stream {stmnum}.")
                     logger_warning(
-                        "Invalid stream (index %(index)d) within object %(obj_num)d 0: %(exc)s",
+                        "Empty object %(obj_num)d in object stream %(stmnum)d; using null.",
                         source=__name__,
-                        index=i,
                         obj_num=obj_num,
-                        exc=exc,
+                        stmnum=stmnum,
                     )
-                    if self.strict:  # pragma: no cover
-                        raise PdfReadError(
-                            f"Cannot read object stream: {exc}"
-                        ) from exc  # pragma: no cover
-                    obj = NullObject()  # pragma: no cover
+                    obj: PdfObject = NullObject()
+                else:
+                    stream_data.seek(-1, 1)
+                    try:
+                        obj = read_object(stream_data, self)
+                    except PdfStreamError as exc:
+                        # Stream object cannot be read. Normally, a critical error, but
+                        # Adobe Reader doesn't complain, so continue (in strict mode?)
+                        logger_warning(
+                            "Invalid stream (index %(index)d) within object %(obj_num)d 0: %(exc)s",
+                            source=__name__,
+                            index=i,
+                            obj_num=obj_num,
+                            exc=exc,
+                        )
+                        if self.strict:  # pragma: no cover
+                            raise PdfReadError(
+                                f"Cannot read object stream: {exc}"
+                            ) from exc  # pragma: no cover
+                        obj = NullObject()  # pragma: no cover
 
                 # Only cache if this stream is the authoritative source for the object.
                 # Incremental updates may override objects originally in the stream;
