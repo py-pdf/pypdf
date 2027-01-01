@@ -987,3 +987,29 @@ def test_font__get_typographic_maps__no_caching(cached: bool) -> None:
     assert len(reverse_cmap) == len(encoding_cmap)
 
     assert font_file.decoded_self == cache
+
+
+
+@pytest.mark.parametrize("core_font_name", ["/ZapfDingbats", "ZapfDingbats"])
+def test_font__zapfdingbats_standard_widths(core_font_name: str) -> None:
+    """This test is a regression test for issue #4756."""
+    font = Font.from_core_font_name(core_font_name=core_font_name)
+
+    assert font.encoding[0x46] == "\u2726"
+    # Widths from Adobe's ZapfDingbats.afm.
+    assert font.character_widths["!"] == 974
+    assert font.character_widths["4"] == 846
+    assert font.character_widths["F"] == 793
+    assert font.character_widths["w"] == 438
+    assert font.character_widths["\xfe"] == 918
+    assert font.character_widths[" "] == 278
+    assert font.character_widths["default"] == 556
+
+
+def test_font__from_core_font_name__symbol() -> None:
+    font = Font.from_core_font_name(core_font_name="/Symbol")
+
+    assert isinstance(font.encoding, dict)
+    assert font.encoding[0x61] == "\u03b1"
+    assert font.character_widths["a"] == 631
+    assert font.character_widths["default"] == 500

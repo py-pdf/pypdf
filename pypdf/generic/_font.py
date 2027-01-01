@@ -20,7 +20,7 @@ from pypdf.generic import (
 )
 
 from .._cmap import get_encoding, load_fonttools_table
-from .._codecs import encoding_dict_from_named_encoding
+from .._codecs import charset_encoding, encoding_dict_from_named_encoding
 from .._codecs.adobe_glyphs import adobe_glyphs
 from .._utils import logger_warning
 from ..constants import FontFlags
@@ -750,18 +750,23 @@ class Font:
 
         font_name = core_font_name.removeprefix("/")
         core_font_metrics = CORE_FONT_METRICS[font_name]
-        win_ansi_encoding = encoding_dict_from_named_encoding("cp1252")  # WinAnsiEncoding
+        if (charset_name := f"/{font_name}") in charset_encoding:
+            encoding = dict(
+                zip(range(256), charset_encoding[charset_name], strict=True)
+            )
+        else:
+            encoding = encoding_dict_from_named_encoding("cp1252")  # WinAnsiEncoding
 
         font = cls(
             name=font_name,
             character_map={},
-            encoding=win_ansi_encoding,
+            encoding=encoding,
             sub_type="Type1",
             font_descriptor=core_font_metrics.font_descriptor,
             character_widths={
-                char: core_font_metrics.character_widths[character]
-                for code, character in win_ansi_encoding.items()
-                if (char := chr(code)) in core_font_metrics.character_widths
+                chr(code): core_font_metrics.character_widths[character]
+                for code, character in encoding.items()
+                if character in core_font_metrics.character_widths
             }
         )
         font.character_widths["default"] = core_font_metrics.character_widths["default"]
