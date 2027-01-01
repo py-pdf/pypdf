@@ -334,10 +334,11 @@ class EmbeddedFile:
     @property
     def checksum(self) -> bytes | None:
         """Retrieve the MD5 checksum of the (uncompressed) file."""
-        value = self._params.get("/CheckSum")
-        if is_null_or_none(value):
-            return None
-        return value
+        value = self._params.get("/CheckSum", NullObject()).get_object()
+        # A binary checksum can be mistaken for text during string decoding.
+        if isinstance(value, (ByteStringObject, TextStringObject)):
+            return value.original_bytes
+        return None
 
     @checksum.setter
     def checksum(self, value: ByteStringObject | None) -> None:
