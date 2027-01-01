@@ -31,7 +31,8 @@ CORRECTIONS = {
 def read_file(path: str) -> str:
     """Return the content of a file of the repository."""
     with urllib.request.urlopen(f"https://raw.githubusercontent.com/{REPOSITORY}/{COMMIT}/{path}") as connection:
-        return connection.read().decode("utf-8")
+        content: bytes = connection.read()
+    return content.decode("utf-8")
 
 
 def read_cid_ranges(path: str) -> list[tuple[int, int, int]]:
