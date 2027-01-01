@@ -38,7 +38,7 @@ import sys
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from io import DEFAULT_BUFFER_SIZE
 from os import SEEK_CUR
 from re import Pattern
@@ -76,36 +76,58 @@ BinaryStreamType = IO[bytes]
 StrByteType = str | StreamType
 
 
+_ISO8824_DATE_RE = re.compile(
+    r"D:(?P<year>\d{4})(?:(?P<month>\d{2})(?:(?P<day>\d{2})"
+    r"(?:(?P<hour>\d{2})(?:(?P<minute>\d{2})(?:(?P<second>\d{2})"
+    r"(?P<offset>[Zz](?:\d{2}(?:'?\d{2}'?|')?)?|[+-]\d{2}(?:'?\d{2}'?|')?)?"
+    r")?)?)?)?)?"
+)
+
+
 def parse_iso8824_date(text: str | None) -> datetime | None:
     orgtext = text
     if not text:
         return None
     if text[0].isdigit():
         text = "D:" + text
-    if text.endswith(("Z", "z")):
-        text += "0000"
-    text = text.replace("z", "+").replace("Z", "+").replace("'", "")
-    i = max(text.find("+"), text.find("-"))
-    if i > 0 and i != len(text) - 5:
-        text += "00"
-    for f in (
-        "D:%Y",
-        "D:%Y%m",
-        "D:%Y%m%d",
-        "D:%Y%m%d%H",
-        "D:%Y%m%d%H%M",
-        "D:%Y%m%d%H%M%S",
-        "D:%Y%m%d%H%M%S%z",
-    ):
-        try:
-            d = datetime.strptime(text, f)  # noqa: DTZ007
-        except ValueError:
-            continue
+    # Match the fixed-width fields directly instead of trying strptime()
+    # formats from shortest to longest: strptime() accepts single-digit
+    # fields, so a malformed date such as "D:20240230" (30 February) used
+    # to be read as 3 February instead of being rejected.
+    match = _ISO8824_DATE_RE.fullmatch(text)
+    if match is None:
+        raise ValueError(f"Can not convert date: {orgtext}")
+    parts = match.groupdict()
+    tzinfo = None
+    offset = parts.pop("offset")
+    if offset is not None:
+        if offset[0] in "Zz":
+            sign, digits = 1, offset[1:].replace("'", "").ljust(4, "0")
         else:
-            if text.endswith("+0000"):
-                d = d.replace(tzinfo=timezone.utc)
-            return d
-    raise ValueError(f"Can not convert date: {orgtext}")
+            sign, digits = (1 if offset[0] == "+" else -1), offset[1:].replace(
+                "'", ""
+            ).ljust(4, "0")
+        offset_hours, offset_minutes = int(digits[:2]), int(digits[2:])
+        if offset_hours > 23 or offset_minutes > 59:
+            raise ValueError(f"Can not convert date: {orgtext}")
+        tzinfo = timezone(
+            sign * timedelta(hours=offset_hours, minutes=offset_minutes)
+        )
+    values = {
+        name: int(value) if value is not None else default
+        for name, value, default in (
+            ("year", parts["year"], 0),
+            ("month", parts["month"], 1),
+            ("day", parts["day"], 1),
+            ("hour", parts["hour"], 0),
+            ("minute", parts["minute"], 0),
+            ("second", parts["second"], 0),
+        )
+    }
+    try:
+        return datetime(**values, tzinfo=tzinfo)
+    except ValueError:
+        raise ValueError(f"Can not convert date: {orgtext}") from None
 
 
 def format_iso8824_date(dt: datetime) -> str:
@@ -121,7 +143,8 @@ def format_iso8824_date(dt: datetime) -> str:
     Returns:
         A date string in PDF format.
     """
-    date_str = dt.strftime("D:%Y%m%d%H%M%S")
+    # strftime("%Y") does not zero-pad years below 1000 on every platform.
+    date_str = f"D:{dt.year:04d}" + dt.strftime("%m%d%H%M%S")
     if dt.tzinfo is not None:
         offset = dt.utcoffset()
         assert offset is not None
