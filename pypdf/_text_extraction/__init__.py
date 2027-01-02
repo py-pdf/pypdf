@@ -126,6 +126,7 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
     str_widths: float,
     spacewidth: float,
     str_height: float,
+    next_font_size: float | None,
     line_span: tuple[int, float, float] | None,
 ) -> tuple[str, str, list[float], list[float], tuple[int, float, float] | None]:
     cm_prev = cmtm_prev[0]
@@ -152,12 +153,20 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
 
     if orientation not in orientations:
         raise OrientationNotFoundError
+    moved_height: float = delta_y
+    moved_width: float = delta_x
+    downward_delta = 0.0
+    downward_axis_component = 0.0
     if orientation in (0, 180):
-        moved_height: float = delta_y
-        moved_width: float = delta_x
+        moved_height = delta_y
+        moved_width = delta_x
+        downward_delta = delta_y
+        downward_axis_component = m[3]
     elif orientation in (90, 270):
         moved_height = delta_x
         moved_width = delta_y
+        downward_delta = delta_x
+        downward_axis_component = m[2]
     # Keep track of the baseline range of the current extracted line. A centered
     # row label can fall between the two baselines of a wrapped cell (#4130), so
     # comparing only with the immediately preceding fragment can incorrectly
@@ -169,9 +178,30 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
     else:
         lower, upper = line_span[1], line_span[2]
         distance = 0.0 if lower <= axis <= upper else min(abs(axis - lower), abs(axis - upper))
+    downward_move_span = (
+        abs(downward_delta) / scale_y
+        if downward_delta * downward_axis_component < 0 and scale_y > 0
+        else 0.0
+    )
     # The last character of output + text, without copying both strings.
     last = (text or output)[-1:]
-    threshold = 0.8 * min(str_height * scale_prev_y, font_size * scale_y)
+    threshold_font_size = font_size
+    # A smaller following font lowers the threshold only for a downward move at
+    # least one such font high; upward moves and ordinary subscripts stay on-line.
+    if (
+        next_font_size is not None
+        and 0 < next_font_size < font_size
+        and downward_move_span >= next_font_size
+    ):
+        advance = (
+            (delta_x * m_prev[0] + delta_y * m_prev[1]) / scale_prev_x
+            if scale_prev_x > 0
+            else 0.0
+        )
+        # A subscript can drop by its font size but still continue the text.
+        if abs(advance - str_widths * scale_prev_x) > spacewidth * scale_prev_x:
+            threshold_font_size = next_font_size
+    threshold = 0.8 * min(str_height * scale_prev_y, threshold_font_size * scale_y)
     if distance > threshold:
         if last not in ("", "\n"):
             output += text + "\n"

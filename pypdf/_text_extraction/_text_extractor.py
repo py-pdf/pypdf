@@ -43,6 +43,7 @@ class _FontState(NamedTuple):
     font_size: float
     synthetic_space_threshold: float
     str_height: float
+    next_font_size: float | None = None
 
 
 @dataclass
@@ -187,7 +188,10 @@ class PlainTextAssembler:
         if self._pending_move is not None:
             pending_move = self._pending_move
             self._pending_move = None
-            self._post_process_text_operation(pending_move.str_widths, pending_move.font_state)
+            self._post_process_text_operation(
+                pending_move.str_widths,
+                pending_move.font_state._replace(next_font_size=self.state.font_size),
+            )
         if run is not None:
             self._previous_synthetic_space_threshold = None
             self._add_run(run=run)
@@ -250,6 +254,7 @@ class PlainTextAssembler:
                 str_widths,
                 self.compute_str_widths(font_state.synthetic_space_threshold * font_state.font_size),
                 font_state.str_height,
+                font_state.next_font_size,
                 self._line_span,
             )
             # The check either adds a space to the text or moves the text to the output.
