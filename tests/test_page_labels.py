@@ -916,6 +916,18 @@ _SHARED_KIDS = ArrayObject([_build_kid(first=0, last=30, nums=[0, _build_label(s
         ),
         pytest.param(
             _build_kids_tree(
+                DictionaryObject(
+                    {
+                        NameObject("/Limits"): ArrayObject([TextStringObject("bad"), NumberObject(5)]),
+                        NameObject("/Nums"): ArrayObject([NumberObject(0), _build_label(style="/r")]),
+                    }
+                ),
+                _DECIMAL_KID,
+            ),
+            id="kid-with-non-numeric-limits",
+        ),
+        pytest.param(
+            _build_kids_tree(
                 _build_kid(first=100, last=200, nums=[0, _build_label(style="/r")]),
                 _build_kid(first=-5, last=-1, nums=[0, _build_label(style="/r")]),
                 _DECIMAL_KID,

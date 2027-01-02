@@ -166,12 +166,13 @@ class DocumentInformation(DictionaryObject):
         Returns a ``TextStringObject`` or ``None`` if the title is not
         specified.
         """
-        return (
-            self._get_text(DocumentInformationAttributes.TITLE)
-            or self.get(DocumentInformationAttributes.TITLE).get_object()  # type: ignore[union-attr]
-            if self.get(DocumentInformationAttributes.TITLE)
-            else None
-        )
+        title = self._get_text(DocumentInformationAttributes.TITLE)
+        if title is not None:
+            return title
+        raw_title = self.get(DocumentInformationAttributes.TITLE)
+        if raw_title is not None:
+            return cast("str | None", raw_title.get_object())
+        return None
 
     @property
     def title_raw(self) -> str | None:
@@ -1054,7 +1055,7 @@ class PdfDocCommon(ABC):
     def _get_outline(
         self,
         *,
-        node: DictionaryObject | None = None,
+        node: PdfObject | None = None,
         outline: Any | None = None,
         visited: set[int] | None = None,
         depth: int = 0,
@@ -1086,7 +1087,7 @@ class PdfDocCommon(ABC):
 
                 # §12.3.3 Document outline, entries in the outline dictionary
                 if "/First" in lines:
-                    node = cast(DictionaryObject, lines["/First"])
+                    node = lines["/First"]
             self._named_destinations = self._get_named_destinations()
 
         if node is None:
@@ -1132,7 +1133,7 @@ class PdfDocCommon(ABC):
                 # The inner call forgets its entries on return to allow multiple
                 # outer entries to reference the same inner one.
                 self._get_outline(
-                    node=cast(DictionaryObject, node["/First"]),
+                    node=node["/First"],
                     outline=sub_outline,
                     visited=visited,
                     depth=depth + 1,
@@ -1143,7 +1144,7 @@ class PdfDocCommon(ABC):
 
             if "/Next" not in node:
                 break
-            node = cast(DictionaryObject, node["/Next"])
+            node = node["/Next"]
 
         visited.difference_update(added)
         return outline
@@ -1205,7 +1206,7 @@ class PdfDocCommon(ABC):
     def _build_destination(
         self,
         title: str | bytes,
-        array: ArrayObject | None,
+        array: PdfObject | None,
     ) -> Destination:
         page, typ = None, None
         # A valid destination is an array of at least a page and a fit type.

@@ -792,7 +792,9 @@ class DictionaryObject(dict[Any, Any], PdfObject):
 
         DictionaryObject._read_stream_data(stream=stream, pdf=pdf, data=data)
         if "__streamdata__" in data:
-            return StreamObject.initialize_from_dictionary(data)
+            stream_object = StreamObject.initialize_from_dictionary(data)
+            stream_object._accept_filter_abbreviations = pdf is not None and not pdf.strict
+            return stream_object
         retval = DictionaryObject()
         retval.update(data)
         return retval
@@ -833,6 +835,20 @@ class DictionaryObject(dict[Any, Any], PdfObject):
                 length = pdf.get_object(length)
                 stream.seek(t, 0)
             if length is None:  # if the PDF is damaged
+                length = -1
+            elif not isinstance(length, int):
+                # A non-integer /Length is damaged the same way a missing one
+                # is: fall back to the endstream marker, and in strict mode
+                # report it the way a missing length is reported. FloatObject
+                # subclasses float, so a numeric check would let 19.0 through
+                # and stream.read() would then raise TypeError.
+                if pdf is not None and pdf.strict:
+                    raise PdfStreamError("Stream length is not an integer")
+                logger_warning(
+                    "/Length is not an integer @pos=%(position)d",
+                    source=__name__,
+                    position=stream.tell(),
+                )
                 length = -1
             pstart = stream.tell()
 
@@ -1239,6 +1255,12 @@ class StreamObject(DictionaryObject):
     referencing it. See #4156.
     """
 
+    _accept_filter_abbreviations = False
+    """
+    Whether /Filter may use the short names of inline images, such as /Fl. This is
+    set for streams read from a file in non-strict mode. See #4371.
+    """
+
     def __init__(self) -> None:
         self._data: bytes = b""
         self.decoded_self: DecodedStreamObject | None = None
@@ -1252,6 +1274,7 @@ class StreamObject(DictionaryObject):
             self._reference_clone(self.__class__(), pdf_dest, False),
         )
         d__._data = self._data
+        d__._accept_filter_abbreviations = self._accept_filter_abbreviations
         try:
             decoded_self = self.decoded_self
             if decoded_self is None:
@@ -1289,6 +1312,7 @@ class StreamObject(DictionaryObject):
 
         """
         self._data = cast("StreamObject", src)._data
+        self._accept_filter_abbreviations = cast("StreamObject", src)._accept_filter_abbreviations
         try:
             decoded_self = cast("StreamObject", src).decoded_self
             if decoded_self is None:
@@ -1384,6 +1408,7 @@ class StreamObject(DictionaryObject):
         if params is not None:
             retval[NameObject(StreamAttributes.DECODE_PARMS)] = params
         retval._data = FlateDecode.encode(self._data, level)
+        retval._accept_filter_abbreviations = self._accept_filter_abbreviations
         return retval
 
     def decode_as_image(self, pillow_parameters: dict[str, Any] | None = None) -> Any:
