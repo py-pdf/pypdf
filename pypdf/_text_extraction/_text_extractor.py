@@ -210,8 +210,10 @@ class PlainTextAssembler:
         """
         Tell whether the line and word-gap checks would change nothing after a shown string.
 
-        They already ran for a string shown without a move since the last one. The baseline is the same,
-        and only a size or width that is not positive makes no move a line break or a word gap.
+        That is the case if they already ran for this position. They still have to
+        run if a matrix changed, if a new line starts, and if the font size or the
+        space width is not positive: then even text that did not move gets a line
+        break or a space.
         """
         state = self.state
         matrix = self._matrix_prev
