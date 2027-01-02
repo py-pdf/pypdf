@@ -1,5 +1,6 @@
 import uuid
 from abc import ABC
+from collections.abc import Sequence
 from typing import Any, Literal, TypeAlias
 
 from ..constants import AnnotationDictionaryAttributes, AnnotationFlag
@@ -19,7 +20,7 @@ from ._base import NO_FLAGS, AnnotationDictionary
 Vertex: TypeAlias = tuple[float, float]
 
 
-def _get_bounding_rectangle(vertices: list[Vertex]) -> RectangleObject:
+def _get_bounding_rectangle(vertices: Sequence[Vertex]) -> RectangleObject:
     x_min, y_min = vertices[0][0], vertices[0][1]
     x_max, y_max = vertices[0][0], vertices[0][1]
     for x, y in vertices:
@@ -346,3 +347,68 @@ class Polygon(MarkupAnnotation):
                 NameObject(AnnotationDictionaryAttributes.Rect): RectangleObject(_get_bounding_rectangle(vertices)),
             }
         )
+
+
+class Ink(MarkupAnnotation):
+    """
+    An ink annotation representing a freehand scribble composed of one or
+    more disjoint paths (strokes).
+
+    Args:
+        ink_list: Non-empty sequence of strokes, where each stroke is a
+            non-empty sequence of ``(x, y)`` coordinate pairs in default user
+            space.
+        rect: Bounding rectangle ``[xLL, yLL, xUR, yUR]`` of the annotation.
+            When omitted, it is computed from the points in ``ink_list``.
+        color: Optional stroke color as a 6-digit hexadecimal RGB string
+            (for example, ``"ff0000"``).
+        **kwargs: Additional keyword arguments forwarded to
+            :class:`MarkupAnnotation`.
+
+    """
+
+    def __init__(
+        self,
+        ink_list: Sequence[Sequence[Vertex]],
+        *,
+        rect: RectangleObject | tuple[float, float, float, float] | None = None,
+        color: str | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(**kwargs)
+        if not ink_list:
+            raise ValueError("An ink annotation needs at least 1 stroke")
+
+        strokes = ArrayObject()
+        all_vertices: list[Vertex] = []
+        for stroke in ink_list:
+            if not stroke:
+                raise ValueError(
+                    "Each stroke in an ink annotation needs at least 1 vertex with two coordinates"
+                )
+            coords = ArrayObject()
+            for x, y in stroke:
+                coords.append(FloatObject(x))
+                coords.append(FloatObject(y))
+                all_vertices.append((x, y))
+            strokes.append(coords)
+
+        bounding_rect = (
+            _get_bounding_rectangle(all_vertices)
+            if rect is None
+            else RectangleObject(rect)
+        )
+
+        self.update(
+            {
+                NameObject(AnnotationDictionaryAttributes.Type): NameObject("/Annot"),
+                NameObject(AnnotationDictionaryAttributes.Subtype): NameObject("/Ink"),
+                NameObject("/InkList"): strokes,
+                NameObject(AnnotationDictionaryAttributes.Rect): bounding_rect,
+            }
+        )
+
+        if color is not None:
+            self[NameObject(AnnotationDictionaryAttributes.C)] = ArrayObject(
+                [FloatObject(n) for n in hex_to_rgb(color)]
+            )
