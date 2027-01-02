@@ -317,8 +317,10 @@ class TextStreamAppearance(BaseStreamAppearance):
 
         def _unicode_to_glyph_id(text: str, reverse_cmap: dict[str, str]) -> str:
             if HAS_RTL_SUPPORT:
-                # Use arabic-reshaper and python-bidi to rearrange and shape text for the PDF engine
-                reshaped_text = arabic_reshaper.reshape(text)
+                # Use arabic-reshaper and python-bidi to rearrange and shape text for the PDF engine.
+                # Shape every word on its own: before version 3.2.0, arabic-reshaper puts ligatures
+                # in the wrong place if a zero-width joiner comes before them.
+                reshaped_text = " ".join(map(arabic_reshaper.reshape, text.split(" ")))
                 visual_text = get_display(reshaped_text, base_dir="L")
                 return "".join(reverse_cmap.get(char, char) for char in visual_text)
 
