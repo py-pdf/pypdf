@@ -1,4 +1,13 @@
-"""Interpret content streams for text extraction."""
+"""
+Interpret content streams for text extraction, the same way for every mode.
+
+This module answers what the PDF says: which strings are shown, in which font
+and at which position. For example, Td moves the text position, and Q restores
+the font that q has saved.
+
+It does not decide how the text looks, such as whether a gap is a space or a
+move starts a new line. That is up to the assembler of each extraction mode.
+"""
 
 from collections.abc import Callable
 from copy import copy
