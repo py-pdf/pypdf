@@ -28,9 +28,9 @@ fpdf2==2.8.9
     # via -r requirements/ci.in
 iniconfig==2.3.1
     # via pytest
-mypy==2.4.0
+mypy==2.5.0
     # via -r requirements/ci.in
-mypy-extensions==1.1.0
+mypy-extensions==1.2.0
     # via mypy
 packaging==26.3
     # via pytest

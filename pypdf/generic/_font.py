@@ -315,8 +315,14 @@ class Font:
 
         if isinstance(encoding, dict):
             for char_code, char_str in encoding.items():
-                if char_str == space_char:
-                    return chr(char_code)
+                if char_str != space_char:
+                    continue
+
+                code_char = chr(char_code)
+                # ToUnicode takes precedence over Encoding during text
+                # extraction. Skip codes that map to a non-space character.
+                if code_char not in character_map:
+                    return code_char
 
         return ""
 
@@ -773,7 +779,9 @@ class Font:
             HAS_FONTTOOLS
             and getattr(self.font_descriptor, "font_file", None)
             and isinstance(self.encoding, str)
-            and (font_file_data := cast(StreamObject, self.font_descriptor.font_file).get_data()) is not None
+            and (
+                font_file_data := cast(StreamObject, self.font_descriptor.font_file)._get_data_without_caching()
+            ) is not None
         ):
             try:
                 tt_font_object = TTFont(BytesIO(font_file_data))

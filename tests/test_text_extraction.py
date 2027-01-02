@@ -1186,7 +1186,13 @@ def test_fixed_width_page__excessive_needed_spaces(caplog):
     assert caplog.messages == ["Limiting excessive whitespace from 13000 to 10000 characters."]
 
 
-def test_page__extract_text__xform__self_references(caplog):
+@pytest.mark.parametrize("extraction_mode", [pytest.param("plain", id="plain"), pytest.param("layout", id="layout")])
+def test_page__extract_text__xform__self_references(caplog, extraction_mode: str):
+    """
+    extract_text() skips a form XObject that paints itself, with a warning.
+
+    A form XObject can paint other XObjects (ISO 32000-2:2020, 8.10.1).
+    """
     writer = PdfWriter()
     page = writer.add_blank_page(width=10, height=10)
 
@@ -1206,7 +1212,7 @@ def test_page__extract_text__xform__self_references(caplog):
     content.set_data(b"q /X1 Do Q")
     page.replace_contents(content)
 
-    assert page.extract_text() == ""
+    assert page.extract_text(extraction_mode=extraction_mode) == ""
     assert caplog.messages == ["Detected cyclic form XObject reference, skipping /X1."]
 
 
@@ -1538,14 +1544,26 @@ def _generate_dag_with_forms(depth: int) -> bytes:
 
 
 @pytest.mark.timeout(5)
-def test_extract_text__form_xobject__limit(caplog) -> None:
-    # Takes about 15 seconds without fix.
+@pytest.mark.parametrize(
+    ("extraction_mode", "expected"),
+    [
+        pytest.param("plain", ".\n" * 46, id="plain"),
+        # All forms paint their dot at the same position.
+        pytest.param("layout", "." * 46, id="layout"),
+    ],
+)
+def test_extract_text__form_xobject__limit(caplog, extraction_mode: str, expected: str) -> None:
+    """
+    extract_text() stops painting form XObjects at the configured limit.
+
+    Forms that paint other forms (ISO 32000-2:2020, 8.10.1) can multiply the
+    text: these take about 15 seconds without the limit.
+    """
     reader = PdfReader(BytesIO(_generate_dag_with_forms(12)))
     page = reader.pages[0]
     with apply_configuration(xform_maximum_invocations_per_extraction=100):
-        text = page.extract_text()
-    assert len(text) == 92
-    assert text == ".\n" * 46
+        text = page.extract_text(extraction_mode=extraction_mode)
+    assert text == expected
     assert caplog.messages == [
         "Exceeded 100 form XObject invocations while extracting text; further form content is skipped."
     ]
@@ -2193,6 +2211,7 @@ def test_extract_text__content_without_text_operators_is_parsed_for_visitors(vis
     parse.assert_called_once()
 
 
+@pytest.mark.parametrize("extraction_mode", [pytest.param("plain", id="plain"), pytest.param("layout", id="layout")])
 @pytest.mark.parametrize(
     ("build_page", "content"),
     [
@@ -2208,14 +2227,16 @@ def test_extract_text__content_without_text_operators_is_parsed_for_visitors(vis
         ),
     ],
 )
-def test_extract_text__each_text_operator(build_page: Callable[[bytes], BytesIO], content: bytes) -> None:
+def test_extract_text__each_text_operator(
+    build_page: Callable[[bytes], BytesIO], content: bytes, extraction_mode: str
+) -> None:
     """
     extract_text() extracts the text of each operator that can add text.
 
     These are the text-showing operators (ISO 32000-2:2020, 9.4.3, Table 107)
     and Do with a form XObject (8.8.1, Table 86).
     """
-    assert PdfReader(build_page(content)).pages[0].extract_text() == "Hello"
+    assert PdfReader(build_page(content)).pages[0].extract_text(extraction_mode=extraction_mode) == "Hello"
 
 
 @pytest.mark.enable_socket

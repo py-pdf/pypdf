@@ -190,14 +190,10 @@ class TextAssembler(Protocol):
 
     Attributes:
         state: The state that the interpreter changes.
-        forms_inherit_text_state: Whether create_form_assembler() passes the
-            text state on to the form XObject. Then a form XObject without
-            resources can show text too, in the font set before its Do.
 
     """
 
     state: TextState
-    forms_inherit_text_state: ClassVar[bool]
 
     def begin_text(self) -> None:
         """Handle BT, after the text matrix was reset."""
@@ -224,7 +220,11 @@ class TextAssembler(Protocol):
         """Handle Do, before the XObject is read."""
 
     def create_form_assembler(self, *, xform: StreamObject) -> "TextAssembler":
-        """Create the assembler of a form XObject, at the Do that paints it."""
+        """
+        Create the assembler of a form XObject, at the Do that paints it.
+
+        It starts with the state of TextState.create_form_state().
+        """
 
     def add_form_text(self, *, assembler: "TextAssembler") -> None:
         """Add the text of a form XObject, built by create_form_assembler()."""
@@ -306,16 +306,19 @@ def _read_text_content(
     context: TextExtractionContext,
     content_key: str | None,
     *,
-    has_inherited_font: bool = False,
+    inherited_resources: DictionaryObject | None = None,
 ) -> _TextContent | None:
     """
     Read the resources, fonts and content stream of a page or form XObject.
 
+    A form XObject without resources uses inherited_resources, the ones of
+    the content stream that paints it (ISO 32000-2:2020, 7.8.3).
+
     Returns None if the content stream cannot hold text, so that no
     assembler is created for a form XObject without text.
     """
-    resources = _get_page_resources(obj)
-    if not resources and not has_inherited_font:
+    resources = _get_page_resources(obj) or inherited_resources
+    if not resources:
         # No resources means no text is possible (no font); we consider the
         # file as not damaged, no need to check for TJ or Tj
         return None
@@ -634,7 +637,7 @@ def _interpret_form_xobject(
             xform,
             context,
             None,
-            has_inherited_font=assembler.forms_inherit_text_state and assembler.state.font_resource is not None,
+            inherited_resources=resources,
         )
         if text_content is not None:
             form_assembler = assembler.create_form_assembler(xform=xform)

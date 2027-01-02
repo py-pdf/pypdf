@@ -1528,37 +1528,35 @@ def test_named_destination_index__titles_which_are_not_strings():
     ],
 )
 def test_resolve_links__named_destinations(catalog_dests):
-    source = PdfWriter()
-    source.add_blank_page(width=100, height=100)
-    source.add_blank_page(width=100, height=100)
-    source.add_named_destination("Target", 1)
-    link = DictionaryObject({
-        NameObject("/Type"): NameObject("/Annot"),
-        NameObject("/Subtype"): NameObject("/Link"),
-        NameObject("/Rect"): RectangleObject([0, 0, 10, 10]),
-        NameObject("/Dest"): TextStringObject("Target"),
-    })
-    source.pages[0][NameObject("/Annots")] = ArrayObject([source._add_object(link) for _ in range(3)])
-    stream = BytesIO()
-    source.write(stream)
-    reader = PdfReader(stream)
-
     writer = PdfWriter()
     if catalog_dests:
         # Takes precedence when reading the named destinations, but new ones are added to /Names.
         writer.root_object[NameObject("/Dests")] = DictionaryObject()
-    for page in reader.pages:
-        writer.add_page(page)
+    sources = []
+    for title in ("a", "b"):
+        source = PdfWriter(clone_from=_build_reader_with_named_destinations(titles=[title]))
+        link = DictionaryObject({
+            NameObject("/Type"): NameObject("/Annot"),
+            NameObject("/Subtype"): NameObject("/Link"),
+            NameObject("/Rect"): RectangleObject([0, 0, 10, 10]),
+            NameObject("/Dest"): TextStringObject(title),
+        })
+        source.pages[0][NameObject("/Annots")] = ArrayObject([source._add_object(link) for _ in range(3)])
+        writer.add_page(source.pages[0])
+        sources.append(source)
     with mock.patch.object(
         PdfWriter, "_get_named_destinations", autospec=True, side_effect=PdfWriter._get_named_destinations
     ) as get_named_destinations:
         writer.write(BytesIO())
 
-    # Collecting the named destinations is expensive, thus it is done once for all links.
-    assert get_named_destinations.call_count == 1
+    # Collecting the named destinations is expensive, thus it is done once per PDF for all links.
+    collected = [call.args[0] for call in get_named_destinations.call_args_list]
+    assert [collected.count(pdf) for pdf in (*sources, writer)] == [1, 1, 1]
     # Each name is added once, even if it cannot be read back.
-    assert writer.get_named_dest_root()[::2] == ["Target"]
-    assert writer.get_named_dest_root()[1]["/D"][0] == writer.pages[1].indirect_reference
+    names = writer.get_named_dest_root()
+    assert names[::2] == ["a", "b"]
+    # Each link is looked up in the named destinations of its own source.
+    assert [names[1]["/D"][0], names[3]["/D"][0]] == [page.indirect_reference for page in writer.pages]
 
 
 def test_append_with_direct_dests_dictionary():
@@ -4290,6 +4288,21 @@ def test_increment_writer(caplog):
     writer.write(b)
 
 
+@pytest.mark.parametrize("incremental", [True, False])
+def test_incremental__source_given_as_clone_from(incremental):
+    """The document may be passed as clone_from instead of fileobj."""
+    source = RESOURCE_ROOT / "crazyones.pdf"
+    writer = PdfWriter(clone_from=source, incremental=incremental)
+    assert writer.incremental is incremental
+    assert len(writer.pages) == 1
+
+    b = BytesIO()
+    writer.write(b)
+    expected = BytesIO()
+    PdfWriter(source, incremental=incremental).write(expected)
+    assert b.getvalue() == expected.getvalue()
+
+
 @pytest.mark.enable_socket
 def test_append_pdf_with_dest_without_page(caplog):
     """Tests for #2842"""
@@ -5752,6 +5765,39 @@ def test_add_annotation__invalid_page_type() -> None:
 
     with pytest.raises(TypeError, match=r"^page: invalid type$"):
         writer.add_annotation("0", annotation)
+
+
+@pytest.mark.parametrize("reopen", [False, True], ids=["in_memory", "reopened"])
+def test_add_annotation__preserves_integer_form_flags(reopen: bool) -> None:
+    writer = PdfWriter()
+    page = writer.add_blank_page(150, 150)
+    writer.add_annotation(
+        page,
+        {
+            "/Subtype": "/Widget",
+            "/FT": "/Ch",
+            "/T": "Plan",
+            "/Rect": [10.5, 10, 140, 80],
+            "/Ff": 0,
+            "/Opt": ["Medical", "Dental"],
+        },
+    )
+    writer.reattach_fields(page)
+
+    if reopen:
+        output = BytesIO()
+        writer.write(output)
+        writer = PdfWriter(clone_from=PdfReader(output))
+        page = writer.pages[0]
+
+    writer.update_page_form_field_values(page, {"Plan": "Dental"}, auto_regenerate=False)
+
+    widget = page["/Annots"][0].get_object()
+    assert widget["/V"] == "Dental"
+    assert isinstance(widget["/Ff"], NumberObject)
+    assert widget["/Ff"] == 0
+    assert isinstance(widget["/Rect"][0], FloatObject)
+    assert widget["/Rect"][0] == 10.5
 
 
 def test_clean_page__named_destination_in_action() -> None:

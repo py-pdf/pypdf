@@ -39,12 +39,18 @@ _predefined_cmap: dict[str, str] = {
     "/GBpc-EUC-V": "gb2312",
     "/GBK-EUC-H": "gbk",
     "/GBK-EUC-V": "gbk",
+    "/GBKp-EUC-H": "gb18030",  # Same as GBK-EUC, but with proportional Latin characters
+    "/GBKp-EUC-V": "gb18030",
     "/GBK2K-H": "gb18030",
     "/GBK2K-V": "gb18030",
     "/ETen-B5-H": "cp950",
     "/ETen-B5-V": "cp950",
     "/ETenms-B5-H": "cp950",
     "/ETenms-B5-V": "cp950",
+    "/B5pc-H": "cp950",
+    "/B5pc-V": "cp950",
+    "/HKscs-B5-H": "big5hkscs",
+    "/HKscs-B5-V": "big5hkscs",
     # Unicode-based CMaps: character codes are UTF-16BE, see
     # ISO 32000-2:2020, 9.7.5.2, Note 1 and Table 116.
     # (UniGB covers the GB18030-2000 character set but is not GB18030-encoded.)
@@ -55,8 +61,21 @@ _predefined_cmap: dict[str, str] = {
     # Japanese CMaps (PDF Reference 1.7, Appendix H)
     "/90ms-RKSJ-H": "cp932",  # Shift-JIS (JIS X 0208-1990), horizontal
     "/90ms-RKSJ-V": "cp932",  # Shift-JIS (JIS X 0208-1990), vertical
+    "/90msp-RKSJ-H": "cp932",  # Same as 90ms-RKSJ, but with proportional Latin characters
+    "/90msp-RKSJ-V": "cp932",
+    "/EUC-H": "euc_jp",
+    "/EUC-V": "euc_jp",
     "/UniJIS-UTF16-H": "utf-16-be",  # Unicode UTF-16BE -> JIS, horizontal
     "/UniJIS-UTF16-V": "utf-16-be",  # Unicode UTF-16BE -> JIS, vertical
+    # Korean CMaps (ISO 32000-2:2020, Table 116)
+    "/KSC-EUC-H": "euc_kr",
+    "/KSC-EUC-V": "euc_kr",
+    "/KSCms-UHC-H": "cp949",
+    "/KSCms-UHC-V": "cp949",
+    "/KSCms-UHC-HW-H": "cp949",
+    "/KSCms-UHC-HW-V": "cp949",
+    "/UniKS-UTF16-H": "utf-16-be",
+    "/UniKS-UTF16-V": "utf-16-be",
     # UCS2 in code
 }
 

@@ -1499,7 +1499,7 @@ class PdfReader(PdfDocCommon):
         # off-by-one before.
         stream.seek(-11, 1)
         tmp = stream.read(20)
-        xref_loc = tmp.find(b"xref")
+        xref_loc = cast(int, tmp.find(b"xref"))
         if xref_loc != -1:
             startxref -= 10 - xref_loc
             return startxref
