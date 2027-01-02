@@ -121,7 +121,7 @@ def test_interpreter__releases_the_text_of_a_page_without_garbage_collection() -
     gc.disable()
     try:
         interpret_content(page, assembler, TextExtractionContext(page.pdf), "/Contents")
-        assert [group["text"] for group in assembler.finish()] == ["Text"]
+        assert assembler.finish() == "Text"
         del assembler
         assert reference() is None
     finally:

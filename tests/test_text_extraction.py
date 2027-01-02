@@ -2120,7 +2120,7 @@ def test_simple_font_character_widths_with_differences_encoding() -> None:
     page = PdfReader(BytesIO(build())).pages[0]
     assembler = LayoutTextAssembler()
     interpret_content(page, assembler, TextExtractionContext(page.pdf), "/Contents")
-    groups = assembler.finish()
+    groups = assembler.get_line_groups()
     advance = sum(g["displaced_tx"] - g["tx"] for g in groups)
     assert f"{advance:.1f}" == "25.2"
 

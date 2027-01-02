@@ -80,7 +80,11 @@ class LayoutTextAssembler:
     def __init__(
         self,
         *,
+        space_vertically: bool = True,
+        scale_weight: float = 1.25,
         strip_rotated: bool = True,
+        debug_path: Path | None = None,
+        font_height_weight: float = 1,
         state: TextState | None = None,
         form_matrix: list[float] | None = None,
         tj_ops: list[TextStateParams] | None = None,
@@ -91,8 +95,20 @@ class LayoutTextAssembler:
         self._form_matrix = form_matrix
         """From form space to the space of the page; None for a page."""
 
+        self.space_vertically = space_vertically
+        """Whether to add blank lines for the vertical distance between lines."""
+
+        self.scale_weight = scale_weight
+        """Factor for the string length in the weighted average character width."""
+
         self.strip_rotated = strip_rotated
         """Whether to leave out text that is rotated with respect to the page."""
+
+        self.debug_path = debug_path
+        """Directory for files with debug information; None to write none."""
+
+        self.font_height_weight = font_height_weight
+        """Factor for the font height when blank lines are calculated."""
 
         self.tj_ops: list[TextStateParams] = [] if tj_ops is None else tj_ops
         """One entry per string shown in a text object, of the page and its forms."""
@@ -275,12 +291,18 @@ class LayoutTextAssembler:
         if _text:
             bt_groups.append(bt_group(tj_ops[bt_idx], _text, last_displaced_tx))
 
-    def finish(self, *, debug_path: Path | None = None) -> list[BTGroup]:
+    def finish(self) -> str:
+        """Arrange the lines of all text objects on a page of fixed-width characters."""
+        bt_groups = self.get_line_groups()
+        if not bt_groups:
+            return ""
+        ty_groups = y_coordinate_groups(bt_groups, self.debug_path)
+        char_width = fixed_char_width(bt_groups, self.scale_weight)
+        return fixed_width_page(ty_groups, char_width, self.space_vertically, self.font_height_weight)
+
+    def get_line_groups(self) -> list[BTGroup]:
         """
         Get the lines of all text objects, left aligned and sorted from the top.
-
-        Args:
-            debug_path: Path to a directory for saving debug output.
 
         Returns:
             One group per line of text within each text object.
@@ -311,13 +333,13 @@ class LayoutTextAssembler:
             )
         ]
 
-        if debug_path:  # pragma: no cover
+        if self.debug_path:  # pragma: no cover
             import json  # noqa: PLC0415
 
-            debug_path.joinpath("bts.json").write_text(
+            self.debug_path.joinpath("bts.json").write_text(
                 json.dumps(bt_groups, indent=2, default=str), "utf-8"
             )
-            debug_path.joinpath("tjs.json").write_text(
+            self.debug_path.joinpath("tjs.json").write_text(
                 json.dumps(
                     tj_ops, indent=2, default=lambda x: getattr(x, "to_dict", str)(x)
                 ),
@@ -333,7 +355,7 @@ def y_coordinate_groups(
     Group text operations by rendered y coordinate, i.e. the line number.
 
     Args:
-        bt_groups: list of dicts as returned by LayoutTextAssembler.finish()
+        bt_groups: list of dicts as returned by LayoutTextAssembler.get_line_groups()
         debug_path (Path, optional): Path to a directory for saving debug output.
 
     Returns:

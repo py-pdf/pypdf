@@ -26,6 +26,13 @@
 # CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
 # ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
+"""
+Assemble the text of plain mode from the strings that the interpreter reports.
+
+This module decides how the text looks, such as whether a gap is a space or a
+move starts a new line. What an operator of the content stream means belongs
+in the interpreter, as it is the same for every extraction mode.
+"""
 
 from collections.abc import Callable
 from dataclasses import dataclass
