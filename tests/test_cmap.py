@@ -942,6 +942,109 @@ def test_chinese_cmap_encodings(cmap_name: str, python_codec: str, expected: str
     assert "Advanced encoding" not in caplog.text
 
 
+def _generate_identity_font(ordering: str) -> DictionaryObject:
+    """A Type0 font with /Identity-H and the given character collection, no /ToUnicode."""
+    return DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type0"),
+        NameObject("/BaseFont"): NameObject("/Test"),
+        NameObject("/Encoding"): NameObject("/Identity-H"),
+        NameObject("/DescendantFonts"): ArrayObject([DictionaryObject({
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/CIDFontType0"),
+            NameObject("/BaseFont"): NameObject("/Test"),
+            NameObject("/CIDSystemInfo"): DictionaryObject({
+                NameObject("/Registry"): TextStringObject("Adobe"),
+                NameObject("/Ordering"): TextStringObject(ordering),
+                NameObject("/Supplement"): NumberObject(0),
+            }),
+            NameObject("/DW"): NumberObject(1000),
+            NameObject("/W"): ArrayObject([NumberObject(1), ArrayObject([NumberObject(250)])]),
+        })]),
+    })
+
+
+@pytest.mark.parametrize("extraction_mode", ["plain", "layout"])
+@pytest.mark.parametrize(
+    ("ordering", "cids", "expected"),
+    [
+        # The CIDs are from Adobe's UniJIS-UTF32-H, UniGB-UTF32-H, UniCNS-UTF32-H and UniKS-UTF32-H files.
+        pytest.param("Japan1", [3284, 3722, 1952, 1, 34], "日本語 A", id="Japan1"),
+        pytest.param("GB1", [2149, 3640, 4559, 3795, 1, 34], "简体中文 A", id="GB1"),
+        pytest.param("CNS1", [5183, 5911, 661, 726, 1, 34], "繁體中文 A", id="CNS1"),
+        pytest.param("Korea1", [3296, 1204, 2479, 1, 34], "한국어 A", id="Korea1"),
+    ],
+)
+def test_extract_text__character_collection(
+    ordering: str, cids: list[int], expected: str, extraction_mode: str
+) -> None:
+    """The CIDs of a font without /ToUnicode are read by its character collection. Tests for #2295 and #2330."""
+    codes = "".join(f"{cid:04X}" for cid in cids)
+    page = PdfReader(_page_with_helvetica(f"BT /F2 12 Tf 72 700 Td <{codes}> Tj ET".encode())).pages[0]
+    page["/Resources"]["/Font"][NameObject("/F2")] = _generate_identity_font(ordering)
+    assert page.extract_text(extraction_mode=extraction_mode).strip() == expected
+
+
+def test_get_encoding__character_collection() -> None:
+    font = _generate_identity_font("Japan1")
+    cid_font = font["/DescendantFonts"][0]
+    character_map = get_encoding(font, "Type0", FontDescriptor())[1]
+    assert character_map[chr(3284)] == "日"
+
+    # Every font gets its own map
+    character_map.clear()
+    assert get_encoding(font, "Type0", FontDescriptor())[1] != {}
+
+    # Another character collection
+    assert get_encoding(_generate_identity_font("Identity"), "Type0", FontDescriptor())[1] == {}
+
+    # With /90ms-RKSJ-H, the character codes are not CIDs
+    font[NameObject("/Encoding")] = NameObject("/90ms-RKSJ-H")
+    assert get_encoding(font, "Type0", FontDescriptor())[1] == {}
+    font[NameObject("/Encoding")] = NameObject("/Identity-V")
+    assert get_encoding(font, "Type0", FontDescriptor())[1] != {}
+
+    # The /ToUnicode map has precedence
+    font[NameObject("/ToUnicode")] = DecodedStreamObject()
+    assert get_encoding(font, "Type0", FontDescriptor())[1] == {}
+    del font["/ToUnicode"]
+
+    # Broken or missing character collection or descendant font
+    cid_font[NameObject("/CIDSystemInfo")] = NumberObject(1)
+    assert get_encoding(font, "Type0", FontDescriptor())[1] == {}
+    del cid_font["/CIDSystemInfo"]
+    assert get_encoding(font, "Type0", FontDescriptor())[1] == {}
+    for descendant_fonts in (ArrayObject([NumberObject(1)]), ArrayObject(), NumberObject(1)):
+        font[NameObject("/DescendantFonts")] = descendant_fonts
+        assert get_encoding(font, "Type0", FontDescriptor())[1] == {}
+    del font["/DescendantFonts"]
+    assert get_encoding(font, "Type0", FontDescriptor())[1] == {}
+
+
+@pytest.mark.enable_socket
+@pytest.mark.parametrize(
+    ("url", "name", "expected"),
+    [
+        pytest.param(
+            "https://github.com/py-pdf/pypdf/files/13331843/caibao.pdf",
+            "issue-2295.pdf",
+            "六月三十日 同比變動\n（人民幣百萬元，另有指明者除外）\n收入 299,194 269,505 11%",
+            id="Adobe-CNS1",
+        ),
+        pytest.param(
+            "http://www.aas.net.cn/fileZDHXB/journal/article/zdhxb/2012/8/PDF/20120812.pdf",
+            "issue-2330.pdf",
+            "基于谱聚类的聚类集成算法",
+            id="Adobe-GB1",
+        ),
+    ],
+)
+def test_extract_text__character_collection_of_real_files(url: str, name: str, expected: str) -> None:
+    """Tests for #2295 and #2330"""
+    reader = PdfReader(BytesIO(get_data_from_url(url=url, name=name)))
+    assert expected in reader.pages[0].extract_text()
+
+
 def test__derive_encoding_from_cff_type1_font_file_guards(caplog):
     font_file_stream = StreamObject()
     font_dict = DictionaryObject(

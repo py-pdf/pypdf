@@ -1,7 +1,7 @@
 import re
 from binascii import Error as BinasciiError
 from binascii import unhexlify
-from functools import partial
+from functools import lru_cache, partial
 from hashlib import sha256
 from io import BytesIO
 from typing import TYPE_CHECKING, Any, Union, cast
@@ -85,6 +85,9 @@ def get_encoding(
 ) -> tuple[str | dict[int, str], dict[Any, Any]]:
     encoding = _parse_encoding(ft, sub_type, font_descriptor)
     map_dict, int_entry = _parse_to_unicode(ft)
+    if "/ToUnicode" not in ft and ft.get("/Encoding") in ("/Identity-H", "/Identity-V"):
+        # The character codes are CIDs. Fall back to the text of the character collection.
+        map_dict = _get_cid_to_unicode(ft)
 
     # Apply rule from PDF ref 1.7 §5.9.1, 1st bullet:
     #   if cmap not empty encoding should be discarded
@@ -96,6 +99,52 @@ def get_encoding(
                 encoding[x] = chr(x)
 
     return encoding, map_dict
+
+
+def _get_cid_to_unicode(font: DictionaryObject) -> dict[str, str]:
+    """
+    Map the CIDs of a composite font to text.
+
+    The text follows from the character collection of the descendant font, see
+    ISO 32000-2:2020, 9.10.2.
+
+    Args:
+        font: The font.
+
+    Returns:
+        The text for every known CID, with chr(CID) as key. Empty for simple fonts and
+        for other character collections.
+
+    """
+    descendant_fonts = font.get("/DescendantFonts", ArrayObject()).get_object()
+    if not isinstance(descendant_fonts, ArrayObject) or not descendant_fonts:
+        return {}
+    cid_font = descendant_fonts[0].get_object()
+    if not isinstance(cid_font, DictionaryObject):
+        return {}
+    cid_system_info = cid_font.get("/CIDSystemInfo", DictionaryObject()).get_object()
+    if not isinstance(cid_system_info, DictionaryObject):
+        return {}
+    collection = f"{cid_system_info.get('/Registry')}-{cid_system_info.get('/Ordering')}"
+    return _load_cid_to_unicode(collection).copy()
+
+
+@lru_cache(maxsize=8)
+def _load_cid_to_unicode(collection: str) -> dict[str, str]:
+    from ._codecs.adobe_cid_ranges import ADOBE_CID_CODECS, ADOBE_CID_RANGES  # noqa: PLC0415
+
+    cid_to_unicode: dict[str, str] = {}
+    for first_cid, first_character_code, count in ADOBE_CID_RANGES.get(collection, ()):
+        for offset in range(count):
+            character_code = first_character_code + offset
+            # These encodings mix codes of one and two bytes. No two-byte code starts with a zero byte.
+            code_length = 1 if character_code <= 0xFF else 2
+            try:
+                unicode_text = character_code.to_bytes(code_length, "big").decode(ADOBE_CID_CODECS[collection])
+            except UnicodeDecodeError:  # A few codes are only in the CMap file
+                continue
+            cid_to_unicode.setdefault(chr(first_cid + offset), unicode_text)
+    return cid_to_unicode
 
 
 def _parse_encoding(
