@@ -237,8 +237,8 @@ class TextExtractionContext:
 
     Attributes:
         pdf: The document that the content streams belong to.
-        space_width: The space width that overrides the one of every font,
-            or None to keep the fonts' own.
+        space_width: The space width used as a fallback for fonts that have
+            no width for their space, or None to keep each font's own estimate.
         visitor_operand_before: Called before each operator. visitor_text
             is called by the assembler, which builds the text.
         visitor_operand_after: Called after each operator.
@@ -327,10 +327,15 @@ def _read_text_content(
     font_resources = {
         font_name: cast(DictionaryObject, all_font_resources[font_name]) for font_name in fonts
     }
-    # Override space width, if the user supplied a space_width value; in copies,
-    # as the fonts of the cache are shared
+    # The given space width replaces the estimate of a font that has no width for
+    # its space; in copies, as the fonts of the cache are shared
     if isinstance(context.space_width, (float, int)):
-        fonts = {font_name: replace(font, space_width=context.space_width) for font_name, font in fonts.items()}
+        fonts = {
+            font_name: font
+            if font.character_widths.get(font.space_char, 0) > 0
+            else replace(font, space_width=context.space_width)
+            for font_name, font in fonts.items()
+        }
 
     content = _get_content_stream_for_text(obj, context.pdf, content_key, has_visitor=context.has_visitor)
     if content is None:
