@@ -32,8 +32,17 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from ..generic import DictionaryObject, StreamObject
-from . import OrientationNotFoundError, crlf_space_check, get_display_str, mult, orient
+from . import (
+    OrientationNotFoundError,
+    crlf_space_check,
+    get_display_str,
+    has_right_to_left_text,
+    is_right_to_left_text,
+    mult,
+    orient,
+)
 from ._interpreter import TextRun, TextState
+from ._reading_order import PlacedRun, get_line_in_reading_order
 
 
 class _FontState(NamedTuple):
@@ -59,8 +68,13 @@ class PlainTextAssembler:
 
     Shown strings are added in the order of the content stream. A move to
     another line adds a line break, and a gap wider than a fraction of the
-    width of a space adds a space. Right-to-left text is reversed.
+    width of a space adds a space. When a line with right-to-left text ends, it
+    is put in reading order.
     """
+
+    # How many characters, up to the end of a line, decide whether the line is right-to-left. The line alone is not
+    # enough, as it can have more Latin than Hebrew letters. All of the text is too much if the language changes.
+    LINE_DIRECTION_CONTEXT = 500
 
     def __init__(self, *, state: TextState | None = None) -> None:
         # The CTM and the text state, which q saves and Q restores, and the text matrix
@@ -94,6 +108,9 @@ class PlainTextAssembler:
         # Text extraction variables
         self.text: str = ""
         self.output: str = ""
+        self._lines: list[str] = []  # The finished lines of the output, in reading order
+        self._line_start: int = 0  # The position of the current line in the output
+        self._line_runs: list[PlacedRun] = []  # The strings shown on the current line
         self.rtl_dir: bool = False  # right-to-left
         self.orientations: tuple[int, ...] = (0, 90, 180, 270)
         self.visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None = None
@@ -110,6 +127,9 @@ class PlainTextAssembler:
         # Reset state
         self.text = ""
         self.output = ""
+        self._lines = []
+        self._line_start = 0
+        self._line_runs = []
         self.rtl_dir = False
         self._line_span = None
         self._pending_move = None
@@ -123,7 +143,20 @@ class PlainTextAssembler:
         self.output += self.text
         if self.text != "" and self.visitor_text is not None:
             self.visitor_text(self.text, self.memo_cm, self.memo_tm, self.state.font_resource, self.state.font_size)
-        return self.output
+        self._end_line()
+        return "".join(self._lines)
+
+    def _end_line(self) -> None:
+        """Finish the line at the end of the output. If it has right-to-left text, put it in reading order."""
+        line = self.output[self._line_start :]
+        if has_right_to_left_text(line):
+            context = self.output[-self.LINE_DIRECTION_CONTEXT :]
+            line_break = "\n" if line.endswith("\n") else ""
+            line = get_line_in_reading_order(self._line_runs, is_right_to_left=is_right_to_left_text(context))
+            line += line_break
+        self._lines.append(line)
+        self._line_start = len(self.output)
+        self._line_runs = []
 
     def begin_xobject(self) -> None:
         """Handle Do, before the XObject: end the text with a line break."""
@@ -134,6 +167,7 @@ class PlainTextAssembler:
             self.output += "\n"
             if self.visitor_text is not None:
                 self.visitor_text("\n", self.memo_cm, self.memo_tm, self.state.font_resource, self.state.font_size)
+        self._end_line()
 
     def create_form_assembler(self, *, xform: StreamObject) -> "PlainTextAssembler":
         """Create the PlainTextAssembler that builds the text of a form XObject."""
@@ -145,7 +179,9 @@ class PlainTextAssembler:
         """Add the text of a form XObject, built by create_form_assembler()."""
         # Each text piece inside the form has already been reported via visitor_text
         # while the form was being interpreted (issue #4079).
-        self.output += assembler.finish()
+        self._lines.append(assembler.finish())
+        self.output += assembler.output
+        self._line_start = len(self.output)
 
     def end_xobject(self) -> None:
         """Handle the end of Do, whether the XObject could be read or not."""
@@ -234,6 +270,7 @@ class PlainTextAssembler:
         """Handle common post-processing for text positioning operations."""
         text_was_empty = self.text == ""
         text_length = len(self.text)
+        output_length = len(self.output)
         if font_state is None:
             font_state = self._font_state()
         try:
@@ -255,6 +292,8 @@ class PlainTextAssembler:
             # The check either adds a space to the text or moves the text to the output.
             if len(self.text) > text_length:
                 self._has_added_space = True
+            elif len(self.output) > output_length:
+                self._end_line()
             if text_was_empty or self.text == "":
                 self.memo_cm = self.state.cm_matrix.copy()
                 self.memo_tm = self.state.tm_matrix.copy()
@@ -265,9 +304,14 @@ class PlainTextAssembler:
         """Add a string shown in an extracted orientation; count its width."""
         state = self.state
         advance = 0.0
-        if orient(mult(state.tm_matrix, state.cm_matrix)) in self.orientations:
+        matrix = mult(state.tm_matrix, state.cm_matrix)
+        if orient(matrix) in self.orientations:
             if self._has_added_space:
                 self._remove_added_space(run=run)
+            # The space added for a gap is left out, as the gap shows in the places of the strings
+            if not run.is_text or run.codes != " ":
+                str_widths = self._actual_str_size["str_widths"]
+                self._line_runs.append(PlacedRun(run, matrix, str_widths, self._synthetic_space_threshold))
             if run.is_text:
                 self.text += run.codes
             else:

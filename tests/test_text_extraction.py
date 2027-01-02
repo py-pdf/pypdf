@@ -1677,22 +1677,200 @@ def test_arabic_indic_digits_keep_their_order(shown: str, expected: str) -> None
 
 
 @pytest.mark.parametrize(
-    ("shown", "expected"),
+    ("shown", "visitor_text", "expected"),
     [
-        pytest.param("١٢٣٤ ابحرم", "١٢٣٤ مرحبا", id="arabic-indic-digits-before"),
-        pytest.param("۱۲۳۴ ابحرم", "۱۲۳۴ مرحبا", id="persian-digits-before"),
-        pytest.param("AB ابحرم", "AB مرحبا", id="latin-before"),
-        pytest.param("ابحرمAB", "مرحباAB", id="latin-after"),
+        pytest.param("١٢٣٤ ابحرم", "١٢٣٤ مرحبا", "مرحبا ١٢٣٤", id="arabic-indic-digits-before"),
+        pytest.param("۱۲۳۴ ابحرم", "۱۲۳۴ مرحبا", "مرحبا ۱۲۳۴", id="persian-digits-before"),
+        pytest.param("AB ابحرم", "AB مرحبا", "مرحبا AB", id="latin-before"),
+        pytest.param("ابحرمAB", "مرحباAB", "ABمرحبا", id="latin-after"),
     ],
 )
-def test_text_before_a_change_of_direction_is_kept(shown: str, expected: str) -> None:
+def test_text_before_a_change_of_direction_is_kept(shown: str, visitor_text: str, expected: str) -> None:
     """Text shown before a change of direction stays in the output and reaches the visitor once. Related: #4142."""
     page = PdfReader(_page_with_cid_font(shown)).pages[0]
     assert page.extract_text() == expected
 
     parts: list[str] = []
     page.extract_text(visitor_text=lambda text, *_: parts.append(text))
-    assert "".join(parts) == expected
+    assert "".join(parts) == visitor_text
+
+
+@pytest.mark.parametrize(
+    ("shown", "expected"),
+    [
+        pytest.param("םירפס 123 שי", "יש 123 ספרים", id="number"),
+        pytest.param("2026/03/12 ךיראת", "תאריך 2026/03/12", id="date"),
+        pytest.param("1,234.50 ריחמ", "מחיר 1,234.50", id="number-separators"),
+        pytest.param("%15 مصخ", "خصم 15%", id="percentage-in-arabic"),
+        pytest.param("1234567-02 فتاه", "هاتف 02-1234567", id="phone-number-in-arabic"),
+        pytest.param("04\xad8123456 ןופלט", "טלפון 04\xad8123456", id="phone-number-with-a-soft-hyphen"),
+        pytest.param("1234567\xad02 فتاه", "هاتف 02\xad1234567", id="phone-number-with-a-soft-hyphen-in-arabic"),
+        pytest.param("5G תשר", "רשת 5G", id="number-and-left-to-right-letter"),
+        pytest.param("הדובע Windows 11 תכרעמ", "מערכת Windows 11 עבודה", id="left-to-right-words"),
+        pytest.param("The word םולש means peace", "The word שלום means peace", id="left-to-right-line"),
+        pytest.param("The word \u05b0\u05da\u05b8\u05dc is", "The word \u05dc\u05b8\u05da\u05b0 is", id="vowel-point"),
+        pytest.param("Customer: ןהכ לארשי", "Customer: ישראל כהן", id="as-many-letters-of-both-directions"),
+        pytest.param("םש https://example.org/long/path תבותכ", "כתובת https://example.org/long/path שם", id="url"),
+        pytest.param("20–10 םידומע", "עמודים 10–20", id="range-with-an-en-dash"),
+        pytest.param(")5%( החנה", "הנחה (5%)", id="brackets"),
+        pytest.param("(5%) החנה", "הנחה (5%)", id="mirrored-brackets"),
+        pytest.param("דבלב ]10 ,5] םוחתב", "בתחום ]5, 10] בלבד", id="range-without-its-start"),
+        pytest.param("API (REST) תורישב שומיש", "שימוש בשירות API (REST)", id="brackets-in-left-to-right-text"),
+        pytest.param("API (REST) (תוריש תמישר)", "(רשימת שירות) API (REST)", id="mirrored-brackets-and-others"),
+    ],
+)
+def test_right_to_left_line_is_in_reading_order(shown: str, expected: str) -> None:
+    """A line that is shown from left to right as a whole is put in reading order. Related: #1629."""
+    assert PdfReader(_page_with_cid_font(shown)).pages[0].extract_text() == expected
+
+
+def _show_strings(*strings: tuple[float, str]) -> BytesIO:
+    """Show each string at its x coordinate on one line. A space is 3 units wide and any other glyph 12 units."""
+    content = "BT /F1 12 Tf "
+    code = 1
+    for x, string in strings:
+        codes = "".join(f"{i:04X}" for i in range(code, code + len(string)))
+        content += f"1 0 0 1 {x} 700 Tm <{codes}> Tj "
+        code += len(string)
+    return _page_with_cid_font("".join(string for _, string in strings), (content + "ET").encode())
+
+
+@pytest.mark.parametrize(
+    ("strings", "expected"),
+    [
+        pytest.param(
+            [(132, "ש"), (120, "ל"), (108, "ו"), (96, "ם"), (84, " "), (60, "1"), (72, "2")], "שלום 12", id="letters"
+        ),
+        pytest.param([(168, "שי"), (156, " "), (120, "123"), (108, " "), (48, "םירפס")], "יש 123 ספרים", id="words"),
+        pytest.param([(168, "שי"), (120, "123"), (48, "םירפס")], "יש 123 ספרים", id="words-without-spaces"),
+        pytest.param([(48, "םירפס"), (120, "123"), (168, "שי")], "יש 123 ספרים", id="from-left-to-right"),
+        pytest.param(
+            [(300, "ראוני"), (60, "12,500"), (150, "9,300"), (220, "3,200")], "ינואר 3,200 9,300 12,500", id="table-row"
+        ),
+        pytest.param([(60, "םלוע"), (114, "םולש")], "שלום עולם", id="narrow-gap-between-words"),
+        pytest.param(
+            [(72, "The "), (147, "ש"), (135, "ל"), (123, "ו"), (111, "ם"), (159, " word")],
+            "The שלום word",
+            id="letters-in-a-left-to-right-line",
+        ),
+        pytest.param([(132, "םולש"), (129, " "), (117, " "), (69, "םלוע")], "שלום  עולם", id="two-spaces"),
+        pytest.param(
+            [(72, "ר"), (90, "ב"), (108, "ס"), (126, "ה"), (144, " "), (162, "י"), (180, "ר"), (198, "ב"), (216, "ד")],
+            "דברי הסבר",
+            id="letter-spaced",
+        ),
+        pytest.param(
+            [(78, "2"), (96, "1"), (108, " "), (117, "ק"), (135, "ר"), (153, "פ")],
+            "פרק 21",
+            id="letter-spaced-except-for-the-space",
+        ),
+        pytest.param([(84, "ל"), (90, "\u05b6"), (72, "ד")], "ל\u05b6ד", id="combining-mark-after-its-letter"),
+        pytest.param([(84, "ל"), (72, "ד"), (78, "\u05b6")], "לד\u05b6", id="combining-mark-at-the-end"),
+        pytest.param([(72, "\u05b8\u05bcל")], "ל\u05bc\u05b8", id="two-combining-marks"),
+        pytest.param([(72, "דל"), (112, "\u05b8"), (108, "ם")], "ם\u05b8 לד", id="combining-mark-before-its-letter"),
+        pytest.param([(72, "Cafe\u0301"), (150, "ןושאר")], "ראשון Cafe\u0301", id="accent"),
+        # Some files have a space below another character
+        pytest.param([(132, "בע"), (110, " "), (108, "דו"), (84, "הת")], "עבודתה", id="covered-space"),
+    ],
+)
+def test_right_to_left_line_shown_in_pieces(strings: list[tuple[float, str]], expected: str) -> None:
+    """The pieces of a line are in reading order if each is to the left of the previous one. Related: #1629."""
+    assert PdfReader(_show_strings(*strings)).pages[0].extract_text() == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "content", "expected"),
+    [
+        pytest.param("\u05b8", "1 0 0 1 72 700 Tm <0001> Tj", "\u05b8", id="only-a-combining-mark"),
+        pytest.param(
+            "םלוע םולש\nPython PDF ץבוק",
+            "1 0 0 1 72 700 Tm <000100020003000400050006000700080009> Tj "
+            "1 0 0 1 72 680 Tm <000B000C000D000E000F0010001100120013001400150016001700180019> Tj",
+            "שלום עולם\nקובץ Python PDF",
+            id="direction-of-the-line-before",
+        ),
+        pytest.param(
+            "Hello world\n!םולש",
+            "1 0 0 1 72 700 Tm <000100020003000400050006000700080009000A000B> Tj "
+            "1 0 0 1 72 680 Tm <000D000E000F00100011> Tj",
+            "Hello world\nשלום!",
+            id="right-to-left-line-after-a-left-to-right-line",
+        ),
+        pytest.param(
+            "םולש", "[<0001> -500 <0002> -500 <0003> -500 <0004>] TJ", "שלום", id="letter-spaced-by-a-tj-array"
+        ),
+        pytest.param(
+            "aאץבוק PDF",
+            f"<{'0001' * 1000}> Tj 0 -20 Td <{'0002' * 400}> Tj 0 -20 Td <00080009000A00070003000400050006> Tj",
+            "a" * 1000 + "\n" + "א" * 400 + "\n" + "קובץ PDF",
+            id="direction-of-a-long-text",
+        ),
+        pytest.param(
+            "\ufc60\u0628", "1 0 0 1 75 700 Tm <0001> Tj 1 0 0 1 72 700 Tm <0002> Tj", "\u0628\ufc60", id="arabic-mark"
+        ),
+        pytest.param("םולש", "0 0 0 0 72 700 Tm <0001000200030004> Tj", "שלום", id="no-extent"),
+        pytest.param(
+            "םולש", "36 0 Td [<0004> 2000 <0003> 2000 <0002> 2000 <0001>] TJ", "שלום", id="letters-in-a-tj-array"
+        ),
+    ],
+)
+def test_right_to_left_text_in_reading_order(text: str, content: str, expected: str) -> None:
+    buffer = _page_with_cid_font(text, f"BT /F1 12 Tf {content} ET".encode())
+    assert PdfReader(buffer).pages[0].extract_text() == expected
+
+
+def test_custom_rtl_settings_keep_the_order_in_which_text_is_shown() -> None:
+    """Who sets the characters that are written from right to left decides on the order. Related: #1629."""
+    page = PdfReader(_page_with_cid_font("םירפס 123 שי")).pages[0]
+    set_custom_rtl(specials="#")
+    try:
+        assert page.extract_text() == " ספרים123 יש"
+    finally:
+        set_custom_rtl("", "", "")
+    assert page.extract_text() == "יש 123 ספרים"
+
+
+@pytest.mark.timeout(10)  # With quadratic time for the number pattern: 15 seconds
+def test_right_to_left_line_with_many_percent_signs() -> None:
+    content = b"BT /F1 12 Tf 1 0 0 1 72 700 Tm <" + b"0001" * 150_000 + b"0002> Tj ET"
+    page = PdfReader(_page_with_cid_font("%ם", content)).pages[0]
+    assert page.extract_text() == "ם" + "%" * 150_000
+
+
+def _page_with_cid_font_and_form_xobject(text: str, page_content: bytes, form_content: bytes) -> PageObject:
+    """Let _page_with_cid_font() build a page with the form XObject /Form, which has the same font."""
+    writer = PdfWriter(_page_with_cid_font(text, page_content))
+    page = writer.pages[0]
+    form = StreamObject()
+    form.set_data(form_content)
+    form.update(
+        {
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Form"),
+            NameObject("/BBox"): RectangleObject((0, 0, 612, 792)),
+            NameObject("/Resources"): page["/Resources"],
+        }
+    )
+    page["/Resources"][NameObject("/XObject")] = DictionaryObject({NameObject("/Form"): writer._add_object(form)})
+    return page
+
+
+def test_right_to_left_text_around_a_form_xobject() -> None:
+    """The text before, in and after a form XObject are separate lines. Related: #1629."""
+    shown = b"BT /F1 12 Tf 1 0 0 1 72 %d Tm <00010002000300040005000600070008> Tj ET"
+    page_content = shown % 700 + b" /Form Do " + shown % 660
+    page = _page_with_cid_font_and_form_xobject("םירפס 12", page_content, shown % 680)
+    assert page.extract_text() == "12 ספרים\n12 ספרים\n12 ספרים"
+
+
+def test_visitor_text_after_a_form_xobject_with_right_to_left_text() -> None:
+    """The visitor still gets the text in the order in which it is shown, also where a gap follows the form XObject."""
+    form_content = b"BT /F1 12 Tf 1 0 0 1 200 700 Tm <0001> Tj 1 0 0 1 100 700 Tm <0002> Tj ET"
+    page_content = b"/Form Do BT /F1 12 Tf [-5000 <0003>] TJ ET"
+    page = _page_with_cid_font_and_form_xobject("א ב", page_content, form_content)
+    parts: list[str] = []
+    assert page.extract_text(visitor_text=lambda text, *_: parts.append(text)) == "א ב"
+    assert "".join(parts) == " א ב"
 
 
 def test_text_leading_is_not_scaled_by_font_size() -> None:

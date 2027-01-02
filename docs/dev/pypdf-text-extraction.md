@@ -30,7 +30,8 @@ builds the text.
    a move of the text position, to a `TextAssembler`. This is a protocol with one
    class per mode:
    * `PlainTextAssembler` adds the strings in the order of the content stream. It
-     decides for each string if a line break or a space belongs before it.
+     decides for each string if a line break or a space belongs before it. When a line
+     with right-to-left text ends, `get_line_in_reading_order()` orders its characters.
    * `LayoutTextAssembler` collects the strings with their positions. When the page is
      read, `y_coordinate_groups()` sorts them into lines, and `fixed_width_page()`
      writes the lines with spaces in between, so that columns stay columns.
@@ -44,6 +45,8 @@ builds the text.
 * **Missing or additional spaces and line breaks in plain mode**:
   `PlainTextAssembler` in `pypdf/_text_extraction/_text_extractor.py` and
   `crlf_space_check()` in `pypdf/_text_extraction/__init__.py`
+* **Wrong order or spaces in a line with right-to-left text in plain mode**:
+  `pypdf/_text_extraction/_reading_order.py`
 * **Lines or columns in the wrong place in layout mode**:
   `pypdf/_text_extraction/_layout_mode/_fixed_width_page.py`
 

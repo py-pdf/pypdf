@@ -204,6 +204,23 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
     return text, output, cm_prev, tm_prev, line_span
 
 
+def has_right_to_left_text(text: str) -> bool:
+    """
+    Return whether the text has a right-to-left character.
+
+    With custom right-to-left settings, this is always False, as the order then
+    only depends on these settings.
+    """
+    if CUSTOM_RTL_MIN or CUSTOM_RTL_MAX or CUSTOM_RTL_SPECIAL_CHARS:
+        return False
+    return RTL_CHARACTER_PATTERN.search(text) is not None
+
+
+def is_right_to_left_text(text: str) -> bool:
+    """Return whether more than half of the letters in the text are right-to-left characters."""
+    return 2 * len(RTL_CHARACTER_PATTERN.findall(text)) > sum(map(str.isalpha, text))
+
+
 def measure_shown_string(
     operand: str | bytes,
     font: Font,
