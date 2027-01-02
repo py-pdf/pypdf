@@ -15,6 +15,7 @@ from pypdf._cmap import (
     _derive_encoding_from_type1_font_file,
     _parse_encoding,
     _parse_encoding_from_embedded_font,
+    _parse_to_unicode,
     get_encoding,
     parse_bfchar,
     parse_bfrange,
@@ -763,6 +764,39 @@ def test_parse_to_unicode_skips_truncated_lines(caplog):
     page.extract_text()
     assert "Skipping broken line b'0001   0005': list index out of range" in caplog.text
     assert "Skipping broken line b'zz  0042': Non-hexadecimal digit found" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        pytest.param("∑\ufe00", "∑", id="operator"),
+        pytest.param("√\ufe03", "√", id="radical"),
+        pytest.param("(\ufe01", "(", id="opening-delimiter"),
+        pytest.param("⟩\ufe04", "⟩", id="closing-delimiter"),
+        pytest.param("/\ufe02", "/", id="slash"),
+        pytest.param("\u0302\ufe00", "\u0302", id="accent"),
+        pytest.param("❤\ufe0f", "❤\ufe0f", id="emoji-style"),
+        pytest.param("↔\ufe0e", "↔\ufe0e", id="text-style"),
+        pytest.param("邉\ufe00", "邉\ufe00", id="variant-of-ideograph"),
+        pytest.param("\ufe00", "\ufe00", id="selector-without-base"),
+    ],
+)
+def test_parse_to_unicode__size_selectors(raw: str, expected: str):
+    """
+    A /ToUnicode map gives symbols without the variation selectors that TeX adds for their size.
+
+    The cmap package of LaTeX writes them. ISO 32000-2:2020, 9.10.3 defines
+    the map.
+    """
+    to_unicode = DecodedStreamObject()
+    to_unicode.set_data(
+        b"1 begincodespacerange\n<00> <ff>\nendcodespacerange\n"
+        b"1 beginbfchar\n<58> <" + raw.encode("utf-16-be").hex().encode() + b">\nendbfchar\n"
+    )
+
+    map_dict, _ = _parse_to_unicode(DictionaryObject({NameObject("/ToUnicode"): to_unicode}))
+
+    assert map_dict == {"X": expected}
 
 
 def test_parse_bfchar__iteration_limit():

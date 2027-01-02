@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from binascii import Error as BinasciiError
 from binascii import unhexlify
 from functools import partial
@@ -28,6 +29,18 @@ if TYPE_CHECKING:
 
 
 MAC_OS_STANDARD_GLYPH_ORDER_LENGTH = 258
+
+# Variation selectors with which TeX marks the size of a symbol; U+FE0E and
+# U+FE0F are left out, as they select the text or emoji style:
+_SIZE_SELECTORS = frozenset(map(chr, range(0xFE00, 0xFE0E)))
+
+# Unicode categories of the symbols, delimiters and accents that TeX has in
+# several sizes; letters are left out, as the variants of ideographs are
+# different shapes of a character:
+_SIZED_CATEGORIES = frozenset({"Mn", "Pe", "Ps", "Sk", "Sm", "So"})
+
+# Characters of other categories that TeX has in several sizes:
+_SIZED_CHARACTERS = frozenset("/\\ˆ")
 
 
 _predefined_cmap: dict[str, str] = {
@@ -242,8 +255,24 @@ def _parse_to_unicode(
         )
 
     map_dict.pop(-1, None)  # Don't pass the -1 key, we only used it to temporarily store encoding length
+    _remove_size_selectors(map_dict)
 
     return map_dict, int_entry
+
+
+def _remove_size_selectors(map_dict: dict[Any, Any]) -> None:
+    """
+    Remove the variation selectors that only mark the size of a symbol.
+
+    TeX has some symbols in several sizes. The cmap package maps the codes of
+    the larger ones to the symbol and a variation selector, which has no
+    meaning for these symbols in Unicode.
+    """
+    for code, text in map_dict.items():
+        if len(text) > 1 and text[-1] in _SIZE_SELECTORS:
+            base = text[-2]
+            if base in _SIZED_CHARACTERS or unicodedata.category(base) in _SIZED_CATEGORIES:
+                map_dict[code] = text[:-1]
 
 
 def prepare_cm(ft: DictionaryObject) -> bytes:

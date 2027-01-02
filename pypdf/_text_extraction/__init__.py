@@ -6,6 +6,7 @@ Some parts are still in _page.py. In doubt, they will stay there.
 
 import math
 import re
+import unicodedata
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
@@ -468,3 +469,28 @@ def _create_fonts(font_resources: DictionaryObject, font_cache: FontCache) -> di
     # The used fonts stay, as a form XObject that is painted again needs them again
     font_cache.limit_size(used_count=len(used_ids))
     return fonts
+
+
+# Slash that TeX draws over a relation to negate it, as in "≠":
+_COMBINING_LONG_SOLIDUS = "\u0338"
+
+
+def compose_negated_relations(text: str) -> str:
+    """
+    Compose each slash overlay U+0338 with its relation, such as "=" to "≠".
+
+    TeX draws the overlay before the relation, while a combining character
+    follows its base in Unicode. So the overlay belongs to the next character
+    if the two compose, and to the previous one otherwise. An overlay that
+    composes with neither stays.
+    """
+    if _COMBINING_LONG_SOLIDUS not in text:
+        return text
+    text = re.sub(f"{_COMBINING_LONG_SOLIDUS}([^{_COMBINING_LONG_SOLIDUS}])", _negate_relation, text)
+    return re.sub(f"(.){_COMBINING_LONG_SOLIDUS}", _negate_relation, text)
+
+
+def _negate_relation(match: re.Match[str]) -> str:
+    """Return the negated form of the matched relation, or the match if there is none."""
+    negated = unicodedata.normalize("NFC", match.group(1) + _COMBINING_LONG_SOLIDUS)
+    return negated if len(negated) == 1 else match.group(0)
