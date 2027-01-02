@@ -365,6 +365,10 @@ class TextStreamAppearance(BaseStreamAppearance):
                     paragraphs,
                     min_font_size
                 )
+                # The words were converted to glyphs one by one to measure them. Right-to-left text also
+                # needs the words of a line in reverse order, so convert every line as a whole.
+                line_cmap = {**reverse_cmap, " ": font.space_char}
+                lines = [line._replace(glyphs=_unicode_to_glyph_id(line.word, line_cmap)) for line in lines]
             else:
                 max_vertical_size = field_height / leading_factor
                 glyphs = _unicode_to_glyph_id(text, reverse_cmap)

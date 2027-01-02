@@ -228,6 +228,27 @@ def test_appearance_stream_rtl() -> None:
     assert hex_shaped_test_glyphs != hex_glyphs_rtl_enabled_fonttools_disabled
 
 
+@pytest.mark.skipif(not HAS_RTL_SUPPORT, reason="Requires arabic-reshaper and python-bidi")
+def test_appearance_stream_rtl__word_order_of_auto_sized_multiline_text() -> None:
+    """
+    Auto-sized multiline text has the words of a right-to-left line in the same order as text of a fixed size.
+
+    The default font has no Hebrew letters and shows a question mark for
+    each of them, so the words are told apart by their length.
+    """
+    layout = BaseStreamConfig(rectangle=RectangleObject((0, 0, 80, 60)))
+    auto_sized = TextStreamAppearance(
+        layout=layout, text="שלום לכל 12 עולם", font_size=0, is_multiline=True
+    ).get_data()
+    assert re.findall(rb"\((.+)\) Tj", auto_sized) == [b"12 ??? ????", b"????"]
+
+    # The text is wrapped after the number, so it has to look like the same text with a line break there.
+    fixed_size = TextStreamAppearance(
+        layout=layout, text="שלום לכל 12\nעולם", font_size=12, is_multiline=True
+    ).get_data()
+    assert auto_sized == fixed_size
+
+
 @pytest.mark.parametrize("module", ["arabic_reshaper", "bidi"])
 def test_appearance_stream__no_rtl_support(module: str, tmp_path: Path) -> None:
     source_file = tmp_path / "script.py"
