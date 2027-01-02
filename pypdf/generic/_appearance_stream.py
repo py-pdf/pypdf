@@ -317,8 +317,10 @@ class TextStreamAppearance(BaseStreamAppearance):
 
         def _unicode_to_glyph_id(text: str, reverse_cmap: dict[str, str]) -> str:
             if HAS_RTL_SUPPORT:
-                # Use arabic-reshaper and python-bidi to rearrange and shape text for the PDF engine
-                reshaped_text = arabic_reshaper.reshape(text)
+                # Use arabic-reshaper and python-bidi to rearrange and shape text for the PDF engine.
+                # Shape every word on its own: before version 3.2.0, arabic-reshaper puts ligatures
+                # in the wrong place if a zero-width joiner comes before them.
+                reshaped_text = " ".join(map(arabic_reshaper.reshape, text.split(" ")))
                 visual_text = get_display(reshaped_text, base_dir="L")
                 return "".join(reverse_cmap.get(char, char) for char in visual_text)
 
@@ -365,6 +367,10 @@ class TextStreamAppearance(BaseStreamAppearance):
                     paragraphs,
                     min_font_size
                 )
+                # The words were converted to glyphs one by one to measure them. Right-to-left text also
+                # needs the words of a line in reverse order, so convert every line as a whole.
+                line_cmap = {**reverse_cmap, " ": font.space_char}
+                lines = [line._replace(glyphs=_unicode_to_glyph_id(line.word, line_cmap)) for line in lines]
             else:
                 max_vertical_size = field_height / leading_factor
                 glyphs = _unicode_to_glyph_id(text, reverse_cmap)

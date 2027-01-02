@@ -228,6 +228,44 @@ def test_appearance_stream_rtl() -> None:
     assert hex_shaped_test_glyphs != hex_glyphs_rtl_enabled_fonttools_disabled
 
 
+@pytest.mark.skipif(not HAS_RTL_SUPPORT, reason="Requires arabic-reshaper and python-bidi")
+def test_appearance_stream_rtl__word_order_of_auto_sized_multiline_text() -> None:
+    """
+    Auto-sized multiline text has the words of a right-to-left line in the same order as text of a fixed size.
+
+    The default font has no Hebrew letters and shows a question mark for
+    each of them, so the words are told apart by their length.
+    """
+    layout = BaseStreamConfig(rectangle=RectangleObject((0, 0, 80, 60)))
+    auto_sized = TextStreamAppearance(
+        layout=layout, text="שלום לכל 12 עולם", font_size=0, is_multiline=True
+    ).get_data()
+    assert re.findall(rb"\((.+)\) Tj", auto_sized) == [b"12 ??? ????", b"????"]
+
+    # The text is wrapped after the number, so it has to look like the same text with a line break there.
+    fixed_size = TextStreamAppearance(
+        layout=layout, text="שלום לכל 12\nעולם", font_size=12, is_multiline=True
+    ).get_data()
+    assert auto_sized == fixed_size
+
+
+@pytest.mark.skipif(not HAS_RTL_SUPPORT, reason="Requires arabic-reshaper and python-bidi")
+@pytest.mark.parametrize("font_size", [pytest.param(0, id="auto-sized"), pytest.param(12, id="fixed-size")])
+def test_appearance_stream_rtl__zero_width_joiner_before_a_ligature(font_size: int) -> None:
+    """
+    A zero-width joiner does not affect the shaping of the words after it.
+
+    The abbreviation of a Hijri year can have a joiner after the letter heh.
+    The default font shows a question mark for each Arabic glyph: one for heh
+    and one for the ligature of lam and alef.
+    """
+    layout = BaseStreamConfig(rectangle=RectangleObject((0, 0, 200, 60)))
+    data = TextStreamAppearance(
+        layout=layout, text="ه\u200d لا", font_size=font_size, is_multiline=True
+    ).get_data()
+    assert re.findall(rb"\((.+)\) Tj", data) == [b"? ?"]
+
+
 @pytest.mark.parametrize("module", ["arabic_reshaper", "bidi"])
 def test_appearance_stream__no_rtl_support(module: str, tmp_path: Path) -> None:
     source_file = tmp_path / "script.py"
