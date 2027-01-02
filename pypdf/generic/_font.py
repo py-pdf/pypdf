@@ -19,7 +19,7 @@ from pypdf.generic import (
     TextStringObject,
 )
 
-from .._cmap import get_cid_to_unicode, get_encoding, load_fonttools_table
+from .._cmap import get_encoding, load_fonttools_table
 from .._codecs import encoding_dict_from_named_encoding
 from .._codecs.adobe_glyphs import adobe_glyphs
 from .._utils import logger_warning
@@ -132,9 +132,6 @@ class Font:
         interpretable: Default True. If False, the font glyphs cannot
             be translated to characters, e.g. Type3 fonts that do not define
             a ``/ToUnicode`` mapping.
-        cid_to_unicode: The text of the character codes of a composite font without
-            a ``/ToUnicode`` mapping, if its character collection gives it. Only used for
-            text extraction: an embedded font has the glyphs of some of these characters only.
 
     """
 
@@ -147,7 +144,6 @@ class Font:
     space_width: float | int = 250
     space_char: str = " "
     interpretable: bool = True
-    cid_to_unicode: dict[str, str] = field(default_factory=dict)
 
     @staticmethod
     def _collect_tt_t1_character_widths(
@@ -467,7 +463,6 @@ class Font:
         character_map: dict[Any, Any] = {}
         font_descriptor = None
         character_widths: dict[str, float] = {}
-        cid_to_unicode: dict[str, str] = {}
         interpretable = True
 
         font_descriptor_kwargs: dict[str, Any] = {"name": name}
@@ -531,7 +526,6 @@ class Font:
             if descendant_fonts:
                 d_font = descendant_fonts[0].get_object()
                 if isinstance(d_font, DictionaryObject):
-                    cid_to_unicode = get_cid_to_unicode(pdf_font_dict, d_font)
                     cls._collect_cid_character_widths(d_font=d_font, current_widths=character_widths)
                     if isinstance(default_width := d_font.get("/DW"), (float, int)):
                         font_resource_default_width = default_width
@@ -550,7 +544,7 @@ class Font:
         if not encoding:
             encoding, character_map = get_encoding(pdf_font_dict, sub_type, font_descriptor)
 
-        space_char = cls._get_space_char(encoding, character_map or cid_to_unicode)
+        space_char = cls._get_space_char(encoding, character_map)
         # Set a default width
         cls._add_default_width(character_widths, font_descriptor.flags, space_char)
         space_width = cls._add_space_width(character_widths, font_descriptor.flags, space_char)
@@ -567,8 +561,7 @@ class Font:
             character_widths=character_widths,
             space_width=space_width,
             space_char=space_char,
-            interpretable=interpretable,
-            cid_to_unicode=cid_to_unicode,
+            interpretable=interpretable
         )
 
     @staticmethod
@@ -1039,9 +1032,6 @@ class Font:
         map again: the map is keyed by codes, so the "," of code 150 would
         become the text of code 44.
 
-        The character collection of a composite font without a /ToUnicode map
-        gives the text of its CIDs.
-
         Text extraction calls this in plain and layout mode.
 
         Args:
@@ -1055,7 +1045,6 @@ class Font:
         """
         character_map = self.character_map
         if not isinstance(self.encoding, dict):
-            character_map = character_map or self.cid_to_unicode
             return [character_map.get(code, code) for code in codes]
         encoding = self.encoding
         characters: list[str] = []

@@ -98,44 +98,51 @@ def get_encoding(
     return encoding, map_dict
 
 
-def get_cid_to_unicode(font: DictionaryObject, cid_font: DictionaryObject) -> dict[str, str]:
+def _get_cid_to_unicode(font: DictionaryObject) -> dict[str, str]:
     """
-    Map the character codes of a composite font to text by its character collection.
+    Map the character codes of a composite font without a /ToUnicode map to text.
 
-    With /Identity-H and /Identity-V, the character codes are CIDs. Without a /ToUnicode map,
-    their text follows from the character collection of the font, see ISO 32000-2:2020, 9.10.2.
+    With /Identity-H and /Identity-V, the character codes are CIDs. Their text follows from
+    the character collection of the descendant font, see ISO 32000-2:2020, 9.10.2.
 
     Args:
-        font: The Type0 font.
-        cid_font: Its descendant font.
+        font: The font.
 
     Returns:
-        The text for every known CID, with chr(CID) as key. Empty if the font has a /ToUnicode map,
-        another encoding or another character collection. Fonts share the result, do not change it.
+        The text for every known CID, with chr(CID) as key. Empty for simple fonts, and if the
+        font has another encoding or another character collection.
 
     """
-    if "/ToUnicode" in font or font.get("/Encoding") not in ("/Identity-H", "/Identity-V"):
+    if font.get("/Encoding") not in ("/Identity-H", "/Identity-V"):
+        return {}
+    descendant_fonts = font.get("/DescendantFonts", ArrayObject()).get_object()
+    if not isinstance(descendant_fonts, ArrayObject) or not descendant_fonts:
+        return {}
+    cid_font = descendant_fonts[0].get_object()
+    if not isinstance(cid_font, DictionaryObject):
         return {}
     cid_system_info = cid_font.get("/CIDSystemInfo", DictionaryObject()).get_object()
     if not isinstance(cid_system_info, DictionaryObject):
         return {}
-    return _load_cid_to_unicode(f"{cid_system_info.get('/Registry')}-{cid_system_info.get('/Ordering')}")
+    collection = f"{cid_system_info.get('/Registry')}-{cid_system_info.get('/Ordering')}"
+    return _load_cid_to_unicode(collection).copy()
 
 
 @lru_cache(maxsize=8)
 def _load_cid_to_unicode(collection: str) -> dict[str, str]:
-    from ._codecs.adobe_cid_ranges import ADOBE_CID_CORRECTIONS, ADOBE_CID_RANGES  # noqa: PLC0415
+    from ._codecs.adobe_cid_ranges import ADOBE_CID_CODECS, ADOBE_CID_RANGES  # noqa: PLC0415
 
-    codec, ranges = ADOBE_CID_RANGES.get(collection, ("", ()))
-    cid_to_unicode = {chr(cid): chr(code) for cid, code in ADOBE_CID_CORRECTIONS.get(collection, {}).items()}
-    for first_cid, first_code, count in ranges:
+    cid_to_unicode: dict[str, str] = {}
+    for first_cid, first_character_code, count in ADOBE_CID_RANGES.get(collection, ()):
         for offset in range(count):
-            code = first_code + offset
+            character_code = first_character_code + offset
+            # These encodings mix codes of one and two bytes. No two-byte code starts with a zero byte.
+            code_length = 1 if character_code <= 0xFF else 2
             try:
-                text = code.to_bytes(1 if code <= 0xFF else 2, "big").decode(codec)
+                unicode_text = character_code.to_bytes(code_length, "big").decode(ADOBE_CID_CODECS[collection])
             except UnicodeDecodeError:  # A few codes are only in the CMap file
                 continue
-            cid_to_unicode.setdefault(chr(first_cid + offset), text)
+            cid_to_unicode.setdefault(chr(first_cid + offset), unicode_text)
     return cid_to_unicode
 
 
@@ -264,7 +271,7 @@ def _parse_to_unicode(
     int_entry: list[int] = []
 
     if "/ToUnicode" not in ft:
-        return map_dict, int_entry
+        return _get_cid_to_unicode(ft), int_entry
 
     process_rg: bool = False
     process_char: bool = False

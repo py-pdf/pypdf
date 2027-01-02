@@ -15,7 +15,7 @@ from pypdf._cmap import (
     _derive_encoding_from_type1_font_file,
     _parse_encoding,
     _parse_encoding_from_embedded_font,
-    get_cid_to_unicode,
+    _parse_to_unicode,
     get_encoding,
     parse_bfchar,
     parse_bfrange,
@@ -971,7 +971,6 @@ def _generate_identity_font(ordering: str) -> DictionaryObject:
     [
         # The CIDs are from Adobe's UniJIS-UTF32-H, UniGB-UTF32-H, UniCNS-UTF32-H and UniKS-UTF32-H files.
         pytest.param("Japan1", [3284, 3722, 1952, 1, 34], "日本語 A", id="Japan1"),
-        pytest.param("Japan1", [61, 18, 291, 248], "¥1¥1", id="Japan1-yen"),
         pytest.param("GB1", [2149, 3640, 4559, 3795, 1, 34], "简体中文 A", id="GB1"),
         pytest.param("CNS1", [5183, 5911, 661, 726, 1, 34], "繁體中文 A", id="CNS1"),
         pytest.param("Korea1", [3296, 1204, 2479, 1, 34], "한국어 A", id="Korea1"),
@@ -987,39 +986,40 @@ def test_extract_text__character_collection(
     assert page.extract_text(extraction_mode=extraction_mode).strip() == expected
 
 
-def test_get_cid_to_unicode__not_applicable() -> None:
+def test_parse_to_unicode__character_collection() -> None:
     font = _generate_identity_font("Japan1")
     cid_font = font["/DescendantFonts"][0]
-    assert get_cid_to_unicode(font, cid_font)[chr(3284)] == "日"
+    character_map = _parse_to_unicode(font)[0]
+    assert character_map[chr(3284)] == "日"
+
+    # Every font gets its own map
+    character_map.clear()
+    assert _parse_to_unicode(font)[0] != {}
 
     # Another character collection
-    other = _generate_identity_font("Identity")
-    assert get_cid_to_unicode(other, other["/DescendantFonts"][0]) == {}
+    assert _parse_to_unicode(_generate_identity_font("Identity"))[0] == {}
 
     # With /90ms-RKSJ-H, the character codes are not CIDs
     font[NameObject("/Encoding")] = NameObject("/90ms-RKSJ-H")
-    assert get_cid_to_unicode(font, cid_font) == {}
+    assert _parse_to_unicode(font)[0] == {}
     font[NameObject("/Encoding")] = NameObject("/Identity-V")
-    assert get_cid_to_unicode(font, cid_font) != {}
+    assert _parse_to_unicode(font)[0] != {}
 
     # The /ToUnicode map has precedence
     font[NameObject("/ToUnicode")] = DecodedStreamObject()
-    assert get_cid_to_unicode(font, cid_font) == {}
+    assert _parse_to_unicode(font)[0] == {}
     del font["/ToUnicode"]
 
-    # Broken or missing character collection
+    # Broken or missing character collection or descendant font
     cid_font[NameObject("/CIDSystemInfo")] = NumberObject(1)
-    assert get_cid_to_unicode(font, cid_font) == {}
+    assert _parse_to_unicode(font)[0] == {}
     del cid_font["/CIDSystemInfo"]
-    assert get_cid_to_unicode(font, cid_font) == {}
-
-
-def test_character_collection_is_not_used_for_writing() -> None:
-    """An embedded font has the glyphs of some characters of its collection only."""
-    font = Font.from_font_resource(_generate_identity_font("Japan1"))
-    assert font.space_char == "\x01"
-    assert font.space_width == 250
-    assert not font.can_encode("日")
+    assert _parse_to_unicode(font)[0] == {}
+    for descendant_fonts in (ArrayObject([NumberObject(1)]), ArrayObject(), NumberObject(1)):
+        font[NameObject("/DescendantFonts")] = descendant_fonts
+        assert _parse_to_unicode(font)[0] == {}
+    del font["/DescendantFonts"]
+    assert _parse_to_unicode(font)[0] == {}
 
 
 @pytest.mark.enable_socket

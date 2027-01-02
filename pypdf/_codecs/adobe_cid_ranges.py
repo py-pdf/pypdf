@@ -41,10 +41,22 @@
 # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-# Character collection -> Python codec and ranges of CIDs.
-# A range is its first CID, the character code of that CID in the codec, and the number of CIDs.
-ADOBE_CID_RANGES: dict[str, tuple[str, tuple[tuple[int, int, int], ...]]] = {
-    "Adobe-CNS1": ("big5hkscs", (
+# Character collection -> Python codec for the character codes in ADOBE_CID_RANGES.
+ADOBE_CID_CODECS = {
+    "Adobe-CNS1": "big5hkscs",
+    "Adobe-GB1": "gbk",
+    "Adobe-Japan1": "cp932",
+    "Adobe-Korea1": "cp949",
+}
+
+# The CMap files map character codes to CIDs. Text extraction needs the text of a CID, so the
+# ranges are used in the other direction: CID -> character code -> text, by the codec above.
+# This is much smaller than a dictionary of all CIDs.
+#
+# Character collection -> ranges of CIDs.
+# A range is its first CID, the character code of that CID, and the number of CIDs.
+ADOBE_CID_RANGES: dict[str, tuple[tuple[int, int, int], ...]] = {
+    "Adobe-CNS1": (
         (1, 0x20, 95), (99, 0xA140, 25), (128, 0xA15D, 34), (162, 0xA1A1, 85), (247, 0xA1F7, 1),
         (248, 0xA1F6, 1), (249, 0xA1F8, 7), (256, 0xA240, 63), (319, 0xA2A1, 94), (413, 0xA340, 63),
         (476, 0xA3A1, 27), (503, 0xA3BD, 3), (506, 0xC6A1, 30), (537, 0xC6BF, 25), (595, 0xA440, 63),
@@ -96,8 +108,8 @@ ADOBE_CID_RANGES: dict[str, tuple[str, tuple[tuple[int, int, int], ...]]] = {
         (13586, 0xF977, 8), (13594, 0xF9A1, 35), (13629, 0xF9C5, 1), (13630, 0xF9C7, 11), (13641, 0xF9C6, 1),
         (13642, 0xF9D2, 4), (13648, 0x20, 95), (13743, 0xA159, 4), (13747, 0xC6D8, 7), (13754, 0xC6E0, 31),
         (13785, 0xC740, 63), (13848, 0xC7A1, 94), (13942, 0xC840, 63), (14005, 0xC8A1, 51), (14056, 0xF9D6, 41),
-    )),
-    "Adobe-GB1": ("gbk", (
+    ),
+    "Adobe-GB1": (
         (1, 0x20, 95), (96, 0xA1A1, 94), (190, 0xA2B1, 50), (240, 0xA2E5, 10), (250, 0xA2F1, 12),
         (262, 0xA3A1, 94), (356, 0xA4A1, 83), (439, 0xA5A1, 86), (525, 0xA6A1, 24), (549, 0xA6C1, 53),
         (602, 0xA7A1, 33), (635, 0xA7D1, 33), (668, 0xA8A1, 32), (700, 0xA8C5, 38), (738, 0xA9A4, 76),
@@ -117,8 +129,8 @@ ADOBE_CID_RANGES: dict[str, tuple[str, tuple[tuple[int, int, int], ...]]] = {
         (6763, 0xEEA1, 94), (6857, 0xEFA1, 94), (6951, 0xF0A1, 94), (7045, 0xF1A1, 94), (7139, 0xF2A1, 94),
         (7233, 0xF3A1, 94), (7327, 0xF4A1, 94), (7421, 0xF5A1, 94), (7515, 0xF6A1, 94), (7609, 0xF7A1, 94),
         (7716, 0x20, 1),
-    )),
-    "Adobe-Japan1": ("cp932", (
+    ),
+    "Adobe-Japan1": (
         (1, 0x20, 95), (231, 0x20, 94), (326, 0xA0, 64), (631, 0x7E, 1), (633, 0x8140, 63),
         (696, 0x8180, 45), (741, 0x81B8, 8), (749, 0x81C8, 7), (751, 0xEEF9, 1), (751, 0xFA54, 1),
         (756, 0x81DA, 15), (761, 0x8791, 1), (762, 0x8790, 1), (768, 0x879A, 1), (768, 0xFA5B, 1),
@@ -154,8 +166,8 @@ ADOBE_CID_RANGES: dict[str, tuple[str, tuple[tuple[int, int, int], ...]]] = {
         (8323, 0x877E, 1), (8359, 0xED40, 63), (8359, 0xFA5C, 35), (8394, 0xFA80, 80), (8422, 0xED80, 52),
         (8474, 0xEDB5, 72), (8474, 0xFAD1, 44), (8518, 0xFB40, 63), (8546, 0xEE40, 63), (8581, 0xFB80, 125),
         (8609, 0xEE80, 109), (8706, 0xFC40, 12),
-    )),
-    "Adobe-Korea1": ("cp949", (
+    ),
+    "Adobe-Korea1": (
         (1, 0x20, 95), (101, 0xA1A1, 94), (195, 0xA2A1, 69), (264, 0xA3A1, 94), (358, 0xA4A1, 51),
         (409, 0xA4D5, 42), (451, 0xA5A1, 10), (461, 0xA5B0, 10), (471, 0xA5C1, 24), (495, 0xA5E1, 24),
         (519, 0xA6A1, 68), (587, 0xA7A1, 79), (666, 0xA8A1, 4), (670, 0xA8A6, 1), (671, 0xA8A8, 8),
@@ -292,11 +304,5 @@ ADOBE_CID_RANGES: dict[str, tuple[str, tuple[tuple[int, int, int], ...]]] = {
         (17853, 0xC281, 32), (17885, 0xC341, 26), (17911, 0xC361, 26), (17937, 0xC381, 32), (17969, 0xC441, 26),
         (17995, 0xC461, 26), (18021, 0xC481, 32), (18053, 0xC541, 26), (18079, 0xC561, 26), (18105, 0xC581, 32),
         (18137, 0xC641, 18),
-    )),
-}
-
-# Character collection -> CID -> Unicode value, where the codec gives another character.
-ADOBE_CID_CORRECTIONS: dict[str, dict[int, int]] = {
-    "Adobe-Japan1": {61: 0x00A5, 291: 0x00A5, 326: 0xFF60},
-    "Adobe-Korea1": {109: 0x2013},
+    ),
 }
