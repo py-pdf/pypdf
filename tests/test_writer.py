@@ -1663,6 +1663,19 @@ def test_add_uri(pdf_file_path):
         writer.write(output_stream)
 
 
+def test_add_uri__border_keeps_decimals() -> None:
+    writer = PdfWriter()
+
+    writer.add_blank_page(100, 100)
+    writer.add_uri(
+        0,
+        "https://example.com",
+        [20, 20, 50, 50],
+        border=[2.1, 0.2, 3.2, [4.2, 5.3]],
+    )
+    assert writer.pages[0]["/Annots"][0].get_object()["/Border"] == [2.1, 0.2, 3.2, [4.2, 5.3]]
+
+
 def test_link_annotation(pdf_file_path):
     reader = PdfReader(RESOURCE_ROOT / "pdflatex-outline.pdf")
     writer = PdfWriter()

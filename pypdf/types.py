@@ -2,11 +2,11 @@
 
 from typing import Literal, TypeAlias
 
-from .generic._base import NameObject, NullObject, NumberObject
+from .generic._base import NameObject, NullObject, NumberObject, FloatObject
 from .generic._data_structures import ArrayObject, Destination
 from .generic._outline import OutlineItem
 
-BorderArrayType: TypeAlias = list[NameObject | NumberObject | ArrayObject]
+BorderArrayType: TypeAlias = list[NameObject | NumberObject | ArrayObject | FloatObject]
 
 OutlineItemType: TypeAlias = OutlineItem | Destination
 
