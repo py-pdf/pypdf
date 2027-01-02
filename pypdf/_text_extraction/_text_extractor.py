@@ -65,8 +65,8 @@ class PlainTextAssembler:
     def __init__(self, *, state: TextState | None = None, space_width: float | None = None) -> None:
         # The CTM and the text state, which q saves and Q restores, and the text matrix
         self.state = TextState() if state is None else state
-        # User-supplied space width override for the synthetic-space threshold only;
-        # font glyph advances always use the font's own metrics.
+        # User-supplied space width for the synthetic-space threshold; glyph advances
+        # keep each font's own space width (falling back to space_width only if missing).
         self._space_width: float | None = space_width if isinstance(space_width, (float, int)) else None
 
         # Store the last modified matrices; can be an intermediate position

@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from copy import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar, NamedTuple, Protocol, cast
 
 from .._codecs import encoding_dict_from_named_encoding
@@ -237,6 +237,8 @@ class TextExtractionContext:
 
     Attributes:
         pdf: The document that the content streams belong to.
+        space_width: The space width used as a fallback for fonts that have
+            no width for their space, or None to keep each font's own estimate.
         visitor_operand_before: Called before each operator. visitor_text
             is called by the assembler, which builds the text.
         visitor_operand_after: Called after each operator.
@@ -251,6 +253,7 @@ class TextExtractionContext:
     """
 
     pdf: Any
+    space_width: float | None = None
     visitor_operand_before: Callable[[Any, Any, Any, Any], None] | None = None
     visitor_operand_after: Callable[[Any, Any, Any, Any], None] | None = None
     has_visitor: bool = False
@@ -324,6 +327,15 @@ def _read_text_content(
     font_resources = {
         font_name: cast(DictionaryObject, all_font_resources[font_name]) for font_name in fonts
     }
+    # The given space width replaces the estimate of a font that has no width for
+    # its space; in copies, as the fonts of the cache are shared
+    if isinstance(context.space_width, (float, int)):
+        fonts = {
+            font_name: font
+            if font.character_widths.get(font.space_char, 0) > 0
+            else replace(font, space_width=context.space_width)
+            for font_name, font in fonts.items()
+        }
 
     content = _get_content_stream_for_text(obj, context.pdf, content_key, has_visitor=context.has_visitor)
     if content is None:

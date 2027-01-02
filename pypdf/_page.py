@@ -1963,6 +1963,7 @@ class PageObject(DictionaryObject):
         assembler.initialize_extraction(orientations, visitor_text)
         context = TextExtractionContext(
             pdf,
+            space_width,
             visitor_operand_before,
             visitor_operand_after,
             has_visitor=any(
@@ -2069,7 +2070,10 @@ class PageObject(DictionaryObject):
                 note: currently only 0 (up),90 (turned left), 180 (upside down),
                 270 (turned right)
                 Silently ignored in "layout" mode.
-            space_width: override default space width
+            space_width: the width of a space in thousandths of the font size.
+                A gap of at least 0.475 times this width becomes a space.
+                It is also used as the width of the space if the font has none.
+                Default: the width of the space in the font.
                 Silently ignored in "layout" mode.
             visitor_operand_before: function to be called before processing an operation.
                 It has four arguments: operator, operand-arguments,

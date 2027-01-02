@@ -1569,17 +1569,17 @@ def test_extract_text__form_xobject__limit(caplog, extraction_mode: str, expecte
     ]
 
 
-def _page_with_helvetica(content_stream: bytes) -> BytesIO:
-    """Build a single page using /F1 (Helvetica) and the given content stream."""
+def _page_with_helvetica(content_stream: bytes, base_font: str = "/Helvetica") -> BytesIO:
+    """Build a single page using /F1 (Helvetica by default) and the given content stream."""
     writer = PdfWriter()
     page = writer.add_blank_page(width=612, height=792)
 
-    helvetica = DictionaryObject()
-    helvetica[NameObject("/Type")] = NameObject("/Font")
-    helvetica[NameObject("/Subtype")] = NameObject("/Type1")
-    helvetica[NameObject("/BaseFont")] = NameObject("/Helvetica")
+    font = DictionaryObject()
+    font[NameObject("/Type")] = NameObject("/Font")
+    font[NameObject("/Subtype")] = NameObject("/Type1")
+    font[NameObject("/BaseFont")] = NameObject(base_font)
     font_resources = DictionaryObject()
-    font_resources[NameObject("/F1")] = writer._add_object(helvetica)
+    font_resources[NameObject("/F1")] = writer._add_object(font)
     resources = DictionaryObject()
     resources[NameObject("/Font")] = font_resources
     page[NameObject("/Resources")] = resources
@@ -2332,32 +2332,6 @@ def test_no_space_is_added_before_a_space_of_the_pdf__real_files(name: str, page
     assert expected in reader.pages[page_index].extract_text()
 
 
-def _page_with_standard_font(content_stream: bytes, base_font: str) -> BytesIO:
-    """Build a single page using /F1 with the given standard Type1 BaseFont."""
-    writer = PdfWriter()
-    page = writer.add_blank_page(width=612, height=792)
-
-    font = DictionaryObject({
-        NameObject("/Type"): NameObject("/Font"),
-        NameObject("/Subtype"): NameObject("/Type1"),
-        NameObject("/BaseFont"): NameObject(base_font),
-    })
-    page[NameObject("/Resources")] = DictionaryObject({
-        NameObject("/Font"): DictionaryObject({
-            NameObject("/F1"): writer._add_object(font),
-        }),
-    })
-
-    content = DecodedStreamObject()
-    content.set_data(content_stream)
-    page[NameObject("/Contents")] = writer._add_object(content)
-
-    buffer = BytesIO()
-    writer.write(buffer)
-    buffer.seek(0)
-    return buffer
-
-
 @pytest.mark.parametrize(
     ("base_font", "content", "space_width", "expected"),
     [
@@ -2435,7 +2409,7 @@ def test_extract_text__space_width_does_not_change_measured_space_advance(
     base_font: str, content: bytes, space_width: float | None, expected: str
 ) -> None:
     """Overriding space_width moves the synthetic-space threshold without distorting space glyph widths."""
-    page = PdfReader(_page_with_standard_font(content, base_font)).pages[0]
+    page = PdfReader(_page_with_helvetica(content, base_font=base_font)).pages[0]
     assert page.extract_text(space_width=space_width) == expected
 
 
@@ -2475,3 +2449,46 @@ def test_extract_text__space_width_applies_in_form_xobject_without_changing_adva
         )
     ).pages[0]
     assert page.extract_text(space_width=space_width) == expected
+
+
+@pytest.mark.parametrize(
+    ("space_width", "expected"),
+    [
+        pytest.param(None, "a b c d efg", id="estimated-width"),
+        pytest.param(600, "a b c defg", id="given-width"),
+    ],
+)
+def test_extract_text__space_width_is_used_for_a_font_without_a_width_for_its_space(
+    space_width: float | None, expected: str
+) -> None:
+    """
+    space_width gives the width of the space if the font has none.
+
+    /Widths starts at the letter a. All glyphs, also the space, are 600 wide, so
+    "efg" starts where "a b c d" ends (ISO 32000-2:2020, 9.2.4).
+    """
+    content = b"BT /F1 10 Tf 72 700 Td (a b c d) Tj 42 0 Td (efg) Tj ET"
+    reader = PdfReader(_page_with_helvetica(content))
+    font = reader.pages[0]["/Resources"]["/Font"]["/F1"]
+    font[NameObject("/BaseFont")] = NameObject("/ABCDEF+Monospaced")
+    font[NameObject("/Encoding")] = NameObject("/WinAnsiEncoding")
+    font[NameObject("/FirstChar")] = NumberObject(97)
+    font[NameObject("/LastChar")] = NumberObject(122)
+    font[NameObject("/Widths")] = ArrayObject([NumberObject(600)] * 26)
+
+    assert reader.pages[0].extract_text(space_width=space_width) == expected
+
+
+def test_extract_text__space_width_fallback_does_not_mutate_cached_font() -> None:
+    """Using space_width as a fallback does not mutate the font stored in the reader's font cache."""
+    content = b"BT /F1 10 Tf 72 700 Td (a b c d) Tj 42 0 Td (efg) Tj ET"
+    reader = PdfReader(_page_with_helvetica(content))
+    font = reader.pages[0]["/Resources"]["/Font"]["/F1"]
+    font[NameObject("/BaseFont")] = NameObject("/ABCDEF+Monospaced")
+    font[NameObject("/Encoding")] = NameObject("/WinAnsiEncoding")
+    font[NameObject("/FirstChar")] = NumberObject(97)
+    font[NameObject("/LastChar")] = NumberObject(122)
+    font[NameObject("/Widths")] = ArrayObject([NumberObject(600)] * 26)
+
+    assert reader.pages[0].extract_text(space_width=600) == "a b c defg"
+    assert reader.pages[0].extract_text() == "a b c d efg"
