@@ -25,6 +25,7 @@ from . import (
     _get_content_stream_for_text,
     _get_font_resources,
     _get_page_resources,
+    get_font_cache,
     measure_shown_string,
     mult,
 )
@@ -229,6 +230,9 @@ class TextAssembler(Protocol):
     def end_xobject(self) -> None:
         """Handle the end of Do, whether the XObject could be read or not."""
 
+    def finish(self) -> str:
+        """Return the whole text, after the last operator."""
+
 
 @dataclass
 class TextExtractionContext:
@@ -269,6 +273,23 @@ class _TextContent(NamedTuple):
     font_resources: dict[str, DictionaryObject]
     fonts: dict[str, Font]
     content: ContentStream
+
+
+def assemble_text(
+    obj: DictionaryObject,
+    assembler: TextAssembler,
+    context: TextExtractionContext,
+    content_key: str | None,
+) -> str:
+    """
+    Extract the text of a page or form XObject with the given assembler.
+
+    Every extraction mode uses this, so the modes differ only in the
+    assembler. See interpret_content() for the arguments.
+    """
+    with get_font_cache(context.pdf) as context.font_cache:
+        interpret_content(obj, assembler, context, content_key)
+    return assembler.finish()
 
 
 def interpret_content(

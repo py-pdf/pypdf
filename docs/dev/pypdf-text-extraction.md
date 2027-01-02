@@ -35,6 +35,9 @@ builds the text.
      read, `y_coordinate_groups()` sorts them into lines, and `fixed_width_page()`
      writes the lines with spaces in between, so that columns stay columns.
 
+   When the page is read, `finish()` returns the text. `assemble_text()` runs all
+   steps for a page or a form XObject with the assembler of the mode.
+
 ## Where to look
 
 * **Wrong characters**: `Font` in `pypdf/generic/_font.py`

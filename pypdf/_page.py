@@ -53,7 +53,7 @@ from ._text_extraction import (
     _layout_mode,
     get_font_cache,
 )
-from ._text_extraction._interpreter import TextExtractionContext, interpret_content
+from ._text_extraction._interpreter import TextExtractionContext, assemble_text
 from ._text_extraction._text_extractor import PlainTextAssembler
 from ._utils import (
     CompressedTransformationMatrix,
@@ -1936,7 +1936,7 @@ class PageObject(DictionaryObject):
             out += "No Font\n"
         return out
 
-    def _extract_text(
+    def _extract_plain_text(
         self,
         obj: DictionaryObject,
         pdf: Any,
@@ -1951,6 +1951,8 @@ class PageObject(DictionaryObject):
         traversal_state: _TraversalState | None = None
     ) -> str:
         """
+        Extract the text of the page or of a form XObject in plain mode.
+
         See extract_text for most arguments.
 
         Args:
@@ -1972,11 +1974,9 @@ class PageObject(DictionaryObject):
             known_ids=known_ids if known_ids is not None else set(),
             traversal_state=traversal_state if traversal_state is not None else _TraversalState(),
         )
-        with get_font_cache(pdf) as context.font_cache:
-            interpret_content(obj, assembler, context, content_key)
-        return assembler.finish()
+        return assemble_text(obj, assembler, context, content_key)
 
-    def _layout_mode_text(
+    def _extract_layout_text(
         self,
         space_vertically: bool = True,
         scale_weight: float = 1.25,
@@ -2020,20 +2020,14 @@ class PageObject(DictionaryObject):
                 "utf-8"
             )
 
-        assembler = _layout_mode.LayoutTextAssembler(strip_rotated=strip_rotated)
-        context = TextExtractionContext(self.pdf)
-        with get_font_cache(self.pdf) as context.font_cache:
-            interpret_content(self, assembler, context, PageAttributes.CONTENTS)
-        bt_groups = assembler.finish(debug_path=debug_path)
-
-        if not bt_groups:
-            return ""
-
-        ty_groups = _layout_mode.y_coordinate_groups(bt_groups, debug_path)
-
-        char_width = _layout_mode.fixed_char_width(bt_groups, scale_weight)
-
-        return _layout_mode.fixed_width_page(ty_groups, char_width, space_vertically, font_height_weight)
+        assembler = _layout_mode.LayoutTextAssembler(
+            space_vertically=space_vertically,
+            scale_weight=scale_weight,
+            strip_rotated=strip_rotated,
+            debug_path=debug_path,
+            font_height_weight=font_height_weight,
+        )
+        return assemble_text(self, assembler, TextExtractionContext(self.pdf), PageAttributes.CONTENTS)
 
     def extract_text(
         self,
@@ -2128,7 +2122,7 @@ class PageObject(DictionaryObject):
                         source=__name__,
                         visitor=visitor,
                     )
-            return self._layout_mode_text(
+            return self._extract_layout_text(
                 space_vertically=kwargs.get("layout_mode_space_vertically", True),
                 scale_weight=kwargs.get("layout_mode_scale_weight", 1.25),
                 strip_rotated=kwargs.get("layout_mode_strip_rotated", True),
@@ -2160,7 +2154,7 @@ class PageObject(DictionaryObject):
         if isinstance(orientations, int):
             orientations = (orientations,)
 
-        return self._extract_text(
+        return self._extract_plain_text(
             self,
             self.pdf,
             orientations,
@@ -2202,7 +2196,7 @@ class PageObject(DictionaryObject):
         """
         # The type hint would have to use an internal type otherwise, which is not desired.
         assert traversal_state is None or isinstance(traversal_state, _TraversalState)
-        return self._extract_text(
+        return self._extract_plain_text(
             xform,
             self.pdf,
             orientations,
