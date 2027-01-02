@@ -1382,3 +1382,57 @@ def test_xmp_attribute_encoded_bag_seq_and_langalt_properties():
     assert cleared.dc_title == {}
     assert cleared.dc_creator == []
     assert cleared.dc_subject == []
+
+
+def test_xmp_setter_removes_attribute_across_multiple_descriptions():
+    """Setters remove stale attributes/elements across all matching rdf:Description nodes."""
+    xml = (
+        b'<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+        b'<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"'
+        b' xmlns:dc="http://purl.org/dc/elements/1.1/"'
+        b' xmlns:xmp="http://ns.adobe.com/xap/1.0/">'
+        b'<rdf:Description rdf:about=""/>'
+        b'<rdf:Description rdf:about="" xmp:CreatorTool="Old Tool"/>'
+        b'<rdf:Description rdf:about="" dc:title="Old Title" dc:creator="DPV/AM" dc:subject="Old Subject"/>'
+        b'<rdf:Description rdf:about="urn:other" dc:creator="Other Resource"/>'
+        b"</rdf:RDF>"
+        b'<?xpacket end="r"?>'
+    )
+    stream = ContentStream(None, None)
+    stream.set_data(xml)
+    xmp = XmpInformation(stream)
+
+    xmp.xmp_creator_tool = "New Tool"
+    xmp.dc_title = {"x-default": "New Title"}
+    xmp.dc_creator = ["NEW CREATOR"]
+    xmp.dc_subject = ["New Subject"]
+
+    assert xmp.xmp_creator_tool == "New Tool"
+    assert xmp.dc_title == {"x-default": "New Title"}
+    assert xmp.dc_creator == ["NEW CREATOR"]
+    assert xmp.dc_subject == ["New Subject"]
+
+    reloaded = XmpInformation(xmp.stream)
+    assert reloaded.xmp_creator_tool == "New Tool"
+    assert reloaded.dc_title == {"x-default": "New Title"}
+    assert reloaded.dc_creator == ["NEW CREATOR"]
+    assert reloaded.dc_subject == ["New Subject"]
+    # Unrelated rdf:Description with a different rdf:about is preserved.
+    other_creators = [
+        node.nodeValue for node in reloaded.get_element("urn:other", pypdf.xmp.DC_NAMESPACE, "creator")
+    ]
+    assert other_creators == ["Other Resource"]
+
+    # Clearing removes attributes from later rdf:Description elements cleanly.
+    stream2 = ContentStream(None, None)
+    stream2.set_data(xml)
+    xmp2 = XmpInformation(stream2)
+    xmp2.xmp_creator_tool = None
+    xmp2.dc_title = None
+    xmp2.dc_creator = None
+    xmp2.dc_subject = None
+    cleared = XmpInformation(xmp2.stream)
+    assert cleared.xmp_creator_tool is None
+    assert cleared.dc_title == {}
+    assert cleared.dc_creator == []
+    assert cleared.dc_subject == []

@@ -725,15 +725,23 @@ class XmpInformation(PdfObject):
             if elem.parentNode is desc:
                 desc.removeChild(elem)
 
+    def _remove_property(
+        self, namespace: str, name: str, about_uri: str = ""
+    ) -> None:
+        """Remove existing direct child elements and attributes for a property
+        from every ``rdf:Description`` matching ``about_uri``.
+        """
+        for desc in self.rdf_root.getElementsByTagNameNS(RDF_NAMESPACE, "Description"):
+            if desc.getAttributeNS(RDF_NAMESPACE, "about") == about_uri:
+                self._remove_direct_child_elements(desc, namespace, name)
+                if existing_attr := desc.getAttributeNodeNS(namespace, name):
+                    desc.removeAttributeNode(existing_attr)
+
     def _set_single_value(self, namespace: str, name: str, value: str | None) -> None:
         """Set or remove a single metadata value."""
         self._clear_cache_entry(namespace, name)
         desc = self._get_or_create_description()
-
-        self._remove_direct_child_elements(desc, namespace, name)
-
-        if existing_attr := desc.getAttributeNodeNS(namespace, name):
-            desc.removeAttributeNode(existing_attr)
+        self._remove_property(namespace, name)
 
         if value is not None:
             doc = self.rdf_root.ownerDocument
@@ -751,10 +759,7 @@ class XmpInformation(PdfObject):
         """Set or remove bag values (unordered array)."""
         self._clear_cache_entry(namespace, name)
         desc = self._get_or_create_description()
-
-        self._remove_direct_child_elements(desc, namespace, name)
-        if existing_attr := desc.getAttributeNodeNS(namespace, name):
-            desc.removeAttributeNode(existing_attr)
+        self._remove_property(namespace, name)
 
         if values:
             doc = self.rdf_root.ownerDocument
@@ -779,10 +784,7 @@ class XmpInformation(PdfObject):
         """Set or remove sequence values (ordered array)."""
         self._clear_cache_entry(namespace, name)
         desc = self._get_or_create_description()
-
-        self._remove_direct_child_elements(desc, namespace, name)
-        if existing_attr := desc.getAttributeNodeNS(namespace, name):
-            desc.removeAttributeNode(existing_attr)
+        self._remove_property(namespace, name)
 
         if values:
             doc = self.rdf_root.ownerDocument
@@ -807,10 +809,7 @@ class XmpInformation(PdfObject):
         """Set or remove language alternative values."""
         self._clear_cache_entry(namespace, name)
         desc = self._get_or_create_description()
-
-        self._remove_direct_child_elements(desc, namespace, name)
-        if existing_attr := desc.getAttributeNodeNS(namespace, name):
-            desc.removeAttributeNode(existing_attr)
+        self._remove_property(namespace, name)
 
         if values:
             doc = self.rdf_root.ownerDocument
