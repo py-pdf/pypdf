@@ -15,7 +15,6 @@ from pypdf._cmap import (
     _derive_encoding_from_type1_font_file,
     _parse_encoding,
     _parse_encoding_from_embedded_font,
-    _parse_to_unicode,
     get_encoding,
     parse_bfchar,
     parse_bfrange,
@@ -986,40 +985,40 @@ def test_extract_text__character_collection(
     assert page.extract_text(extraction_mode=extraction_mode).strip() == expected
 
 
-def test_parse_to_unicode__character_collection() -> None:
+def test_get_encoding__character_collection() -> None:
     font = _generate_identity_font("Japan1")
     cid_font = font["/DescendantFonts"][0]
-    character_map = _parse_to_unicode(font)[0]
+    character_map = get_encoding(font, "Type0", FontDescriptor())[1]
     assert character_map[chr(3284)] == "日"
 
     # Every font gets its own map
     character_map.clear()
-    assert _parse_to_unicode(font)[0] != {}
+    assert get_encoding(font, "Type0", FontDescriptor())[1] != {}
 
     # Another character collection
-    assert _parse_to_unicode(_generate_identity_font("Identity"))[0] == {}
+    assert get_encoding(_generate_identity_font("Identity"), "Type0", FontDescriptor())[1] == {}
 
     # With /90ms-RKSJ-H, the character codes are not CIDs
     font[NameObject("/Encoding")] = NameObject("/90ms-RKSJ-H")
-    assert _parse_to_unicode(font)[0] == {}
+    assert get_encoding(font, "Type0", FontDescriptor())[1] == {}
     font[NameObject("/Encoding")] = NameObject("/Identity-V")
-    assert _parse_to_unicode(font)[0] != {}
+    assert get_encoding(font, "Type0", FontDescriptor())[1] != {}
 
     # The /ToUnicode map has precedence
     font[NameObject("/ToUnicode")] = DecodedStreamObject()
-    assert _parse_to_unicode(font)[0] == {}
+    assert get_encoding(font, "Type0", FontDescriptor())[1] == {}
     del font["/ToUnicode"]
 
     # Broken or missing character collection or descendant font
     cid_font[NameObject("/CIDSystemInfo")] = NumberObject(1)
-    assert _parse_to_unicode(font)[0] == {}
+    assert get_encoding(font, "Type0", FontDescriptor())[1] == {}
     del cid_font["/CIDSystemInfo"]
-    assert _parse_to_unicode(font)[0] == {}
+    assert get_encoding(font, "Type0", FontDescriptor())[1] == {}
     for descendant_fonts in (ArrayObject([NumberObject(1)]), ArrayObject(), NumberObject(1)):
         font[NameObject("/DescendantFonts")] = descendant_fonts
-        assert _parse_to_unicode(font)[0] == {}
+        assert get_encoding(font, "Type0", FontDescriptor())[1] == {}
     del font["/DescendantFonts"]
-    assert _parse_to_unicode(font)[0] == {}
+    assert get_encoding(font, "Type0", FontDescriptor())[1] == {}
 
 
 @pytest.mark.enable_socket

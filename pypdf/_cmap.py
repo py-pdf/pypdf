@@ -85,6 +85,9 @@ def get_encoding(
 ) -> tuple[str | dict[int, str], dict[Any, Any]]:
     encoding = _parse_encoding(ft, sub_type, font_descriptor)
     map_dict, int_entry = _parse_to_unicode(ft)
+    if "/ToUnicode" not in ft and ft.get("/Encoding") in ("/Identity-H", "/Identity-V"):
+        # The character codes are CIDs. Fall back to the text of the character collection.
+        map_dict = _get_cid_to_unicode(ft)
 
     # Apply rule from PDF ref 1.7 §5.9.1, 1st bullet:
     #   if cmap not empty encoding should be discarded
@@ -100,21 +103,19 @@ def get_encoding(
 
 def _get_cid_to_unicode(font: DictionaryObject) -> dict[str, str]:
     """
-    Map the character codes of a composite font without a /ToUnicode map to text.
+    Map the CIDs of a composite font to text.
 
-    With /Identity-H and /Identity-V, the character codes are CIDs. Their text follows from
-    the character collection of the descendant font, see ISO 32000-2:2020, 9.10.2.
+    The text follows from the character collection of the descendant font, see
+    ISO 32000-2:2020, 9.10.2.
 
     Args:
         font: The font.
 
     Returns:
-        The text for every known CID, with chr(CID) as key. Empty for simple fonts, and if the
-        font has another encoding or another character collection.
+        The text for every known CID, with chr(CID) as key. Empty for simple fonts and
+        for other character collections.
 
     """
-    if font.get("/Encoding") not in ("/Identity-H", "/Identity-V"):
-        return {}
     descendant_fonts = font.get("/DescendantFonts", ArrayObject()).get_object()
     if not isinstance(descendant_fonts, ArrayObject) or not descendant_fonts:
         return {}
@@ -271,7 +272,7 @@ def _parse_to_unicode(
     int_entry: list[int] = []
 
     if "/ToUnicode" not in ft:
-        return _get_cid_to_unicode(ft), int_entry
+        return map_dict, int_entry
 
     process_rg: bool = False
     process_char: bool = False
