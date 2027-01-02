@@ -2624,9 +2624,9 @@ class PdfWriter(PdfDocCommon):
 
         border_arr: BorderArrayType
         if border is not None:
-            border_arr = [NumberObject(n) for n in border[:3]]
+            border_arr = [FloatObject(n) for n in border[:3]]
             if len(border) == 4:
-                dash_pattern = ArrayObject([NumberObject(n) for n in border[3]])
+                dash_pattern = ArrayObject([FloatObject(n) for n in border[3]])
                 border_arr.append(dash_pattern)
         else:
             border_arr = [NumberObject(2), NumberObject(2), NumberObject(2)]

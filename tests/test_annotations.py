@@ -419,6 +419,16 @@ def test_link(pdf_file_path: Path) -> None:
         writer.write(fp)
 
 
+def test_link__border_keeps_decimals() -> None:
+    annotation = Link(
+        rect=(100, 100, 300, 200),
+        url="https://example.com",
+        border=[4.2, 3.4, 6.2, [5.2, 3]]
+    )
+    assert annotation["/Border"] == ArrayObject([4.2, 3.4, 6.2, [5.2, 3]])
+
+
+
 def test_link__existing_target_uses_indirect_reference() -> None:
     # Arrange
     writer = PdfWriter()
