@@ -396,11 +396,17 @@ def test_merge(tmp_path, url, name):
             {
                 "/Author": "Unknown",
                 "/CreationDate": "Thursday, May 06, 1999 3:56:54 PM",
-                "/Creator": r"C:\DEB\6338",
+                # The file stores these as the literal strings
+                # (C:\DEB\6338) and (C:\DEB\6338-6R.PDF) with single
+                # backslashes, so per ISO 32000-1:2008, 7.3.4.2 the
+                # backslash before "D" is ignored and "\633" is an octal
+                # escape whose high-order overflow is ignored (0x9B,
+                # "ł" in PDFDocEncoding), rather than a Windows path.
+                "/Creator": "C:DEBł8",
                 "/Keywords": "",
                 "/Producer": "Acrobat PDFWriter 3.02 for Windows",
                 "/Subject": "",
-                "/Title": r"C:\DEB\6338-6R.PDF",
+                "/Title": "C:DEBł8-6R.PDF",
             },
         )
     ],

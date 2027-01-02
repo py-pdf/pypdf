@@ -264,6 +264,33 @@ def test_read_string_from_stream_escape_digit2():
     assert read_string_from_stream(stream) == "hello \x01\x02\x03\x04"
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        # The high-order overflow of an octal escape is ignored
+        # (ISO 32000-1:2008, 7.3.4.2), so these are single bytes rather
+        # than the literal characters "\400" / "\777".
+        (rb"(\400)", b"\x00"),
+        (rb"(A\777B)", b"A\xffB"),
+        (rb"(\4010)", b"\x010"),
+        (rb"(\377)", b"\xff"),
+        # A backslash before a character that does not form a defined
+        # escape sequence is ignored.
+        (rb"(\h)", b"h"),
+        (rb"(\-)", b"-"),
+        (rb"(\8)", b"8"),
+        (rb"(\/)", b"/"),
+        # Defined escapes are unchanged.
+        (rb"(a\nb)", b"a\nb"),
+        (rb"(a\\b)", b"a\\b"),
+        (rb"(a\(b\)c)", b"a(b)c"),
+    ],
+)
+def test_read_string_from_stream_escape_sequences(raw, expected):
+    result = read_string_from_stream(BytesIO(raw))
+    assert result.original_bytes == expected
+
+
 def test_name_object(caplog):
     stream = BytesIO(b"x")
     with pytest.raises(PdfReadError, match=r"^Name read error$"):
