@@ -228,6 +228,33 @@ writer.add_annotation(page_number=0, annotation=annotation)
 writer.write("out-polygon.pdf")
 ```
 
+## Ink
+
+If you want to add a freehand ink annotation, you can use {class}`~pypdf.annotations.Ink`:
+
+```{testcode}
+from pypdf import PdfReader, PdfWriter
+from pypdf.annotations import Ink
+
+reader = PdfReader("crazyones.pdf")
+page = reader.pages[0]
+writer = PdfWriter()
+writer.add_page(page)
+
+# Add an ink annotation with two strokes
+annotation = Ink(
+    ink_list=[
+        [(50, 550), (100, 600), (150, 550)],
+        [(160, 550), (200, 600)],
+    ],
+    color="ff0000",
+)
+writer.add_annotation(page_number=0, annotation=annotation)
+
+# Write the annotated file to disk
+writer.write("out-ink.pdf")
+```
+
 ## Popup
 
 Manage the Popup windows for markups, looks like this:

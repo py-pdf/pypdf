@@ -11,6 +11,7 @@ from pypdf.annotations import (
     Ellipse,
     FreeText,
     Highlight,
+    Ink,
     Line,
     Link,
     Polygon,
@@ -252,6 +253,101 @@ def test_polyline(pdf_file_path: Path) -> None:
     # Assert: You need to inspect the file manually
     with open(pdf_file_path, "wb") as fp:
         writer.write(fp)
+
+
+def test_ink() -> None:
+    with pytest.raises(ValueError, match=r"^An ink annotation needs at least 1 stroke$"):
+        Ink(ink_list=[])
+
+    with pytest.raises(
+        ValueError,
+        match=r"^Each stroke in an ink annotation needs at least 1 vertex with two coordinates$",
+    ):
+        Ink(ink_list=[[]])
+
+    with pytest.raises(
+        ValueError,
+        match=r"^Each stroke in an ink annotation needs at least 1 vertex with two coordinates$",
+    ):
+        Ink(ink_list=[[(10, 20)], []])
+
+    annotation = Ink(
+        ink_list=[
+            [(50, 550), (100.5, 600.25), (150, 550)],
+            [(160, 540.5), (200, 650)],
+        ],
+    )
+    assert annotation["/Type"] == NameObject("/Annot")
+    assert annotation["/Subtype"] == NameObject("/Ink")
+    assert annotation["/Rect"] == RectangleObject((50, 540.5, 200, 650))
+    assert annotation["/InkList"] == ArrayObject(
+        [
+            ArrayObject(
+                [
+                    FloatObject(50),
+                    FloatObject(550),
+                    FloatObject(100.5),
+                    FloatObject(600.25),
+                    FloatObject(150),
+                    FloatObject(550),
+                ]
+            ),
+            ArrayObject(
+                [
+                    FloatObject(160),
+                    FloatObject(540.5),
+                    FloatObject(200),
+                    FloatObject(650),
+                ]
+            ),
+        ]
+    )
+    assert "/C" not in annotation
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=300, height=700)
+    writer.add_annotation(0, annotation)
+    output = BytesIO()
+    writer.write(output)
+
+    annotations = PdfReader(output).pages[0].annotations
+    assert annotations is not None
+    result = annotations[0].get_object()
+    assert result["/Type"] == NameObject("/Annot")
+    assert result["/Subtype"] == NameObject("/Ink")
+    assert result["/Rect"] == [50, 540.5, 200, 650]
+    assert result["/InkList"] == [
+        [50, 550, 100.5, 600.25, 150, 550],
+        [160, 540.5, 200, 650],
+    ]
+    assert "/C" not in result
+
+
+def test_ink__explicit_rect_color_and_markup_kwargs() -> None:
+    source_rect = RectangleObject((40, 540, 210, 660))
+    annotation = Ink(
+        ink_list=[[(50, 550), (200, 650)]],
+        rect=source_rect,
+        color="ff0000",
+        title_bar="Alice",
+    )
+    assert annotation["/Rect"] == RectangleObject((40, 540, 210, 660))
+    assert annotation["/Rect"] is not source_rect
+    assert annotation["/C"] == ArrayObject([FloatObject(1.0), FloatObject(0.0), FloatObject(0.0)])
+    assert annotation["/T"] == TextStringObject("Alice")
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=300, height=700)
+    writer.add_annotation(0, annotation)
+    output = BytesIO()
+    writer.write(output)
+
+    annotations = PdfReader(output).pages[0].annotations
+    assert annotations is not None
+    result = annotations[0].get_object()
+    assert result["/Rect"] == [40, 540, 210, 660]
+    assert result["/C"] == [1, 0, 0]
+    assert result["/T"] == TextStringObject("Alice")
 
 
 def test_line(pdf_file_path: Path) -> None:
@@ -734,6 +830,7 @@ def test_rectangle__default_border_color() -> None:
         Highlight(
             rect=(0, 0, 100, 100), quad_points=ArrayObject([FloatObject(0)] * 8)
         ),
+        Ink(ink_list=[[(0, 0), (100, 100)]]),
         Line(rect=(0, 0, 100, 100), p1=(0, 0), p2=(100, 100)),
         Link(rect=(0, 0, 100, 100), url="https://example.com"),
         Polygon(vertices=[(0, 0), (100, 100), (50, 50)]),
