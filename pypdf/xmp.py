@@ -332,7 +332,9 @@ class XmpInformation(PdfObject):
 
         retval: list[str] = []
         for element in self.get_element("", namespace, name):
-            if (bags := _generic_get(element, self, list_type="Bag")) is not None:
+            if element.nodeType == element.ATTRIBUTE_NODE:
+                retval.append(element.nodeValue)
+            elif (bags := _generic_get(element, self, list_type="Bag")) is not None:
                 retval.extend(bags)
             else:
                 value = self._get_text(element)
@@ -354,7 +356,9 @@ class XmpInformation(PdfObject):
 
         retval: list[Any] = []
         for element in self.get_element("", namespace, name):
-            if (seqs := _generic_get(element, self, list_type="Seq", converter=converter)) is not None:
+            if element.nodeType == element.ATTRIBUTE_NODE:
+                retval.append(converter(element.nodeValue))
+            elif (seqs := _generic_get(element, self, list_type="Seq", converter=converter)) is not None:
                 retval.extend(seqs)
             elif (bags := _generic_get(element, self, list_type="Bag")) is not None:
                 # See issue at https://github.com/py-pdf/pypdf/issues/3324
@@ -380,14 +384,17 @@ class XmpInformation(PdfObject):
 
         retval: dict[Any, Any] = {}
         for element in self.get_element("", namespace, name):
-            alts = element.getElementsByTagNameNS(RDF_NAMESPACE, "Alt")
-            if len(alts):
-                for alt in alts:
-                    for item in alt.getElementsByTagNameNS(RDF_NAMESPACE, "li"):
-                        value = self._get_text(item)
-                        retval[item.getAttribute("xml:lang")] = value
+            if element.nodeType == element.ATTRIBUTE_NODE:
+                retval["x-default"] = element.nodeValue
             else:
-                retval["x-default"] = self._get_text(element)
+                alts = element.getElementsByTagNameNS(RDF_NAMESPACE, "Alt")
+                if len(alts):
+                    for alt in alts:
+                        for item in alt.getElementsByTagNameNS(RDF_NAMESPACE, "li"):
+                            value = self._get_text(item)
+                            retval[item.getAttribute("xml:lang")] = value
+                else:
+                    retval["x-default"] = self._get_text(element)
 
         ns_cache[name] = retval
         return retval
@@ -718,15 +725,23 @@ class XmpInformation(PdfObject):
             if elem.parentNode is desc:
                 desc.removeChild(elem)
 
+    def _remove_property(
+        self, namespace: str, name: str, about_uri: str = ""
+    ) -> None:
+        """Remove existing direct child elements and attributes for a property
+        from every ``rdf:Description`` matching ``about_uri``.
+        """
+        for desc in self.rdf_root.getElementsByTagNameNS(RDF_NAMESPACE, "Description"):
+            if desc.getAttributeNS(RDF_NAMESPACE, "about") == about_uri:
+                self._remove_direct_child_elements(desc, namespace, name)
+                if existing_attr := desc.getAttributeNodeNS(namespace, name):
+                    desc.removeAttributeNode(existing_attr)
+
     def _set_single_value(self, namespace: str, name: str, value: str | None) -> None:
         """Set or remove a single metadata value."""
         self._clear_cache_entry(namespace, name)
         desc = self._get_or_create_description()
-
-        self._remove_direct_child_elements(desc, namespace, name)
-
-        if existing_attr := desc.getAttributeNodeNS(namespace, name):
-            desc.removeAttributeNode(existing_attr)
+        self._remove_property(namespace, name)
 
         if value is not None:
             doc = self.rdf_root.ownerDocument
@@ -744,8 +759,7 @@ class XmpInformation(PdfObject):
         """Set or remove bag values (unordered array)."""
         self._clear_cache_entry(namespace, name)
         desc = self._get_or_create_description()
-
-        self._remove_direct_child_elements(desc, namespace, name)
+        self._remove_property(namespace, name)
 
         if values:
             doc = self.rdf_root.ownerDocument
@@ -770,8 +784,7 @@ class XmpInformation(PdfObject):
         """Set or remove sequence values (ordered array)."""
         self._clear_cache_entry(namespace, name)
         desc = self._get_or_create_description()
-
-        self._remove_direct_child_elements(desc, namespace, name)
+        self._remove_property(namespace, name)
 
         if values:
             doc = self.rdf_root.ownerDocument
@@ -796,8 +809,7 @@ class XmpInformation(PdfObject):
         """Set or remove language alternative values."""
         self._clear_cache_entry(namespace, name)
         desc = self._get_or_create_description()
-
-        self._remove_direct_child_elements(desc, namespace, name)
+        self._remove_property(namespace, name)
 
         if values:
             doc = self.rdf_root.ownerDocument
