@@ -3,10 +3,12 @@
 import gc
 import platform
 import weakref
+from unittest import mock
 
 import pytest
 
 from pypdf import PdfReader
+from pypdf._text_extraction import _text_extractor
 from pypdf._text_extraction._interpreter import TextExtractionContext, TextState, interpret_content
 from pypdf._text_extraction._layout_mode import LayoutTextAssembler
 from pypdf.generic import ArrayObject, DictionaryObject, NameObject, NumberObject, TextStringObject
@@ -369,3 +371,68 @@ def test_form_xobject_without_resources_that_paints_itself_is_extracted_once(
 
     assert page.extract_text(extraction_mode=extraction_mode).strip() == "Form"
     assert "Detected cyclic form XObject reference, skipping /Fx." in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("content", "checks"),
+    [
+        pytest.param(b"50 700 Td (a) Tj (b) Tj [(c) -50 (d) 20 (e)] TJ", 1, id="no-move"),
+        pytest.param(b"50 700 Td (a) Tj (b) Tj 50 0 Td (c) Tj (d) Tj", 2, id="move"),
+        pytest.param(b"50 700 Td (a) Tj 0 -20 Td (b) Tj (c) Tj", 2, id="line-break"),
+    ],
+)
+def test_show_text__position_is_checked_once(content: bytes, checks: int) -> None:
+    """The position checks run once for strings that are shown without a move in between."""
+    page = PdfReader(_page_with_helvetica(b"BT /F1 12 Tf " + content + b" ET")).pages[0]
+    with mock.patch.object(_text_extractor, "crlf_space_check", wraps=_text_extractor.crlf_space_check) as check:
+        page.extract_text()
+    assert check.call_count == checks
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(b"(a) Tj 5 8 Td (b) Tj 5 -13 Td (c) Tj", id="first-string-without-a-move"),
+        pytest.param(b"50 700 Td (a) Tj ET BT (b) Tj (c) Tj", id="text-object-without-a-move"),
+        pytest.param(b"(a) Tj 5 8 Td (b\\012) Tj 5 -13 Td (c) Tj", id="text-ending-in-a-line-break"),
+        pytest.param(b"50 700 Td (a) Tj 2 0 0 1 50 700 cm (b) Tj (c) Tj", id="cm-in-text-object"),
+        pytest.param(b"(a) Tj 0 0 0 0 50 700 Tm (b) Tj (c) Tj", id="text-without-width"),
+        pytest.param(b"/F1 -12 Tf (a) Tj (b) Tj", id="negative-font-size"),
+    ],
+)
+def test_show_text__same_text_without_the_second_check(content: bytes) -> None:
+    """
+    Text and visitor calls are the same with and without the second position check.
+
+    ISO 32000-2:2020, 9.4.4: showing a string moves the text position to its end.
+    """
+    page = PdfReader(_page_with_helvetica(b"BT /F1 12 Tf " + content + b" ET")).pages[0]
+
+    def extract() -> tuple[str, list[tuple[str, list[float], list[float]]]]:
+        calls = []
+        text = page.extract_text(visitor_text=lambda text, cm, tm, *_: calls.append((text, list(cm), list(tm))))
+        return text, calls
+
+    with mock.patch.object(_text_extractor.PlainTextAssembler, "_is_position_checked", return_value=False):
+        expected = extract()
+    assert extract() == expected
+
+
+def test_show_text__text_turned_by_cm_in_a_text_object() -> None:
+    """
+    Text turned by a cm inside a text object is extracted in its new orientation.
+
+    ISO 32000-2:2020, 9.4.4: the CTM is part of the text rendering matrix.
+    """
+    content = b"BT /F1 12 Tf (a) Tj 0 1 -1 0 0 0 cm (b) Tj ET"
+    page = PdfReader(_page_with_helvetica(content)).pages[0]
+    assert page.extract_text(orientations=90) == "b"
+
+
+def test_show_text__empty_string_after_restored_graphics_state() -> None:
+    """A visitor gets the matrices at the position of the text, not those of a graphics state restored before it."""
+    content = b"BT /F1 12 Tf 50 700 Td (a) Tj q 2 0 0 2 0 0 cm Q () Tj (b) Tj ET"
+    page = PdfReader(_page_with_helvetica(content)).pages[0]
+    matrices = {}
+    page.extract_text(visitor_text=lambda text, cm, *_: matrices.update({text: cm}))
+    assert matrices["a"] == matrices["b"] == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
