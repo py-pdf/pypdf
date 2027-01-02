@@ -5,8 +5,10 @@ Generate pypdf/_codecs/adobe_cid_ranges.py from the CMap files provided by Adobe
 Usage: python resources/cmap_to_cid_ranges.py > pypdf/_codecs/adobe_cid_ranges.py
 """
 
-import re
 import urllib.request
+
+from pypdf._cmap import prepare_cm
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 COMMIT = "f5cf3bca7fdfeaceb77aa82847e974f2306c20b4"
 REPOSITORY = "adobe-type-tools/cmap-resources"
@@ -38,9 +40,17 @@ def read_file(path: str) -> str:
 
 def read_cid_ranges(path: str) -> list[tuple[int, int, int]]:
     """Return the first CID, the first character code and the length of every range."""
+    stream = DecodedStreamObject()
+    stream.set_data(read_file(path).encode("utf-8"))
     ranges = []
-    for section in re.findall(r"begincidrange\n(.*?)endcidrange", read_file(path), re.DOTALL):
-        for first, last, cid in re.findall(r"<(\w+)>\s*<(\w+)>\s*(\d+)", section):
+    in_cid_range = False
+    for line in prepare_cm(DictionaryObject({NameObject("/ToUnicode"): stream})).split(b"\n"):
+        if b"begincidrange" in line:
+            in_cid_range = True
+        elif b"endcidrange" in line:
+            in_cid_range = False
+        elif in_cid_range:
+            first, last, cid = line.split()
             ranges.append((int(cid), int(first, 16), int(last, 16) - int(first, 16) + 1))
     return ranges
 
