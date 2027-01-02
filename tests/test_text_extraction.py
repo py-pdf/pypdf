@@ -2330,3 +2330,129 @@ def test_no_space_is_added_before_a_space_of_the_pdf__real_files(name: str, page
     """Word gaps in front of a space character do not double the space in real documents."""
     reader = PdfReader(BytesIO(get_data_from_url(name=name)))
     assert expected in reader.pages[page_index].extract_text()
+
+
+@pytest.mark.parametrize("extraction_mode", ["plain", "layout"])
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        pytest.param(
+            b"BT /F1 12 Tf 72 700 Td (Of) Tj "
+            b"/Span << /ActualText (fi) >> BDC 11 0 Td (X) Tj EMC "
+            b"8 0 Td (ce) Tj ET",
+            "Office",
+            id="inline-ligature",
+        ),
+        pytest.param(
+            b"BT /F1 12 Tf 72 700 Td (A) Tj /Span << /ActualText <FEFF000A> >> BDC "
+            b"( ) Tj EMC (B) Tj ET",
+            "A B",
+            id="control-only-actual-text",
+        ),
+        pytest.param(
+            b"BT /F1 12 Tf 72 700 Td "
+            b"/Span << /ActualText <FEFF00660069> >> BDC (X) Tj EMC ET",
+            "fi",
+            id="utf16be-bom",
+        ),
+        pytest.param(
+            b"BT /F1 12 Tf 72 700 Td (A) Tj "
+            b"/Span << /ActualText () >> BDC 8 0 Td (-) Tj EMC "
+            b"4 0 Td (B) Tj ET",
+            "AB",
+            id="empty-actual-text",
+        ),
+        pytest.param(
+            b"BT /F1 12 Tf 72 700 Td "
+            b"/Span << /ActualText (ffi) >> BDC [(X) -10 (Y)] TJ 12 0 Td (Z) Tj EMC ET",
+            "ffi",
+            id="multiple-text-ops-in-one-span",
+        ),
+        pytest.param(
+            b"BT /F1 12 Tf 72 700 Td "
+            b"/Span << /ActualText (outer) >> BDC "
+            b"/Span << /ActualText (inner) >> BDC (A) Tj EMC "
+            b"/Artifact BMC 8 0 Td (B) Tj EMC "
+            b"EMC 8 0 Td (!) Tj ET",
+            "outer!",
+            id="nested-marked-content",
+        ),
+        pytest.param(
+            b"BT /F1 12 Tf 72 700 Td EMC (Hello) Tj ET",
+            "Hello",
+            id="unbalanced-emc",
+        ),
+        pytest.param(
+            b"BT /F1 12 Tf 72 700 Td /Span BDC (A) Tj EMC "
+            b"/Span /Missing BDC 8 0 Td (B) Tj EMC "
+            b"/Span << /ActualText 123 >> BDC 8 0 Td (C) Tj EMC ET",
+            "ABC",
+            id="malformed-bdc-operands",
+        ),
+    ],
+)
+def test_extract_text__actual_text(
+    content: bytes, expected: str, extraction_mode: str
+) -> None:
+    """
+    Marked-content /ActualText replaces enclosed glyph text in plain and layout modes.
+
+    ISO 32000-1:2008, 14.9.4 (Replacement Text).
+    """
+    page = PdfReader(_page_with_helvetica(content)).pages[0]
+    assert page.extract_text(extraction_mode=extraction_mode).strip() == expected
+
+
+@pytest.mark.parametrize("extraction_mode", ["plain", "layout"])
+def test_extract_text__actual_text_from_properties_resource(extraction_mode: str) -> None:
+    """BDC property lists named in /Resources /Properties resolve /ActualText."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=300, height=100)
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    })
+    props = DictionaryObject({
+        NameObject("/MC0"): writer._add_object(
+            DictionaryObject({NameObject("/ActualText"): writer._add_object(TextStringObject("fi"))})
+        ),
+        NameObject("/MC1"): DictionaryObject({NameObject("/ActualText"): TextStringObject("ce")}),
+    })
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)}),
+        NameObject("/Properties"): props,
+    })
+    stream = DecodedStreamObject()
+    stream.set_data(
+        b"BT /F1 12 Tf 72 50 Td (Of) Tj "
+        b"/Span /MC0 BDC 11 0 Td (X) Tj EMC "
+        b"/Span /MC1 BDC 8 0 Td (Y) Tj EMC ET"
+    )
+    page[NameObject("/Contents")] = writer._add_object(stream)
+
+    buffer = BytesIO()
+    writer.write(buffer)
+    extracted = PdfReader(buffer).pages[0].extract_text(extraction_mode=extraction_mode)
+    assert extracted.strip() == "Office"
+
+
+def test_actual_text_inside_right_to_left_run() -> None:
+    """Keep the replacement in logical order between Hebrew glyphs in visual order."""
+    content = (
+        b"BT /F1 12 Tf 72 700 Td <0001> Tj "
+        b"/Span << /ActualText <FEFF05DC05D5> >> BDC <0002> Tj EMC <0003> Tj ET"
+    )
+    page = PdfReader(_page_with_cid_font("\u05ddX\u05e9", content)).pages[0]
+    assert page.extract_text() == "\u05e9\u05dc\u05d5\u05dd"
+
+
+def test_actual_text_adjacent_right_to_left_spans() -> None:
+    """Order the spans from right to left without reversing the letters inside each span."""
+    content = (
+        b"BT /F1 12 Tf 72 700 Td "
+        b"/Span << /ActualText <FEFF05D505DD> >> BDC (X) Tj EMC "
+        b"/Span << /ActualText <FEFF05E905DC> >> BDC (Y) Tj EMC ET"
+    )
+    page = PdfReader(_page_with_helvetica(content)).pages[0]
+    assert page.extract_text() == "\u05e9\u05dc\u05d5\u05dd"

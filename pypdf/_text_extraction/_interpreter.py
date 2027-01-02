@@ -21,10 +21,12 @@ from ..generic import (
 from ..generic._font import Font, FontDescriptor
 from . import (
     FontCache,
+    _ActualTextTracker,
     _create_fonts,
     _get_content_stream_for_text,
     _get_font_resources,
     _get_page_resources,
+    _get_properties_resource,
     measure_shown_string,
     mult,
 )
@@ -66,6 +68,7 @@ class TextRun:
     font: Font
     font_resource: DictionaryObject | None
     font_size: float
+    is_actual_text: bool = False
 
     def get_text(self) -> str:
         """Get the Unicode text of the string."""
@@ -349,11 +352,15 @@ class TextInterpreter:
     def __init__(self, text_content: _TextContent, assembler: TextAssembler) -> None:
         self.state = assembler.state
         self.assembler = assembler
+        self.actual_text = _ActualTextTracker(_get_properties_resource(text_content.resources))
         self.fonts = text_content.fonts
         self.font_resources = text_content.font_resources
 
     def process_operation(self, operator: bytes, operands: list[Any]) -> None:
         """Handle an operator; operators that do not matter for text are ignored."""
+        if operator in (b"BMC", b"BDC", b"EMC"):
+            self.actual_text.process_operation(operator, operands)
+            return
         handler = self._OPERATOR_HANDLERS.get(operator)
         if handler is not None:
             handler(self, operands)
@@ -478,9 +485,19 @@ class TextInterpreter:
 
     # Text showing, 9.4.3
 
+    def _show_string(self, operand: str | bytes) -> None:
+        run = self.state.create_text_run(operand=operand)
+        # Keep the advance of the original glyphs even when replacing their text.
+        replacement = self.actual_text.consume()
+        if replacement is not None:
+            run.codes = replacement
+            run.is_text = True
+            run.is_actual_text = True
+        self.assembler.show_text(run=run)
+
     def _handle_tj(self, operands: list[Any]) -> None:
         if operands and isinstance(operands[0], (str, bytes)):
-            self.assembler.show_text(run=self.state.create_text_run(operand=operands[0]))
+            self._show_string(operands[0])
         else:
             self.assembler.show_text(run=None)
 
@@ -490,7 +507,7 @@ class TextInterpreter:
         for element in operands[0]:
             # A name is a str too, but not text to show
             if isinstance(element, (str, bytes)) and not isinstance(element, NameObject):
-                self.assembler.show_text(run=self.state.create_text_run(operand=element))
+                self._show_string(element)
             if isinstance(element, (int, float, NumberObject, FloatObject)):
                 self.assembler.adjust_text_position(offset=float(element))
 

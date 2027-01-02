@@ -9,11 +9,19 @@ import re
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from .._utils import RTL_CHARACTER_RANGES, is_char_neutral, is_char_rtl, logger_warning
 from ..constants import PageAttributes, Resources
-from ..generic import ContentStream, DictionaryObject, is_null_or_none
+from ..generic import (
+    ContentStream,
+    DictionaryObject,
+    IndirectObject,
+    NameObject,
+    create_string_object,
+    is_null_or_none,
+)
 from ..generic._font import Font
 
 CUSTOM_RTL_MIN: str = ""
@@ -253,7 +261,9 @@ def get_display_str(
     codes: str,
     font_size: float,
     rtl_dir: bool,
-    visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None
+    visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None,
+    *,
+    is_actual_text: bool = False,
 ) -> tuple[str, bool, str]:
     """
     Add the text of the character ``codes`` to ``text`` in display order.
@@ -264,7 +274,8 @@ def get_display_str(
 
     """
     # "\u0590 - \u08FF \uFB50 - \uFDFF"
-    characters = font.get_unicode_characters(codes)
+    # Replacement text is already in logical order. Treat it as one unit.
+    characters = [codes] if is_actual_text else font.get_unicode_characters(codes)
     if not rtl_dir and not (CUSTOM_RTL_MIN and CUSTOM_RTL_MAX):
         # Without a right-to-left character, all characters are appended in order.
         appended_text = "".join(characters)
@@ -286,14 +297,18 @@ def get_display_str(
     def get_run_text() -> str:
         return "".join(reversed(run_parts)) if rtl_dir else "".join(run_parts)
 
-    for x in characters:
+    for part in characters:
+        x = part
+        if is_actual_text:
+            # The first directional character determines where to put the whole span.
+            x = next((c for c in part if not is_char_neutral(c, CUSTOM_RTL_SPECIAL_CHARS)), "")
         # Test whether x is a sequence of bytes; ex: habibi.pdf
         if len(x) == 1:
             if x not in neutral_cache:
                 neutral_cache[x] = is_char_neutral(x, CUSTOM_RTL_SPECIAL_CHARS)
             if neutral_cache[x]:
                 # Cases where the current inserting order is kept
-                run_parts.append(x)
+                run_parts.append(part)
             else:
                 if x not in rtl_cache:
                     rtl_cache[x] = is_char_rtl(x, CUSTOM_RTL_MIN, CUSTOM_RTL_MAX)
@@ -306,10 +321,10 @@ def get_display_str(
                         clear_character_caches()
                     completed_text.append(text)
                     run_parts = []
-                run_parts.append(x)
+                run_parts.append(part)
         else:
             # Treat a sequence of bytes as a neutral character.
-            run_parts.append(x)
+            run_parts.append(part)
     return get_run_text(), rtl_dir, "".join(completed_text)
 
 
@@ -468,3 +483,95 @@ def _create_fonts(font_resources: DictionaryObject, font_cache: FontCache) -> di
     # The used fonts stay, as a form XObject that is painted again needs them again
     font_cache.limit_size(used_count=len(used_ids))
     return fonts
+
+
+def _get_properties_resource(resources: DictionaryObject) -> DictionaryObject | None:
+    """Return the /Properties dictionary from resources, if present."""
+    properties_raw = resources.get("/Properties")
+    properties_obj = (
+        properties_raw.get_object()
+        if isinstance(properties_raw, IndirectObject)
+        else properties_raw
+    )
+    return properties_obj if isinstance(properties_obj, DictionaryObject) else None
+
+
+@dataclass
+class _ActualTextEntry:
+    text: str
+    emitted: bool = False
+
+
+def _extract_actual_text(
+    operands: list[Any], properties: DictionaryObject | None = None
+) -> str | None:
+    """Return the decoded /ActualText value from a BDC operand list, if present."""
+    if len(operands) < 2:
+        return None
+    props = operands[1]
+    if isinstance(props, NameObject) and properties is not None:
+        props = properties.get(props)
+        if isinstance(props, IndirectObject):
+            props = props.get_object()
+    if not isinstance(props, DictionaryObject):
+        return None
+    raw = props.get("/ActualText")
+    if isinstance(raw, IndirectObject):
+        raw = raw.get_object()
+    if isinstance(raw, bytes):
+        raw = create_string_object(raw)
+    # Some producers replace a visible space with a line feed. Keep the
+    # original glyphs for control-only values, but honor an empty replacement.
+    if not isinstance(raw, str) or (raw and all(ord(char) < 32 for char in raw)):
+        return None
+    return str(raw)
+
+
+class _ActualTextTracker:
+    """Track nested marked-content sequences (BMC/BDC/EMC) and /ActualText (ISO 32000-1 14.9.4)."""
+
+    def __init__(self, properties: DictionaryObject | None = None) -> None:
+        self._properties = properties
+        self._stack: list[_ActualTextEntry | None] = []
+        self._active: _ActualTextEntry | None = None
+
+    def begin_bmc(self) -> None:
+        self._stack.append(None)
+
+    def begin_bdc(self, operands: list[Any]) -> None:
+        if self._active is not None:
+            # An outer /ActualText replaces the entire enclosed sequence.
+            self._stack.append(None)
+            return
+        actual_text = _extract_actual_text(operands, self._properties)
+        if actual_text is not None:
+            entry = _ActualTextEntry(actual_text)
+            self._stack.append(entry)
+            self._active = entry
+        else:
+            self._stack.append(None)
+
+    def end_emc(self) -> None:
+        if not self._stack:
+            return
+        popped = self._stack.pop()
+        if popped is self._active:
+            self._active = None
+
+    def process_operation(self, op: bytes, operands: list[Any]) -> None:
+        """Update marked-content state for BMC, BDC, or EMC operators."""
+        if op == b"BMC":
+            self.begin_bmc()
+        elif op == b"BDC":
+            self.begin_bdc(operands)
+        else:
+            self.end_emc()
+
+    def consume(self) -> str | None:
+        """Return replacement text if inside an /ActualText sequence, else None."""
+        if self._active is None:
+            return None
+        if not self._active.emitted:
+            self._active.emitted = True
+            return self._active.text
+        return ""
